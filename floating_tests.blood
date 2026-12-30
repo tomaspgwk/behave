@@ -74,6 +74,22 @@ test "a window closes when its control goes out of the view, and a dialog stays"
     assert done == .Closed { why: .AnchorGone, focus: false } && stays is .Nothing && ask.popup.open
 }
 
+test "a window goes with its control when the page scrolls, and closes with it" {
+    // Arrange
+    let (s, layers) = (Floating {}, Layers {})
+    let r = popover_rules("share", 80.0, 60.0, HAND_VIEW)
+    let _ = s.hear(.Press("a"), r, mut layers, 0)
+    let by = s.popup.by
+    // Act
+    let moved = s.follow(r, mut layers, 10, .Some(FLOAT_A.moved(Spot { y: -60.0 })))
+    let (place, layer) = (s.place(r).area, layers.open[0].clone())
+    let same = s.follow(r, mut layers, 15)
+    let gone = s.follow(r, mut layers, 20, .Some(FLOAT_A.moved(Spot { y: -300.0 })))
+    // Assert
+    assert moved is .Nothing && place == Area { x: 100.0, y: 74.0, w: 80.0, h: 60.0 } && layer.area == place && layer.control.y == 40.0 && s.popup.by == by && same is .Nothing
+    assert gone == .Closed { why: .AnchorGone, focus: false } && layers.open.is_empty()
+}
+
 test "a dialog is in the middle, and not larger than the view" {
     // Arrange
     let s = Floating {}

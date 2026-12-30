@@ -356,87 +356,141 @@ test "each kind has its layer" {
 
 // Every order of the pointer, the focus and the time
 
+/// Where the pointer is. `B` is a control in another part of the page.
 @derive(Eq, std.Show, Copy)
-priv enum PopAct { Enter { inner: bool }, Leave { inner: bool }, Body { on: bool }, Focus { on: bool }, Hold { on: bool }, Press, Escape, Wait }
+priv enum PopPlace { Out, A, In, B, Way, Body }
 
+@derive(Eq, std.Show, Copy)
+priv enum PopAct { Go { to: PopPlace }, Drop, Focus { on: bool }, Hold { on: bool }, Press, Escape, Wait }
+
+/// `gone`: the control A and the one in it went away.
 @derive(Eq, std.Show)
-priv struct PopSeen { s: Popup, left: u64, wrong: str }
+priv struct PopSeen { s: Popup, at: PopPlace, gone: bool, left: u64, wrong: str }
 
 impl std.Hash for PopSeen { fn hash(v: Self) -> u64 { "$v".hash() } }
 
-priv struct PopModel { turns: u64 = 8, rules: PopupRules = PopupRules { hover_ms: .Some(600), focus_ms: .Some(600), close_ms: 300, focus_out: true }, forget_leave: bool = false }
+/// The flags turn off one thing that `on_popup` and `popup_bridge` say.
+priv struct PopModel { turns: u64 = 7, rules: PopupRules = PopupRules { hover_ms: .Some(600), focus_ms: .Some(600), close_ms: 300, focus_out: true }, forget_leave: bool = false, deaf_way: bool = false, no_point: bool = false }
 
-impl verify.Named<PopAct> for PopModel {
-    fn action_name(_m: Self, a: PopAct) -> str { match a { .Enter(_) => "enter", .Leave(_) => "leave", .Body(_) => "body", .Focus(_) => "focus", .Hold(_) => "hold", .Press => "press", .Escape => "escape", .Wait => "wait" } }
+/// What `ui` says when the pointer goes from one place to another. It says nothing for a node that is
+/// not there, and the pointer is then `Out`.
+priv fn PopModel.moves(m: PopModel, from: PopPlace, to: PopPlace) -> Vec<PopupEvent> {
+    let at: Option<Spot> = if m.no_point { .None } else {
+        .Some(match to { .A => Spot { x: 80.0, y: 10.0 }, .In => Spot { x: 15.0, y: 10.0 }, .B => Spot { x: 250.0, y: 10.0 }, .Way => Spot { x: 50.0, y: 32.0 }, .Body => Spot { x: 50.0, y: 60.0 }, .Out => Spot { x: 150.0, y: 200.0 } })
+    }
+    let events: Vec<PopupEvent> = []
+    match from {
+        .In => events.push(.Leave { from: "in", crosses: false, at })
+        .A => if !(to is .In) { events.push(.Leave { from: "a", crosses: to is .Way, at }) }
+        .B => events.push(.Leave { from: "b", crosses: false, at })
+        .Way => if !m.deaf_way { events.push(.Cross(false)) }
+        .Body => events.push(.LeaveBody(false))
+        .Out => {}
+    }
+    match to {
+        .A => if !(from is .In) { events.push(.Enter { from: "a", area: A_AT, at }) }
+        .In => events.push(.Enter { from: "in", area: IN_A, at })
+        .B => events.push(.Enter { from: "b", area: B_AT, at })
+        .Way => events.push(.Cross(true))
+        .Body => events.push(.EnterBody)
+        .Out => {}
+    }
+    events
 }
 
-impl verify.Model<PopSeen, PopAct> for PopModel {
-    fn init(m: Self, mut out: Vec<PopSeen>) { out.push(PopSeen { s: Popup {}, left: m.turns, wrong: "" }) }
+impl verify.Named<PopAct> for PopModel { fn action_name(_m: Self, a: PopAct) -> str { std.text.show(a) } }
 
-    fn actions(_m: Self, s: PopSeen, mut out: Vec<PopAct>) {
-        if s.left == 0 { return }
-        let (a, inner) = (s.s.is_over("a"), s.s.is_over("in"))
-        if !s.s.over_body {
-            if !a { out.push(.Enter(false)) }
-            if a && !inner { out.push(.Enter(true)) }
-            if inner { out.push(.Leave(true)) }
-            if a && !inner { out.push(.Leave(false)) }
-            if a { out.push(.Press) }
+impl verify.Model<PopSeen, PopAct> for PopModel {
+    fn init(m: Self, mut out: Vec<PopSeen>) { out.push(PopSeen { s: Popup {}, at: .Out, gone: false, left: m.turns, wrong: "" }) }
+
+    fn actions(_m: Self, w: PopSeen, mut out: Vec<PopAct>) {
+        if w.left == 0 { return }
+        let to: Vec<PopPlace> = match w.at {
+            .Out => [.A, .B, .Body]
+            .A => [.Out, .In, .Way]
+            .In => [.A]
+            .Way => [.Out, .A, .Body]
+            .B | .Body => [.Out]
         }
-        if s.s.open && !a { out.push(.Body(!s.s.over_body)) }
-        let on_a = s.s.focus is .Some(_)
-        if on_a { out.push(.Focus(false)) } else if !s.s.held { out.push(.Focus(true)) }
-        if s.s.open { out.push(.Hold(!s.s.held)) }
+        for p in to {
+            let is_there = match p { .A | .In => !w.gone, .Way => w.s.shows("a"), .Body => w.s.open, _ => true }
+            if is_there { out.push(.Go(p)) }
+        }
+        if w.at is .A | .In { for a in [PopAct.Press, .Drop] { out.push(a) } }
+        if w.s.focus is .Some(_) { if !w.gone { out.push(.Focus(false)) } } else if !w.s.held && !w.gone { out.push(.Focus(true)) }
+        if w.s.open { out.push(.Hold(!w.s.held)) }
         out.push(.Escape)
-        if s.s.wait is .Some(_) { out.push(.Wait) }
+        if w.s.wait is .Some(_) { out.push(.Wait) }
     }
 
     fn step(m: Self, old: PopSeen, act: PopAct) -> Option<PopSeen> {
         // Each step is at the time zero, and `Wait` goes to the end of what waits.
-        let now = PopSeen { s: old.s.clone(), left: old.left - 1, wrong: "" }
-        let at = old.s.wakes_at() ?? 0
-        let (from, area) = if act is .Enter(true) | .Leave(true) { ("in", IN_A) } else { ("a", A_AT) }
-        let event: PopupEvent = match act {
-            .Enter(_) => entered(from, area)
-            .Leave(_) => left(from)
-            .Body(on) => if on { .EnterBody } else { .LeaveBody(false) }
-            .Focus(on) => if on { focused("a", A_AT) } else { .Unfocus("a") }
-            .Hold(on) => .Hold(on)
-            .Press => .Press(if old.s.is_over("in") { "in" } else { "a" })
-            .Escape => .Close(.Escape)
-            .Wait => .Tick
+        let now = PopSeen { s: old.s.clone(), left: old.left - 1, wrong: "", ..old }
+        let at = if act is .Wait { old.s.wakes_at() ?? 0 } else { 0 }
+        let events: Vec<PopupEvent> = match act {
+            .Go(to) => m.moves(old.at, to)
+            .Drop => [.Close(.AnchorGone)]
+            .Focus(on) => [if on { focused("a", A_AT) } else { .Unfocus("a") }]
+            .Hold(on) => [.Hold(on)]
+            .Press => [.Press(if old.at is .In { "in" } else { "a" })]
+            .Escape => [.Close(.Escape)]
+            .Wait => [.Tick]
         }
-        let done = now.s.hear(event, m.rules, if act is .Wait { at } else { 0 })
-        if m.forget_leave && act is .Leave(_) { now.s.wait = .None }
+        if act is .Go(to) { now.at = to }
+        if act is .Drop {
+            now.at = .Out
+            now.gone = true
+        }
+        let told = 0i64
+        for e in events {
+            let was = now.s.open
+            let held = now.s.held
+            let done = now.s.hear(e, m.rules, at)
+            if done is .Closed { .. } { told -= 1 }
+            if done is .Opened(_) { told += 1 }
+            if done is .Closed { focus, .. } && focus && !held { now.wrong = "the_focus_comes_back_only_from_the_window" }
+            if done is .Opened(_) | .Moved && now.gone && now.s.from != "b" { now.wrong = "no_window_opens_for_a_control_that_went_away" }
+            if held && was && now.s.open && !now.s.held && !(act is .Hold(_)) { now.wrong = "the_window_keeps_the_focus" }
+        }
+        if m.forget_leave && act is .Go(_) { now.s.wait = .None }
         now.s.closed_ms = .None
+        // The window and the way to it are not there any more.
+        if now.at is .Way | .Body && !now.s.open { now.at = .Out }
         if act is .Escape && now.s.open { now.wrong = "the_escape_closes_the_window" }
-        if (done is .Closed { .. }) != (old.s.open && !now.s.open) || (done is .Opened(_)) != (!old.s.open && now.s.open) { now.wrong = "the_answer_says_each_change" }
-        if done is .Closed { focus, .. } && focus && !old.s.held { now.wrong = "the_focus_comes_back_only_from_the_window" }
-        if old.s.held && now.s.open && !now.s.held && !(act is .Hold(_)) { now.wrong = "the_window_keeps_the_focus" }
+        if told != (if now.s.open { 1i64 } else { 0 }) - (if old.s.open { 1i64 } else { 0 }) { now.wrong = "the_answer_says_each_change" }
         .Some(now)
     }
 
-    fn check(m: Self, s: PopSeen, mut out: Vec<verify.FailureId>) {
-        if !s.wrong.is_empty() { out.push(verify.FailureId.invariant("state", .Custom(s.wrong.clone()))) }
-        let p = s.s
-        let alone = p.over.is_empty() && !p.over_body && !p.held
-        if p.open && p.by is .Hover && alone && !(p.wait is .Some(.Close { .. })) { out.push(verify.FailureId.invariant("state", .Custom("a_window_without_the_pointer_closes"))) }
-        if p.open && p.wait is .Some(.Open { .. }) { out.push(verify.FailureId.invariant("state", .Custom("an_open_window_does_not_wait_to_open"))) }
-        if !p.open && (p.held || p.over_body || p.wait is .Some(.Close { .. })) { out.push(verify.FailureId.invariant("state", .Custom("a_closed_window_has_nothing"))) }
-        if m.rules.press && p.wait is .Some(.Open { by, .. }) && by is .Hover && p.over.is_empty() { out.push(verify.FailureId.invariant("state", .Custom("nothing_opens_without_the_pointer"))) }
+    fn check(_m: Self, w: PopSeen, mut out: Vec<verify.FailureId>) {
+        must(w.wrong.is_empty(), w.wrong, mut out)
+        let p = w.s
+        let closes = p.wait is .Some(.Close { .. })
+        must(!(p.open && p.by is .Hover && w.at is .Out && !p.held) || closes, "a_window_without_the_pointer_closes", mut out)
+        must(!(w.at is .Way | .Body) || !(p.wait is .Some(.Close { why: .Leave, .. })), "the_way_to_a_window_keeps_it", mut out)
+        must(!p.open || !(p.wait is .Some(.Open { .. })), "an_open_window_does_not_wait_to_open", mut out)
+        must(p.open || !(p.held || p.over_body || closes), "a_closed_window_has_nothing", mut out)
+        must(!(p.wait is .Some(.Open { by, .. }) && by is .Hover) || !(w.at is .Out), "nothing_opens_without_the_pointer", mut out)
     }
 }
 
 test "model: no order of the pointer and of the focus leaves a window open alone" {
-    let spec = verify.spec<PopModel, PopSeen, PopAct>(PopModel {})
-    let space = spec.explore(.{ name: "popup", deadlock: false })
+    let space = verify.spec<PopModel, PopSeen, PopAct>(PopModel {}).explore(.{ name: "popup", deadlock: false })
     assert space.states_len() > 500
 }
 
 test "model: the check finds a window that forgets the pointer" {
-    let broken = verify.spec<PopModel, PopSeen, PopAct>(PopModel { turns: 4, forget_leave: true })
-    let proof = broken.try_explore(.{ name: "popup", deadlock: false }).verdict
+    let proof = verify.spec<PopModel, PopSeen, PopAct>(PopModel { turns: 4, forget_leave: true }).try_explore(.{ name: "popup", deadlock: false }).verdict
     verify.breaks("forgets_the_pointer", proof, op: .Some("state")).assert_caught()
+}
+
+test "model: the check finds a way to a window that does not say that the pointer left it" {
+    let proof = verify.spec<PopModel, PopSeen, PopAct>(PopModel { turns: 4, deaf_way: true }).try_explore(.{ name: "popup", deadlock: false }).verdict
+    verify.breaks("does_not_hear_the_way", proof, op: .Some("state")).assert_caught()
+}
+
+test "model: the check finds a control that went away and still opens its window" {
+    let proof = verify.spec<PopModel, PopSeen, PopAct>(PopModel { turns: 5, no_point: true }).try_explore(.{ name: "popup", deadlock: false }).verdict
+    verify.breaks("keeps_a_control_that_went_away", proof, op: .Some("state")).assert_caught()
 }
 
 // The scene

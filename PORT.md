@@ -109,7 +109,7 @@ The paths start at `packages/core/src/foundation`. A row without a file of `beha
 
 | Original | behave |
 |---|---|
-| `platform/position.ts` | `position.blood`: `place_beside`, `Place.arrow`, `Place.grows_from`, `in_view`. The application places again in each view, thus there is no position to watch |
+| `platform/position.ts` | `position.blood`: `place_beside`, `Place.arrow`, `Place.grows_from`, `in_view`. `ui` tells where a node is only in an event of the node, thus nothing watches a position. `Floating.follow` gets the place of the control when the page scrolls or the layout changes, and a movement of the pointer on the control tells it too. When a scroll hides the control in a part of the window, send `Close(.AnchorGone)` |
 | `platform/sides.ts` | `position.blood`: `PlaceSide`, `PlaceAlign` |
 | `platform/layers.ts`, `platform/bind-layer.ts` | `layers.blood` |
 | `platform/anchoring.ts` | None. It is the CSS anchor positioning of the browser. `place_beside` calculates each place |

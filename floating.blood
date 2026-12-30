@@ -49,6 +49,7 @@ pub fn FloatingRules.of(kind: PopupKind, id: str, w: f32, h: f32, view: Area) ->
 pub fn Floating.hear(mut s: Floating, event: PopupEvent, r: FloatingRules, mut layers: Layers, now_ms: u64) -> PopupDone {
     if event is .Tick && s.motion.tick(now_ms) is .Gone { layers.gone(r.id) }
     let warm = r.popup.warm && s.popup.closed_ms is .Some(at) && now_ms < at + POPUP_WARM_MS
+    let was = s.popup.control
     let done = s.popup.hear(event, r.popup, now_ms)
     match done {
         .Opened(_) => {
@@ -65,15 +66,17 @@ pub fn Floating.hear(mut s: Floating, event: PopupEvent, r: FloatingRules, mut l
             let _ = layers.close(r.id, why is .PressOut | .Control)
             s.moves(false, r, mut layers, now_ms)
         }
-        _ => {}
+        _ => if s.popup.control != was && layers.is_open(r.id) { s.put(r, mut layers) }
     }
     done
 }
 
-/// Call it when the window or a layer around it changes. The window closes with the layer that has
-/// its control, or when the control goes out of the view.
-pub fn Floating.follow(mut s: Floating, r: FloatingRules, mut layers: Layers, now_ms: u64) -> PopupDone {
+/// Call it when the window or a layer around it changes, or when the page scrolls. `control` is where
+/// the control is now: without it, the window stays at its last place. The window closes with the
+/// layer that has its control, or when the control goes out of the view.
+pub fn Floating.follow(mut s: Floating, r: FloatingRules, mut layers: Layers, now_ms: u64, control: Option<Area> = .None) -> PopupDone {
     if !s.popup.open { return .Nothing }
+    if control is .Some(area) { s.popup.put(s.popup.from.clone(), area) }
     if !layers.is_open(r.id) {
         s.popup.held = false
         return s.hear(.Close(.Code), r, mut layers, now_ms)
