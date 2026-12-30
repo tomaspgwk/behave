@@ -1,0 +1,291 @@
+namespace behave
+
+priv const SPACED: SliderRule = SliderRule { gap: 5.0 }
+
+test "a thumb stays between its neighbors, with the gap of the rule" {
+    // Act
+    let (first, second) = (SPACED.ends([20.0, 80.0], 0), SPACED.ends([20.0, 80.0], 1))
+    let moved = SPACED.moved([20.0, 80.0], 0, 90.0)
+    // Assert
+    assert first == (0.0, 75.0) && second == (25.0, 100.0) && moved == [75.0, 80.0]
+}
+
+test "the ends of the line win over the gap" {
+    // Arrange
+    let rule = SliderRule { gap: 1.0 }
+    // Act
+    let low = rule.ends([0.0, 0.0], 0)
+    let moved = rule.moved(rule.moved([0.0, 0.0], 0, 0.0), 1, 0.0)
+    let high = rule.ends([100.0, 100.0, 100.0], 2)
+    // Assert
+    assert low == (0.0, 0.0) && moved == [0.0, 1.0] && high == (100.0, 100.0)
+}
+
+test "values from another place get their order, their steps and their limits" {
+    // Act
+    let seen = SliderRule {}.fit([120.0, 90.4])
+    let coarse = SliderRule { range: NumberRange { min: 0.0, max: 10.0, step: 4.0 } }.fit([9.0])
+    // Assert
+    assert seen == [90.0, 100.0] && coarse == [8.0]
+}
+
+test "the filled part goes from the start to a thumb, or between the first and the last" {
+    // Act
+    let (one, range, none) = (SliderRule {}.filled([25.0]), SliderRule {}.filled([25.0, 50.0, 75.0]), SliderRule {}.filled([]))
+    // Assert
+    assert one == (0.0, 0.25) && range == (0.25, 0.75) && none == (0.0, 0.0)
+}
+
+test "a press on the line moves the nearest thumb, and at a stack the one on that side" {
+    // Arrange
+    let (near, below, above) = (Slider {}, Slider {}, Slider {})
+    // Act
+    let a = near.hear(.Press { at: 30.0, thumb: .None }, [20.0, 80.0], SliderRule {})
+    let b = below.hear(.Press { at: 40.0, thumb: .None }, [50.0, 50.0], SliderRule {})
+    let c = above.hear(.Press { at: 60.0, thumb: .None }, [50.0, 50.0], SliderRule {})
+    // Assert
+    assert a == .Set([30.0, 80.0]) && near.at == 0 && b == .Set([40.0, 50.0]) && below.at == 0 && c == .Set([50.0, 60.0]) && above.at == 1
+}
+
+test "thumbs with the same value wait for the first movement" {
+    // Arrange
+    let (down, up) = (Slider {}, Slider {})
+    // Act
+    let press = down.hear(.Press { at: 51.0, thumb: .Some(1) }, [50.0, 50.0], SliderRule {})
+    let same = down.hear(.Pull(51.0), [50.0, 50.0], SliderRule {})
+    let left = down.hear(.Pull(41.0), [50.0, 50.0], SliderRule {})
+    let _ = up.hear(.Press { at: 50.0, thumb: .None }, [50.0, 50.0], SliderRule {})
+    let right = up.hear(.Pull(60.0), [50.0, 50.0], SliderRule {})
+    // Assert
+    assert press is .Nothing && same is .Nothing && left == .Set([40.0, 50.0]) && down.at == 0 && right == .Set([50.0, 60.0]) && up.at == 1
+}
+
+test "a thumb keeps its distance from the hand, also past the end of the line" {
+    // Arrange
+    let s = Slider {}
+    // Act
+    let press = s.hear(.Press { at: 53.0, thumb: .Some(0) }, [50.0], SliderRule {})
+    let pull = s.hear(.Pull(63.0), [50.0], SliderRule {})
+    let end = s.hear(.Pull(103.0), [60.0], SliderRule {})
+    // Assert
+    assert press is .Nothing && pull == .Set([60.0]) && end == .Set([100.0])
+}
+
+test "a drag that changes nothing keeps nothing, and Escape brings back the first values" {
+    // Arrange
+    let (idle, back) = (Slider {}, Slider {})
+    // Act
+    let _ = idle.hear(.Press { at: 50.0, thumb: .Some(0) }, [50.0], SliderRule {})
+    let dropped = idle.hear(.Drop, [50.0], SliderRule {})
+    let _ = back.hear(.Press { at: 70.0, thumb: .None }, [50.0], SliderRule {})
+    let undone = back.hear(.Cancel, [70.0], SliderRule {})
+    let after = back.hear(.Drop, [50.0], SliderRule {})
+    // Assert
+    assert dropped is .Nothing && undone == .Set([50.0]) && after is .Nothing
+}
+
+test "a key that is held keeps its value one time" {
+    // Arrange
+    let s = Slider {}
+    // Act
+    let first = s.hear(.Step(.Step { up: true, size: .Step }), [50.0], SliderRule {})
+    let second = s.hear(.Step(.Step { up: true, size: .Large }), [51.0], SliderRule {})
+    let rest = s.hear(.Rest, [61.0], SliderRule {})
+    let again = s.hear(.Rest, [61.0], SliderRule {})
+    // Assert
+    assert first == .Set([51.0]) && second == .Set([61.0]) && rest == .Keep([61.0]) && again is .Nothing
+}
+
+test "Home and End go to the neighbors" {
+    // Arrange
+    let s = Slider { at: 1 }
+    // Act
+    let low = s.hear(.Step(.Least), [20.0, 50.0, 80.0], SPACED)
+    let high = s.hear(.Step(.Most), [20.0, 50.0, 80.0], SPACED)
+    // Assert
+    assert low == .Set([20.0, 25.0, 80.0]) && high == .Set([20.0, 75.0, 80.0])
+}
+
+test "a thumb that is not there any more gives its keys to the last one" {
+    // Arrange
+    let s = Slider { at: 3 }
+    // Act
+    let done = s.hear(.Step(.Most), [10.0, 20.0], SliderRule {})
+    // Assert
+    assert done == .Set([10.0, 100.0])
+}
+
+priv struct SliderApp { slider: Slider = Slider {}, values: Vec<f64>, rule: SliderRule = SliderRule {}, pad: f32 = 0.0, kept: Vec<Vec<f64>> = [], after: u64 = 0 }
+
+@derive(Copy)
+priv enum SliderMsg { Slide { event: SliderEvent }, After }
+
+impl ui.App<SliderMsg> for SliderApp {
+    fn draw(a: Self, mut v: ui.View<SliderMsg>) {
+        v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.row("line", ui.Box { w: .Fixed(if a.rule.upright { 20.0 } else { 100.0 + 2.0 * a.pad }), h: .Fixed(if a.rule.upright { 100.0 } else { 20.0 }) }) { _ => {} }
+            on_slider(mut v, a.slider, a.values, a.rule, a.pad, 10.0, "Price", "${a.values[a.slider.at]}") { event => .Slide(event) }
+            v.button("after", "After", .After)
+        }
+    }
+
+    fn on(mut a: Self, e: SliderMsg, mut _cmds: ui.Cmds<SliderMsg>) {
+        let .Slide(event) = e else {
+            a.after += 1
+            return
+        }
+        match a.slider.hear(event, a.values, a.rule) {
+            .Nothing => {}
+            .Set(values) => a.values = values.clone()
+            .Keep(values) => a.kept.push(values.clone())
+        }
+    }
+}
+
+test "in the scene, the hand moves a thumb from its edge without a jump, out of the node too, and keeps the value at the end" {
+    // Arrange
+    let d = hand_stage<SliderApp, SliderMsg>(SliderApp { values: [20.0, 80.0] })
+    // Act
+    d.down(77.0, 10.0)
+    let pressed = d.app.values.clone()
+    d.pull(57.0, 10.0)
+    let pulled = d.app.values.clone()
+    d.pull(300.0, 200.0)
+    d.up(300.0, 200.0)
+    // Assert
+    assert pressed == [20.0, 80.0] && pulled == [20.0, 60.0] && d.app.kept.len() == 1 && d.app.kept[0] == [20.0, 100.0]
+}
+
+test "in the scene, Tab goes through the thumbs and then out, and a key keeps its value when it comes up" {
+    // Arrange
+    let d = hand_stage<SliderApp, SliderMsg>(SliderApp { values: [20.0, 80.0] })
+    // Act
+    d.key(.Tab)
+    d.key(.Right)
+    d.key(.Up, ui.Mods { shift: true })
+    let first = d.app.values.clone()
+    let quiet = d.app.kept.len()
+    d.key(.Tab)
+    let kept = d.app.kept.len()
+    d.key(.PageDown)
+    let second = d.app.values.clone()
+    d.key(.Tab)
+    d.key(.Enter)
+    // Assert
+    assert first == [31.0, 80.0] && quiet == 0 && kept == 1 && second == [31.0, 70.0] && d.app.after == 1 && d.app.kept.len() == 2
+}
+
+test "in the scene, Escape during a drag brings back the value, and the release keeps nothing" {
+    // Arrange
+    let d = hand_stage<SliderApp, SliderMsg>(SliderApp { values: [20.0] })
+    // Act
+    d.down(60.0, 10.0)
+    let pressed = d.app.values.clone()
+    d.key(.Escape)
+    d.pull(90.0, 10.0)
+    d.up(90.0, 10.0)
+    // Assert
+    assert pressed == [60.0] && d.app.values == [20.0] && d.app.kept.is_empty()
+}
+
+test "in the scene, a line goes up, from right to left, or with its thumbs in" {
+    // Arrange
+    let up = hand_stage<SliderApp, SliderMsg>(SliderApp { values: [50.0], rule: SliderRule { upright: true, rtl: true } })
+    let turned = hand_stage<SliderApp, SliderMsg>(SliderApp { values: [50.0], rule: SliderRule { rtl: true } })
+    let inside = hand_stage<SliderApp, SliderMsg>(SliderApp { values: [50.0], pad: 5.0 })
+    // Act
+    up.down(10.0, 25.0)
+    up.up(10.0, 25.0)
+    up.key(.Right)
+    turned.down(20.0, 10.0)
+    turned.up(20.0, 10.0)
+    turned.key(.Right)
+    inside.down(5.0, 10.0)
+    inside.up(5.0, 10.0)
+    // Assert
+    assert up.app.values == [76.0] && turned.app.values == [79.0] && inside.app.values == [0.0]
+}
+
+test "in the scene, a slider to read has the focus and does not move, and one that is off has none" {
+    // Arrange
+    let read = hand_stage<SliderApp, SliderMsg>(SliderApp { values: [50.0], rule: SliderRule { access: .Read } })
+    let off = hand_stage<SliderApp, SliderMsg>(SliderApp { values: [50.0], rule: SliderRule { access: .Off } })
+    // Act
+    read.down(10.0, 10.0)
+    read.up(10.0, 10.0)
+    read.key(.Right)
+    read.key(.Tab)
+    read.key(.Enter)
+    off.down(10.0, 10.0)
+    off.up(10.0, 10.0)
+    off.key(.Tab)
+    off.key(.Enter)
+    // Assert
+    assert read.app.values == [50.0] && read.app.after == 1 && off.app.values == [50.0] && off.app.after == 1
+}
+
+// Every order of the events of a slider with two thumbs
+
+@derive(Eq, std.Show)
+priv struct SliderWorld { slider: Slider, values: Vec<f64>, saved: Vec<f64>, down: bool, turns: u64 }
+
+impl std.Hash for SliderWorld { fn hash(w: Self) -> u64 { shown_hash(w) } }
+
+priv struct SliderModel { rule: SliderRule = SliderRule { range: NumberRange { min: 0.0, max: 4.0 }, gap: 1.0 }, lose_drop: bool = false }
+
+impl verify.Named<SliderEvent> for SliderModel { fn action_name(_m: Self, e: SliderEvent) -> str { std.text.show(e) } }
+
+impl verify.Model<SliderWorld, SliderEvent> for SliderModel {
+    fn init(_m: Self, mut out: Vec<SliderWorld>) { out.push(SliderWorld { slider: Slider {}, values: [1.0, 2.0], saved: [1.0, 2.0], down: false, turns: 5 }) }
+
+    fn actions(_m: Self, w: SliderWorld, mut out: Vec<SliderEvent>) {
+        if w.turns == 0 { return }
+        if w.down {
+            for at in [-3.0f64, 1.0, 2.6, 5.0] { out.push(.Pull(at)) }
+            for e in [SliderEvent.Drop, .Cancel] { out.push(e) }
+        } else {
+            for at in [0.0f64, 2.0, 4.0] { out.push(.Press { at, thumb: .None }) }
+            for thumb in 0..2u64 { out.push(.Press { at: 1.4, thumb: .Some(thumb) }) }
+        }
+        for by in [NumberMove.Least, .Most, .Step { up: true, size: .Step }] { out.push(.Step(by)) }
+        for e in [SliderEvent.Rest, .Focus(0), .Focus(1)] { out.push(e) }
+    }
+
+    fn step(m: Self, old: SliderWorld, e: SliderEvent) -> Option<SliderWorld> {
+        let w = old.clone()
+        w.turns -= 1
+        if e is .Press { .. } { w.down = true }
+        if e is .Drop | .Cancel { w.down = false }
+        if e is .Drop && m.lose_drop {
+            w.slider.held = .None
+            return .Some(w)
+        }
+        match w.slider.hear(e, w.values, m.rule) {
+            .Nothing => {}
+            .Set(values) => w.values = values.clone()
+            .Keep(values) => {
+                w.values = values.clone()
+                w.saved = values.clone()
+            }
+        }
+        .Some(w)
+    }
+
+    fn check(_m: Self, w: SliderWorld, mut out: Vec<verify.FailureId>) {
+        let (a, b) = (w.values[0], w.values[1])
+        must(a >= 0.0 && b <= 4.0 && a == std.f64.floor(a) && b == std.f64.floor(b), "a_value_is_a_step_of_the_line", mut out)
+        must(b - a >= 1.0, "the_thumbs_keep_their_gap", mut out)
+        must(w.slider.held is .Some(_) == w.down, "a_thumb_is_held_only_while_the_button_is_down", mut out)
+        must(w.down || w.slider.keyed is .Some(_) || w.values == w.saved, "a_change_that_ends_is_kept", mut out)
+    }
+}
+
+test "model: the thumbs keep their order, and each change that ends is kept" {
+    let space = verify.spec<SliderModel, SliderWorld, SliderEvent>(SliderModel {}).explore(.{ name: "slider", deadlock: false })
+    assert space.states_len() > 100
+}
+
+test "model: the check finds a slider that does not keep the value of a drag" {
+    let proof = verify.spec<SliderModel, SliderWorld, SliderEvent>(SliderModel { lose_drop: true }).try_explore(.{ name: "slider", deadlock: false }).verdict
+    verify.breaks("drop_is_lost", proof, op: .Some("state")).assert_caught()
+}

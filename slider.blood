@@ -1,0 +1,250 @@
+/// Numbers along a line, each with a thumb that a person moves: a volume, or the two ends of a
+/// price. `slide.blood` is the simple one, without steps and with one thumb.
+namespace behave
+
+@derive(Eq, std.Show)
+pub struct Slider {
+    /// The thumb that moved last. It has the keys, and is above the others.
+    pub at: u64 = 0
+    pub held: Option<SliderHold> = .None
+    /// The values before a key went down, until it comes up.
+    pub keyed: Option<Vec<f64>> = .None
+}
+
+@derive(Eq, std.Show)
+pub struct SliderHold {
+    /// Thumbs with the same value: the first movement says which one the hand has.
+    pub stack: Option<SliderStack> = .None
+    /// How far from the value of its thumb the press was.
+    pub off: f64 = 0.0
+    /// The values before the press.
+    pub from: Vec<f64>
+}
+
+@derive(Eq, std.Show, Copy)
+pub struct SliderStack { pub first: u64, pub last: u64 }
+
+/// The minimum and the maximum of the range MUST be numbers.
+@derive(Eq, std.Show, Copy)
+pub struct SliderRule {
+    pub range: NumberRange = NumberRange { min: 0.0, max: 100.0 }
+    /// How many steps stay between two thumbs.
+    pub gap: f64 = 0.0
+    /// How far Page Up goes. Without it, as far as an arrow with Shift.
+    pub page: Option<f64> = .None
+    /// The minimum is at the bottom.
+    pub upright: bool = false
+    /// The minimum is at the right. It does nothing to a line that goes up.
+    pub rtl: bool = false
+    pub access: ControlUse = .Change
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum SliderEvent {
+    /// `at` is the value below the hand, which can be past the ends. `thumb` is the one below it.
+    Press { at: f64, thumb: Option<u64> }
+    Pull { at: f64 }
+    /// The hand left the thumb, or the window took the pointer: the values stay.
+    Drop
+    /// The values go back to the ones before the press.
+    Cancel
+    Step { by: NumberMove }
+    Page { up: bool }
+    /// The key came up, or the focus went away.
+    Rest
+    /// `Tab` goes to this thumb.
+    Focus { thumb: u64 }
+}
+
+@derive(Eq, std.Show)
+pub enum SliderDone {
+    Nothing
+    /// The values of a drag or of a key that continues, or the ones that came back.
+    Set { values: Vec<f64> }
+    /// The values at the end: the ones to keep.
+    Keep { values: Vec<f64> }
+}
+
+pub fn Slider.hear(mut s: Slider, event: SliderEvent, values: [f64], rule: SliderRule) -> SliderDone {
+    if values.is_empty() { return .Nothing }
+    s.at = std.num.min(s.at, values.len() - 1)
+    match event {
+        .Press { at, thumb } => {
+            if !(rule.access is .Change) || s.held is .Some(_) { return .Nothing }
+            let from = std.mem.replace(mut s.keyed, .None) ?? values.to_vec()
+            let on = std.f64.clamp(at, rule.range.min, rule.range.max)
+            if thumb is .Some(i) {
+                s.at = std.num.min(i, values.len() - 1)
+                let stack = stack_at(values, s.at)
+                s.held = .Some(SliderHold { stack: if stack.first < stack.last { .Some(stack) } else { .None }, off: at - values[s.at], from })
+                return .Nothing
+            }
+            let near = nearest_thumb(values, on)
+            let stack = stack_at(values, near)
+            s.at = if on > values[near] { stack.last } else { stack.first }
+            let undecided = on == values[near] && stack.first < stack.last
+            s.held = .Some(SliderHold { stack: if undecided { .Some(stack) } else { .None }, from })
+            if undecided { .Nothing } else { s.move_to(on, values, rule) }
+        }
+        .Pull(at) => {
+            if !(rule.access is .Change) { return s.hear(.Drop, values, rule) }
+            let .Some(h) = s.held else { return .Nothing }
+            let to = at - h.off
+            if h.stack is .Some(stack) {
+                let now = values[std.num.min(stack.first, values.len() - 1)]
+                if to == now { return .Nothing }
+                s.at = std.num.min(if to < now { stack.first } else { stack.last }, values.len() - 1)
+                s.held = .Some(SliderHold { off: h.off, from: h.from.clone() })
+            }
+            s.move_to(to, values, rule)
+        }
+        .Drop => {
+            let .Some(h) = std.mem.replace(mut s.held, .None) else { return .Nothing }
+            kept_values(h.from, values)
+        }
+        .Cancel => {
+            let .Some(h) = std.mem.replace(mut s.held, .None) else { return .Nothing }
+            if h.from == values { .Nothing } else { .Set(h.from.clone()) }
+        }
+        .Step(by) => {
+            if !s.takes_key(values, rule) { return .Nothing }
+            s.move_to(rule.range.move_from(values[s.at], by), values, rule)
+        }
+        .Page(up) => {
+            if !s.takes_key(values, rule) { return .Nothing }
+            let far = rule.page ?? rule.range.large ?? rule.range.step * 10.0
+            s.move_to(values[s.at] + (if up { far } else { -far }), values, rule)
+        }
+        .Rest => {
+            let .Some(from) = std.mem.replace(mut s.keyed, .None) else { return .Nothing }
+            kept_values(from, values)
+        }
+        .Focus(thumb) => {
+            let done = s.hear(.Rest, values, rule)
+            s.at = std.num.min(thumb, values.len() - 1)
+            move done
+        }
+    }
+}
+
+/// True while the hand has a thumb, or a key that moved one is down.
+pub fn Slider.is_busy(s: Slider) -> bool { s.held is .Some(_) || s.keyed is .Some(_) }
+
+/// Where a thumb can go: its neighbors stop it. The ends of the line win over the gap.
+pub fn SliderRule.ends(r: SliderRule, values: [f64], thumb: u64) -> (f64, f64) {
+    let (gap, top) = (r.gap * r.range.step, r.range.top())
+    let low = if thumb > 0 { number_limit(values[thumb - 1] + gap, r.range.min, top) } else { r.range.min }
+    let high = if thumb + 1 < values.len() { number_limit(values[thumb + 1] - gap, low, top) } else { number_limit(top, low, top) }
+    (low, high)
+}
+
+/// The values after one thumb goes to `to`.
+pub fn SliderRule.moved(r: SliderRule, values: [f64], thumb: u64, to: f64) -> Vec<f64> {
+    let (low, high) = r.ends(values, thumb)
+    let next = values.to_vec()
+    next[thumb] = number_limit(r.range.snap(to), low, high)
+    next
+}
+
+/// Values from another place, in order, on the steps and with their gap.
+pub fn SliderRule.fit(r: SliderRule, values: [f64]) -> Vec<f64> {
+    let next: Vec<f64> = [number_limit(x, r.range.min, r.range.max) for x in values]
+    next.sort_by({ (a: f64, b: f64) -> std.Ordering => if a < b { .Less } else if a > b { .Greater } else { .Equal } })
+    for i in 0..next.len() { next = r.moved(next, i, next[i]) }
+    next
+}
+
+/// Where a value is on the line, from 0 to 1, also for a mark.
+pub fn SliderRule.part(r: SliderRule, value: f64) -> f32 { fraction_of(value, r.range.min, r.range.max, .Linear).to_f32() }
+
+/// The part of the line to fill, from its start: up to a thumb that is alone, or between the first
+/// one and the last one.
+pub fn SliderRule.filled(r: SliderRule, values: [f64]) -> (f32, f32) {
+    if values.is_empty() { return (0.0, 0.0) }
+    (if values.len() > 1 { r.part(values[0]) } else { 0.0 }, r.part(values[values.len() - 1]))
+}
+
+/// Puts the behavior on the node just closed, which has the line and its thumbs, and is one stop of
+/// `Tab`: that key goes from thumb to thumb. The line starts `pad` points from the ends of the node,
+/// and a thumb is `size` points along it. For thumbs that do not go out of the line, `pad` is half
+/// of `size`, and `slide_at` gives their place. `label` and `said` are the name and the value of the
+/// thumb `s.at`, for a screen reader. When the slider goes off during a drag, send `Drop`.
+pub fn on_slider<Msg>(mut v: ui.View<Msg>, s: Slider, values: [f64], rule: SliderRule, pad: f32, size: f32, label: str, said: str, send: |SliderEvent| -> Msg) {
+    if values.is_empty() { return }
+    let thumb = std.num.min(s.at, values.len() - 1)
+    let held = s.held is .Some(_)
+    if !(rule.access is .Off) {
+        v.on_input({ move e =>
+            let line = SliderLine.of(rule, e, pad)
+            match e.kind {
+                .Down { button: .Left, .. } => if rule.access is .Change { .Send(send(.Press { at: line.value(rule), thumb: line.thumb(rule, values, thumb, size) })) } else { .Take }
+                .Move => if held { .Send(send(.Pull(line.value(rule)))) } else { .Pass }
+                .Up { .. } | .Cancel => if held { .Send(send(.Drop)) } else { .Pass }
+                .Key { key, .. } => {
+                    if held && key is .Escape { return .Send(send(.Cancel)) }
+                    if key is .Tab && !has_command(e.mods) {
+                        if e.mods.shift && thumb > 0 { return .Send(send(.Focus(thumb - 1))) }
+                        if !e.mods.shift && thumb + 1 < values.len() { return .Send(send(.Focus(thumb + 1))) }
+                        return .Pass
+                    }
+                    let .Some(by) = number_key(key, e.mods, .All, rule.rtl && !rule.upright) else { return .Pass }
+                    if !(rule.access is .Change) { return .Take }
+                    .Send(send(if key is .PageUp { .Page(true) } else if key is .PageDown { .Page(false) } else { .Step(by) }))
+                }
+                .KeyUp { .. } | .Blur => if s.keyed is .Some(_) { .Send(send(.Rest)) } else { .Pass }
+                _ => .Pass
+            }
+        })
+    }
+    let (low, high) = rule.ends(values, thumb)
+    v.describe_range(values[thumb].to_f32(), low.to_f32(), high.to_f32(), false, true)
+    v.describe_label(label)
+    v.describe(match rule.access { .Change => 0, .Read => ui.READ_ONLY, .Off => ui.DISABLED }, said)
+}
+
+/// The place of the hand along the line, and how long the line is, in points from its start.
+priv struct SliderLine { at: f64, long: f64 }
+
+priv fn SliderLine.of(rule: SliderRule, e: ui.InputEvent, pad: f32) -> SliderLine {
+    let long = if rule.upright { e.rect.h } else { e.rect.w }
+    let at = if rule.upright { long - e.y } else if rule.rtl { long - e.x } else { e.x }
+    SliderLine { at: (at - pad).to_f64(), long: (long - 2.0 * pad).to_f64() }
+}
+
+priv fn SliderLine.value(l: SliderLine, rule: SliderRule) -> f64 { if l.long > 0.0 { rule.range.min + l.at / l.long * (rule.range.max - rule.range.min) } else { rule.range.min } }
+
+/// The thumb below the hand. The one that moved last is above the others.
+priv fn SliderLine.thumb(l: SliderLine, rule: SliderRule, values: [f64], top: u64, size: f32) -> Option<u64> {
+    let found: Option<u64> = .None
+    for i in 0..values.len() {
+        let far = std.f64.abs(rule.part(values[i]).to_f64() * l.long - l.at)
+        if far <= size.to_f64() / 2.0 && !(found == .Some(top)) { found = .Some(i) }
+    }
+    found
+}
+
+/// Remembers the values before the first key. During a drag, its release keeps the values.
+priv fn Slider.takes_key(mut s: Slider, values: [f64], rule: SliderRule) -> bool {
+    if !(rule.access is .Change) { return false }
+    if s.keyed is .None && s.held is .None { s.keyed = .Some(values.to_vec()) }
+    true
+}
+
+priv fn Slider.move_to(s: Slider, to: f64, values: [f64], rule: SliderRule) -> SliderDone {
+    let next = rule.moved(values, s.at, to)
+    if next[s.at] == values[s.at] { .Nothing } else { .Set(move next) }
+}
+
+priv fn kept_values(from: Vec<f64>, values: [f64]) -> SliderDone { if from == values { .Nothing } else { .Keep(values.to_vec()) } }
+
+priv fn nearest_thumb(values: [f64], at: f64) -> u64 {
+    let near: u64 = 0
+    for i in 1..values.len() { if std.f64.abs(values[i] - at) < std.f64.abs(values[near] - at) { near = i } }
+    near
+}
+
+priv fn stack_at(values: [f64], thumb: u64) -> SliderStack {
+    let stack = SliderStack { first: thumb, last: thumb }
+    for i in 0..values.len() { if values[i] == values[thumb] { stack = SliderStack { first: std.num.min(stack.first, i), last: std.num.max(stack.last, i) } } }
+    stack
+}
