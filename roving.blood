@@ -1,0 +1,153 @@
+/// One stop of `Tab` for a group of entries, and the keys that go between them.
+namespace behave
+
+@derive(Eq, std.Show, Copy)
+pub enum RovingAxis { Down, Across, Both }
+
+/// How the keys of a group go.
+@derive(Eq, std.Show, Copy)
+pub struct RovingRule {
+    pub axis: RovingAxis = .Down
+    /// A step after the last entry goes to the first one. A page and Shift never do it.
+    pub loops: bool = false
+    /// The keys go over the entries that are off.
+    pub skip_off: bool = true
+    /// The stop stays on the last entry that had the focus. If not, it goes back to the preferred one.
+    pub remember: bool = true
+    /// How many entries Page Up and Page Down go. Zero: the group does not use these keys.
+    pub page: u64 = 0
+    pub rtl: bool = false
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum RovingStep { Next, Back, PageNext, PageBack, First, Last }
+
+@derive(Eq, std.Show, Copy)
+pub struct Roving {
+    /// The entry that had the focus last, as its place in the entries.
+    pub at: Option<u64> = .None
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum RovingEvent {
+    Go { step: RovingStep }
+    Focus { at: u64 }
+    /// The pointer or a key uses the entry.
+    Press { at: u64 }
+    /// The focus goes out of the group.
+    Leave
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum RovingDone { Nothing, Focus { at: u64 }, Press { at: u64 } }
+
+/// Applies an event. `preferred` is the entry that is selected, if there is one.
+pub fn Roving.hear(mut s: Roving, event: RovingEvent, entries: [Entry], preferred: Option<u64>, rule: RovingRule) -> RovingDone {
+    match event {
+        .Go(step) => {
+            let .Some(to) = roving_step(entries, s.stop(entries, preferred, rule), step, rule) else { return .Nothing }
+            s.focus(to)
+        }
+        .Focus(at) => if at < entries.len() && !(rule.skip_off && entries[at].off) { s.focus(at) } else { .Nothing }
+        .Press(at) => {
+            if at >= entries.len() || entries[at].off { return .Nothing }
+            s.at = .Some(at)
+            .Press(at)
+        }
+        .Leave => {
+            if !rule.remember { s.at = .None }
+            .Nothing
+        }
+    }
+}
+
+/// The entry that has the stop: the last one with the focus, then the preferred one, then the first
+/// one that is on.
+pub fn Roving.stop(s: Roving, entries: [Entry], preferred: Option<u64>, rule: RovingRule) -> Option<u64> {
+    if s.at is .Some(at) { if at < entries.len() && !(rule.skip_off && entries[at].off) { return .Some(at) } }
+    if preferred is .Some(at) { if at < entries.len() && !entries[at].off { return .Some(at) } }
+    for i in 0..entries.len() { if !entries[i].off { return .Some(i) } }
+    if entries.is_empty() || rule.skip_off { .None } else { .Some(0) }
+}
+
+/// Follows the entry after the list changes. `place` says where an entry is now.
+pub fn Roving.relist(mut s: Roving, place: |u64| -> Option<u64>) {
+    if s.at is .Some(at) { s.at = place(at) }
+}
+
+/// The entry where a step goes. Without a start, it goes to the nearest end of the list. At an end
+/// of the list it answers the start.
+pub fn roving_step(entries: [Entry], from: Option<u64>, step: RovingStep, rule: RovingRule) -> Option<u64> {
+    open_step(entries.len(), from, step, rule) { i => !entries[i].off }
+}
+
+/// The step of a key. A key with a modifier that is not Shift is not for the group.
+pub fn roving_key(key: ui.KeyIn, mods: ui.Mods, rule: RovingRule) -> Option<RovingStep> {
+    if mods.cmd || mods.opt || mods.ctrl { return .None }
+    let (down, across) = (rule.axis != .Across, rule.axis != .Down)
+    match key {
+        .Down if down => .Some(.Next)
+        .Up if down => .Some(.Back)
+        .Right if across => .Some(if rule.rtl { .Back } else { .Next })
+        .Left if across => .Some(if rule.rtl { .Next } else { .Back })
+        .Home => .Some(.First)
+        .End => .Some(.Last)
+        .PageDown if rule.page > 0 => .Some(.PageNext)
+        .PageUp if rule.page > 0 => .Some(.PageBack)
+        _ => .None
+    }
+}
+
+/// Puts the group on the node just closed, which is one stop of `Tab`. `at` is the entry at a place
+/// of that node. The entries MUST NOT have a click of their own. Enter and Space press the entry
+/// with the stop.
+pub fn on_roving<Msg>(mut v: ui.View<Msg>, s: Roving, entries: [Entry], preferred: Option<u64>, rule: RovingRule, at: |f32, f32| -> Option<u64>, send: |RovingEvent| -> Msg) {
+    v.on_input({ move e =>
+        match e.kind {
+            .Down { button: .Left, .. } => if at(e.x, e.y) is .Some(i) { .Send(send(.Focus(i))) } else { .Pass }
+            .Up { button: .Left } => {
+                let i = at(e.x, e.y)
+                if i is .Some(i) && s.at == .Some(i) { .Send(send(.Press(i))) } else { .Pass }
+            }
+            .Key { key, .. } => {
+                if roving_key(key, e.mods, rule) is .Some(step) { return .Send(send(.Go(step))) }
+                let plain = e.mods == (ui.Mods {})
+                if plain && key is .Enter | .Space { if s.stop(entries, preferred, rule) is .Some(i) { return .Send(send(.Press(i))) } }
+                .Pass
+            }
+            .Blur => .Send(send(.Leave))
+            _ => .Pass
+        }
+    })
+}
+
+/// The same step for `n` places of which only some are `open`.
+priv fn open_step(n: u64, from: Option<u64>, step: RovingStep, rule: RovingRule, open: |u64| -> bool) -> Option<u64> {
+    let back = step is .Back | .PageBack | .Last
+    let start: Option<u64> = if step is .First | .Last { .None } else { from }
+    let left = if start is .Some(_) && step is .PageNext | .PageBack { std.num.max(rule.page, 1) } else { 1 }
+    // The places where the step can still go, as `[lo, hi)`.
+    let (lo, hi) = match start {
+        .Some(at) => if back { (0u64, std.num.min(at, n)) } else { (std.num.min(at + 1, n), n) }
+        .None => (0u64, n)
+    }
+    let found: Option<u64> = .None
+    while left > 0 && lo < hi {
+        let i = if back { hi - 1 } else { lo }
+        if back { hi -= 1 } else { lo += 1 }
+        if !rule.skip_off || open(i) {
+            found = .Some(i)
+            left -= 1
+        }
+    }
+    let .Some(at) = start else { return found }
+    if found is .Some(_) { return found }
+    if rule.loops && step is .Next | .Back { return open_step(n, .None, step, rule, open) }
+    if at < n { .Some(at) } else { .None }
+}
+
+priv fn Roving.focus(mut s: Roving, to: u64) -> RovingDone {
+    if s.at == .Some(to) { return .Nothing }
+    s.at = .Some(to)
+    .Focus(to)
+}
