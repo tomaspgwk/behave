@@ -1,0 +1,95 @@
+/// The way of the pointer from a control to the window that it opened: it can go over other
+/// controls and over the space between the two.
+namespace behave
+
+/// The triangle from the place where the pointer left a control to the near edge of its window, as
+/// a submenu. A move in it is not a change to another entry, until the pointer rests.
+@derive(Eq, std.Show, Copy)
+pub struct SafeArea { pub way: Option<SafeWay> = .None }
+
+@derive(Eq, std.Show, Copy)
+pub struct SafeWay { pub from_x: f32, pub from_y: f32, pub to: Area, pub across: bool, pub last: f32, pub rest_ms: u64 }
+
+/// How long the pointer can stay still in the triangle.
+pub const SAFE_REST_MS: u64 = 100
+/// How far the triangle goes past the ends of the window.
+priv const SAFE_WIDER: f32 = 8.0
+/// How far the space between a control and its window goes past the two.
+priv const BRIDGE_WIDER: f32 = 4.0
+
+/// The pointer left the control at a point. `across` says that the window is at the left or the
+/// right of the control, and not above or below.
+pub fn SafeArea.start(mut s: SafeArea, x: f32, y: f32, to: Area, across: bool, now_ms: u64) {
+    s.way = .Some(SafeWay { from_x: x, from_y: y, to, across, last: if across { x } else { y }, rest_ms: now_ms + SAFE_REST_MS })
+}
+
+pub fn SafeArea.stop(mut s: SafeArea) { s.way = .None }
+
+/// Whether the pointer still has time in the triangle.
+pub fn SafeArea.active(s: SafeArea, now_ms: u64) -> bool { if s.way is .Some(w) { now_ms < w.rest_ms } else { false } }
+
+/// Says if a move must not change the entry. At `SafeArea.wakes_at`, look at what is below the
+/// pointer: it rested.
+pub fn SafeArea.ignores(mut s: SafeArea, x: f32, y: f32, now_ms: u64) -> bool {
+    let .Some(w) = s.way else { return false }
+    if now_ms >= w.rest_ms { return false }
+    let near = if w.across { if w.to.x >= w.from_x { w.to.x } else { w.to.x + w.to.w } } else if w.to.y >= w.from_y { w.to.y } else { w.to.y + w.to.h }
+    let at = if w.across { x } else { y }
+    let inside = if w.across {
+        in_triangle((x, y), (w.from_x, w.from_y), (near, w.to.y - SAFE_WIDER), (near, w.to.y + w.to.h + SAFE_WIDER))
+    } else {
+        in_triangle((x, y), (w.from_x, w.from_y), (w.to.x - SAFE_WIDER, near), (w.to.x + w.to.w + SAFE_WIDER, near))
+    }
+    let good = inside && std.f32.abs(near - at) <= std.f32.abs(near - w.last) + 1.0
+    s.way = .Some(SafeWay { last: at, rest_ms: if good { now_ms + SAFE_REST_MS } else { std.u64.MAX }, ..w })
+    good
+}
+
+pub fn SafeArea.wakes_at(s: SafeArea) -> Option<u64> {
+    if s.way is .Some(w) { if w.rest_ms < std.u64.MAX { return .Some(w.rest_ms) } }
+    .None
+}
+
+/// Whether a point is on a control, on its window, or between the two. The pointer can leave the
+/// control by any edge.
+pub fn bridged(control: Area, window: Area, x: f32, y: f32) -> bool {
+    let corners: Vec<(f32, f32)> = []
+    for a in [control, window] {
+        let (left, top) = (a.x - BRIDGE_WIDER, a.y - BRIDGE_WIDER)
+        let (right, bottom) = (a.x + a.w + BRIDGE_WIDER, a.y + a.h + BRIDGE_WIDER)
+        for p in [(left, top), (right, top), (right, bottom), (left, bottom)] { corners.push(p) }
+    }
+    // A point is out of the smallest convex shape when a line through two corners has all the
+    // corners on one side, and the point on the other.
+    for i in 0..corners.len() {
+        for j in 0..corners.len() {
+            if corners[i] == corners[j] || turn_of(corners[i], corners[j], (x, y)) >= 0.0 { continue }
+            let edge = true
+            for c in corners { if turn_of(corners[i], corners[j], c) < 0.0 { edge = false } }
+            if edge { return false }
+        }
+    }
+    true
+}
+
+/// The space between a control and its window, where a node must hear the pointer. It has no size
+/// when the two touch.
+pub fn bridge_gap(control: Area, window: Area) -> Area {
+    let left = std.f32.min(control.x, window.x) - BRIDGE_WIDER
+    let right = std.f32.max(control.x + control.w, window.x + window.w) + BRIDGE_WIDER
+    let top = std.f32.min(control.y, window.y) - BRIDGE_WIDER
+    let bottom = std.f32.max(control.y + control.h, window.y + window.h) + BRIDGE_WIDER
+    if window.y >= control.y + control.h { return Area { x: left, y: control.y + control.h, w: right - left, h: window.y - control.y - control.h } }
+    if control.y >= window.y + window.h { return Area { x: left, y: window.y + window.h, w: right - left, h: control.y - window.y - window.h } }
+    if window.x >= control.x + control.w { return Area { x: control.x + control.w, y: top, w: window.x - control.x - control.w, h: bottom - top } }
+    if control.x >= window.x + window.w { return Area { x: window.x + window.w, y: top, w: control.x - window.x - window.w, h: bottom - top } }
+    Area { x: window.x, y: window.y }
+}
+
+priv fn in_triangle(p: (f32, f32), a: (f32, f32), b: (f32, f32), c: (f32, f32)) -> bool {
+    let (one, two, three) = (turn_of(a, b, p), turn_of(b, c, p), turn_of(c, a, p))
+    !((one < 0.0 || two < 0.0 || three < 0.0) && (one > 0.0 || two > 0.0 || three > 0.0))
+}
+
+/// Above zero when `c` is at the right of the way from `a` to `b`, on a screen.
+priv fn turn_of(a: (f32, f32), b: (f32, f32), c: (f32, f32)) -> f32 { (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0) }
