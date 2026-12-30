@@ -40,7 +40,7 @@ pub const AUTO_SCROLL_MS: u64 = 16
 /// example a place to drop. Find the target of the drag again after each scroll.
 pub fn AutoScroll.step(mut s: AutoScroll, at: Spot, ports: [ScrollPort], other: bool, rules: AutoScrollRules) -> Vec<ScrollBy> {
     let over: Option<u64> = .None
-    for i in 0..ports.len() { if over is .None && ports[i].area.has(at) { over = .Some(i) } }
+    for i in 0..ports.len() { if over is .None && ports[i].area.holds(at) { over = .Some(i) } }
     if over is .Some(_) || other { s.last = over }
     if s.last is .Some(i) { if i >= ports.len() { s.last = .None } }
     let done: Vec<ScrollBy> = []

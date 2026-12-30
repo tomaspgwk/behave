@@ -36,7 +36,7 @@ pub fn Area.middle(a: Area) -> Spot { Spot { x: a.x + a.w / 2.0, y: a.y + a.h / 
 pub fn Area.right(a: Area) -> f32 { a.x + a.w }
 pub fn Area.bottom(a: Area) -> f32 { a.y + a.h }
 pub fn Area.moved(a: Area, by: Spot) -> Area { Area { x: a.x + by.x, y: a.y + by.y, ..a } }
-pub fn Area.has(a: Area, p: Spot) -> bool { p.x >= a.x && p.x <= a.right() && p.y >= a.y && p.y <= a.bottom() }
+pub fn Area.holds(a: Area, p: Spot) -> bool { p.x >= a.x && p.x <= a.right() && p.y >= a.y && p.y <= a.bottom() }
 
 /// The number of the grid that is nearest to `n`.
 fn to_grid(n: f32, step: f32) -> f32 { std.f32.round(n / step) * step }

@@ -20,7 +20,21 @@ blood pkg add github:tomaspgwk/behave@v0.1.0
 | File | Behavior |
 |---|---|
 | `split.blood` | The width of a pane, from its edge: limits, fold, double click, arrow keys |
-| `sort.blood` | A long list whose rows the hand moves, with scroll at its edges |
+| `sort.blood` | A long list whose rows the hand or the keyboard moves, with scroll at its edges |
+| `sort_keys.blood` | The keys and the notes for a screen reader that the ordered lists share |
+| `arrange.blood` | The order of entries of any size, in a list, a line or a grid, also in groups |
+| `transfer.blood` | Entries that move between lists |
+| `tree_sort.blood` | The order and the levels of a tree |
+| `auto_scroll.blood` | The scroll of the parts of a window during a drag |
+| `move.blood` | A thing that the user puts in any place |
+| `resize.blood` | A box that the user changes from its edges and corners, or draws |
+| `spans.blood` | Ranges on tracks: a calendar, a plan, a video |
+| `pad.blood` | A value in two dimensions |
+| `swipe_actions.blood` | Actions behind a row |
+| `hold.blood`, `repeat.blood` | A press that must last, and a press that repeats its action |
+| `preview.blood` | An option that the user tries before the choice |
+| `canvas_view.blood`, `connect.blood` | The movement and the zoom of a surface, and lines between its ports |
+| `spot.blood` | Points, and how far is a drag |
 | `scroll.blood` | The visible lines, the thumb and the wheel of a long list |
 | `slide.blood` | A value along a line |
 | `tip.blood` | The wait and the place of the name of a control |
@@ -44,6 +58,9 @@ behave.on_split(mut v, s.side, RANGE, 16.0) { e => .SizeSide(e) }
 
 - `on_split`, `on_wheel` and `shield` use the node just closed. `on_sort` and `press` use the open container.
 - `ui` gives an event only to the nearest `on_input`. A row with its own handler MUST send the wheel to its list.
+- The functions with a composite (`on_arrange`, `on_transfer`, `on_tree_sort`, `on_spans`, `on_preview`) go on the container. The application gives them the areas of the entries, because `ui` does not tell them. The entries MUST NOT have a handler of their own, but a button in an entry gets its click.
+- The application keeps the present text of a note (`Sort.note`, `Arrange.note`) and gives it as `said`.
+- When the data changes during a drag, call `follow` (`Arrange`, `Transfer`, `TreeSort`, `Spans`).
 - After `SortDone.Land`, send `Settle` after `LAND_MS`. Without it, the row stays above the list.
 
 ## Test

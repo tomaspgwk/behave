@@ -240,7 +240,7 @@ pub fn on_tree_sort<Msg>(mut v: ui.View<Msg>, s: TreeSort, rows: [TreeSortRow], 
     v.on_input({ move e =>
         let at = Spot { x: e.x, y: e.y }
         match e.kind {
-            .Down { button: .Left, .. } => for i in 0..rows.len() { if rows[i].shown && hands[i].has(at) { return .Send(send(.Press { id: rows[i].id, at, fixed: !can(rows[i].id) })) } }
+            .Down { button: .Left, .. } => for i in 0..rows.len() { if rows[i].shown && hands[i].holds(at) { return .Send(send(.Press { id: rows[i].id, at, fixed: !can(rows[i].id) })) } }
             .Move => if held && !keys { return .Send(send(.Pull(at))) }
             .Up { .. } => if held && !keys { return .Send(send(.Drop)) }
             .Cancel | .Blur => if held { return .Send(send(.Cancel)) }
