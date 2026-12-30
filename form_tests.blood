@@ -1,0 +1,212 @@
+namespace behave
+
+priv const MISSING: Option<FormProblem> = Option.Some(FormProblem.Missing)
+
+priv fn two(name: Option<FormProblem>, mail: Option<FormProblem>) -> Vec<FormCheck> { [FormCheck { name: "name", problem: name }, FormCheck { name: "mail", problem: mail }] }
+
+test "an error waits for a try to send, and the first one gets the focus" {
+    // Arrange
+    let f = Form {}
+    let checks = two(MISSING, .Some(.WrongType))
+    let _ = f.hear(.Change { name: "mail" }, checks)
+    let _ = f.hear(.Leave { name: "mail" }, checks)
+    let before = f.shown(checks[1])
+    // Act
+    let done = f.hear(.Submit, checks)
+    // Assert
+    assert before is .Nothing && done == .Focus { name: "name" } && f.shown(checks[0]) == .Problem { problem: .Missing } && f.shown(checks[1]) == .Problem { problem: .WrongType }
+}
+
+test "after the try, the errors follow the values" {
+    // Arrange
+    let f = Form {}
+    let _ = f.hear(.Submit, two(MISSING, .None))
+    // Act
+    let _ = f.hear(.Change { name: "name" }, two(.None, .None))
+    let good = f.shown(two(.None, .None)[0])
+    let bad = f.shown(two(.Some(.TooShort), .None)[0])
+    let other = f.shown(two(.None, MISSING)[1])
+    // Assert
+    assert good is .Good && bad == .Problem { problem: .TooShort } && other is .Nothing && f.hear(.Submit, two(.None, .None)) is .Send
+}
+
+test "an error of the server shows at once, and goes when its value changes" {
+    // Arrange
+    let f = Form {}
+    let checks = two(.None, .None)
+    // Act
+    let done = f.hear(.Answer { refusals: [FormRefusal { name: "mail", text: "Taken" }] }, checks)
+    let shown = f.shown(checks[1])
+    let _ = f.hear(.Change { name: "name" }, checks)
+    let still = f.shown(checks[1])
+    let _ = f.hear(.Change { name: "mail" }, checks)
+    // Assert
+    assert done == .Focus { name: "mail" } && shown == .Refusal { text: "Taken" } && still == shown && f.shown(checks[1]) is .Nothing
+}
+
+test "the first refusal is the first one of the screen, and it does not stop a new try" {
+    // Arrange
+    let f = Form {}
+    let checks = two(.None, .None)
+    // Act
+    let done = f.hear(.Answer { refusals: [FormRefusal { name: "mail", text: "Taken" }, FormRefusal { name: "name", text: "Bad" }, FormRefusal { name: "gone", text: "?" }] }, checks)
+    // Assert
+    assert done == .Focus { name: "name" } && f.hear(.Submit, checks) is .Send
+    let _ = f.hear(.Answer { refusals: [] }, checks)
+    assert f.shown(checks[0]) is .Nothing
+}
+
+test "after an error of the server, the errors of the field wait for a new try" {
+    // Arrange
+    let f = Form {}
+    let _ = f.hear(.Submit, two(MISSING, .None))
+    let _ = f.hear(.Answer { refusals: [FormRefusal { name: "name", text: "Taken" }] }, two(.None, .None))
+    // Act
+    let _ = f.hear(.Change { name: "name" }, two(MISSING, .None))
+    // Assert
+    assert f.shown(two(MISSING, .None)[0]) is .Nothing
+}
+
+test "a field that is off has no errors and does not stop the form" {
+    // Arrange
+    let f = Form {}
+    let checks = [FormCheck { name: "name", problem: MISSING, off: true }]
+    // Act
+    let done = f.hear(.Submit, checks)
+    let _ = f.hear(.Answer { refusals: [FormRefusal { name: "name", text: "Taken" }] }, checks)
+    // Assert
+    assert done is .Send && f.shown(checks[0]) is .Nothing
+}
+
+test "a reset hides the errors and forgets the visits" {
+    // Arrange
+    let f = Form {}
+    let checks = two(MISSING, .None)
+    let _ = f.hear(.Leave { name: "name" }, checks)
+    let _ = f.hear(.Submit, checks)
+    let visited = f.is_touched("name")
+    // Act
+    let _ = f.hear(.Reset, checks)
+    // Assert
+    assert visited && !f.is_touched("name") && !f.is_touched("mail") && f.shown(checks[0]) is .Nothing
+}
+
+test "a form is dirty while a value is not the first one" {
+    // Arrange
+    let same = FormCheck { name: "name" }
+    let other = FormCheck { name: "mail", dirty: true }
+    // Act
+    // Assert
+    assert is_form_dirty([same.clone(), other]) && !is_form_dirty([same])
+}
+
+test "a box with a part checked gets all, and then changes" {
+    // Arrange
+    // Act
+    let once = Checked.Part.pressed()
+    // Assert
+    assert once is .On && once.pressed() is .Off && Checked.Off.pressed() is .On
+    assert Checked.of_group(0, 3) is .Off && Checked.of_group(2, 3) is .Part && Checked.of_group(3, 3) is .On && Checked.of_group(0, 0) is .Off
+    assert Checked.Part.problem(true) == MISSING && Checked.On.problem(true) is .None && Checked.Off.problem(false) is .None
+}
+
+test "the space checks a box, and Enter sends its form one time" {
+    // Arrange
+    // Act
+    // Assert
+    assert check_key(.Space, false) == .Some(.Press) && check_key(.Enter, false) == .Some(.Submit) && check_key(.Enter, true) is .None && check_key(.Tab, false) is .None
+}
+
+@derive(Eq, std.Hash, std.Show)
+priv struct FormWorld { form: Form, bad: [bool; 2], tried: [bool; 2], refused: [bool; 2], wrong: bool, sent: bool, moves: u64 }
+
+@derive(Eq, std.Show, Copy)
+priv enum FormAct { Fix { at: u64 }, Spoil { at: u64 }, Leave { at: u64 }, Submit, Refuse { which: u64 }, Take, Reset }
+
+priv struct FormModel { moves: u64 = 6, keep_refusal: bool = false }
+
+priv const FIELDS: [str; 2] = ["name", "mail"]
+
+impl verify.Named<FormAct> for FormModel {
+    fn action_name(_m: Self, a: FormAct) -> str { match a { .Fix(_) => "fix", .Spoil(_) => "spoil", .Leave(_) => "leave", .Submit => "submit", .Refuse(_) => "refuse", .Take => "take", .Reset => "reset" } }
+}
+
+priv fn checks_of(s: FormWorld) -> Vec<FormCheck> { two(if s.bad[0] { MISSING } else { .None }, if s.bad[1] { MISSING } else { .None }) }
+
+impl verify.Model<FormWorld, FormAct> for FormModel {
+    fn init(m: Self, mut out: Vec<FormWorld>) { for a in [true, false] { out.push(FormWorld { form: Form {}, bad: [a, true], tried: [false, false], refused: [false, false], wrong: false, sent: false, moves: m.moves }) } }
+
+    fn actions(_m: Self, s: FormWorld, mut out: Vec<FormAct>) {
+        if s.moves == 0 { return }
+        for at in 0..2u64 { out.push(if s.bad[at] { .Fix(at) } else { .Spoil(at) }); out.push(.Leave(at)) }
+        out.push(.Submit)
+        out.push(.Reset)
+        if s.sent { for which in 1..4u64 { out.push(.Refuse(which)) }; out.push(.Take) }
+    }
+
+    fn step(m: Self, old: FormWorld, act: FormAct) -> Option<FormWorld> {
+        let s = old.clone()
+        s.moves -= 1
+        let done = match act {
+            .Fix(at) | .Spoil(at) => {
+                s.bad[at] = act is .Spoil(_)
+                if s.refused[at] { s.tried[at] = false }
+                s.refused[at] = false
+                if m.keep_refusal { FormDone.Nothing } else { s.form.hear(.Change { name: FIELDS[at].clone() }, checks_of(s)) }
+            }
+            .Leave(at) => s.form.hear(.Leave { name: FIELDS[at].clone() }, checks_of(s))
+            .Submit => {
+                for i in 0..2u64 { s.tried[i] = s.tried[i] || s.bad[i] }
+                s.sent = !s.bad[0] && !s.bad[1]
+                s.form.hear(.Submit, checks_of(s))
+            }
+            .Refuse(which) => {
+                let refusals: Vec<FormRefusal> = []
+                for i in 0..2u64 {
+                    if s.refused[i] { s.tried[i] = false }
+                    s.refused[i] = (which >> i) & 1 == 1
+                    if s.refused[i] { refusals.push(FormRefusal { name: FIELDS[i].clone(), text: "no" }) }
+                }
+                s.sent = false
+                s.form.hear(.Answer { refusals: move refusals }, checks_of(s))
+            }
+            .Take => {
+                for i in 0..2u64 {
+                    if s.refused[i] { s.tried[i] = false }
+                    s.refused[i] = false
+                }
+                s.sent = false
+                s.form.hear(.Answer { refusals: [] }, checks_of(s))
+            }
+            .Reset => {
+                s.tried = [false, false]
+                s.refused = [false, false]
+                s.sent = false
+                s.form.hear(.Reset, checks_of(s))
+            }
+        }
+        let first: u64 = match act { .Submit => if s.bad[0] { 0 } else if s.bad[1] { 1 } else { 9 }, .Refuse(_) => if s.refused[0] { 0 } else { 1 }, _ => 9 }
+        let got: u64 = if done is .Focus { name } { if name == "name" { 0 } else { 1 } } else { 9 }
+        s.wrong = got != first || (done is .Send) != (act is .Submit && s.sent)
+        .Some(s)
+    }
+
+    fn check(_m: Self, s: FormWorld, mut out: Vec<verify.FailureId>) {
+        let checks = checks_of(s)
+        for i in 0..2u64 {
+            let want: FormShown = if s.refused[i] { .Refusal { text: "no" } } else if !s.tried[i] { .Nothing } else if s.bad[i] { .Problem { problem: .Missing } } else { .Good }
+            if s.form.shown(checks[i]) != want { out.push(verify.FailureId.invariant("state", .Custom("an_error_shows_only_after_a_try"))) }
+        }
+        if s.wrong { out.push(verify.FailureId.invariant("state", .Custom("a_try_sends_or_goes_to_the_first_error"))) }
+    }
+}
+
+test "model: an error shows only after a try to send, in any order of events" {
+    let space = verify.spec<FormModel, FormWorld, FormAct>(FormModel {}).explore(.{ name: "form", deadlock: false })
+    assert space.states_len() > 1000
+}
+
+test "model: the check finds a refusal that stays after its value changes" {
+    let proof = verify.spec<FormModel, FormWorld, FormAct>(FormModel { moves: 5, keep_refusal: true }).try_explore(.{ name: "form", deadlock: false }).verdict
+    verify.breaks("the_refusal_stays", proof, op: .Some("state")).assert_caught()
+}

@@ -1,0 +1,175 @@
+/// Which errors a form shows, and when. The values belong to the application, which checks them.
+namespace behave
+
+/// What is wrong in a field. The application writes the text of each one.
+@derive(Eq, std.Hash, std.Show, Copy)
+pub enum FormProblem {
+    Missing
+    WrongType
+    WrongPattern
+    TooLong
+    TooShort
+    TooSmall
+    TooLarge
+    WrongStep
+    /// The text is not a value, as a date that is not whole.
+    NotAValue
+    /// A rule of the application, by its number.
+    Other { rule: u64 }
+}
+
+/// A field as it is now. Give them in the order of the screen.
+@derive(Eq, std.Show)
+pub struct FormCheck {
+    pub name: str
+    pub problem: Option<FormProblem> = .None
+    /// The value is not the first one.
+    pub dirty: bool = false
+    /// A field that is off or that nobody can write has no errors, and does not stop the form.
+    pub off: bool = false
+}
+
+@derive(Eq, std.Hash, std.Show)
+pub struct Form { pub fields: Vec<FormField> = [] }
+
+/// What the form knows of a field that has something to know.
+@derive(Eq, std.Hash, std.Show)
+pub struct FormField {
+    pub name: str
+    /// A person was in the field and left it.
+    pub touched: bool = false
+    /// A try to send the form found an error here, thus its errors show.
+    pub revealed: bool = false
+    /// The error that the server gave, until the value changes.
+    pub refusal: Option<str> = .None
+}
+
+@derive(Eq, std.Show)
+pub enum FormEvent {
+    Leave { name: str }
+    Change { name: str }
+    Submit
+    /// The server refused the form. No refusals: it took it.
+    Answer { refusals: Vec<FormRefusal> }
+    /// The application puts back the first values.
+    Reset
+}
+
+@derive(Eq, std.Show)
+pub struct FormRefusal { pub name: str, pub text: str }
+
+@derive(Eq, std.Show)
+pub enum FormDone {
+    Nothing
+    /// The form has no errors: send its values.
+    Send
+    /// Give the focus to this field, the first one with an error.
+    Focus { name: str }
+}
+
+/// What the parts of a field show.
+@derive(Eq, std.Show)
+pub enum FormShown {
+    Nothing
+    /// The errors of the field show, and it has none.
+    Good
+    Problem { problem: FormProblem }
+    Refusal { text: str }
+}
+
+pub fn Form.hear(mut f: Form, event: FormEvent, checks: [FormCheck]) -> FormDone {
+    match event {
+        .Leave { name } => {
+            let i = f.place(name)
+            f.fields[i].touched = true
+            .Nothing
+        }
+        .Change { name } => {
+            let i = f.place(name)
+            f.fields[i].forgive()
+            .Nothing
+        }
+        .Submit => {
+            for c in checks {
+                if !c.blocks() { continue }
+                let i = f.place(c.name)
+                f.fields[i].revealed = true
+            }
+            for c in checks { if c.blocks() { return .Focus { name: c.name.clone() } } }
+            .Send
+        }
+        .Answer { refusals } => {
+            for i in 0..f.fields.len() { f.fields[i].forgive() }
+            for r in refusals {
+                let i = f.place(r.name)
+                f.fields[i].refusal = .Some(r.text.clone())
+            }
+            for c in checks { if !c.off && f.field(c.name) is .Some(x) && x.refusal is .Some(_) { return .Focus { name: c.name.clone() } } }
+            .Nothing
+        }
+        .Reset => {
+            f.fields = []
+            .Nothing
+        }
+    }
+}
+
+/// What a field shows now. A refusal of the server is before its own errors.
+pub fn Form.shown(f: Form, check: FormCheck) -> FormShown {
+    if check.off { return .Nothing }
+    let .Some(x) = f.field(check.name) else { return .Nothing }
+    if x.refusal is .Some(text) { return .Refusal { text: text.clone() } }
+    if !x.revealed { return .Nothing }
+    if check.problem is .Some(problem) { .Problem { problem } } else { .Good }
+}
+
+pub fn Form.is_touched(f: Form, name: str) -> bool { f.field(name) is .Some(x) && x.touched }
+
+/// Whether a person lost something if the window closed now.
+pub fn is_form_dirty(checks: [FormCheck]) -> bool {
+    for c in checks { if c.dirty { return true } }
+    false
+}
+
+/// A box that a person checks. `Part` is the box of a group with only some of its boxes on.
+@derive(Eq, std.Hash, std.Show, Copy)
+pub enum Checked { Off, On, Part }
+
+/// The box after a press: a group with a part checked gets all.
+pub fn Checked.pressed(c: Checked) -> Checked { if c is .On { .Off } else { .On } }
+
+/// The box of a group.
+pub fn Checked.of_group(on: u64, all: u64) -> Checked { if on == 0 { .Off } else if on >= all { .On } else { .Part } }
+
+/// A box that must be checked is missing while it is not, also with only a part.
+pub fn Checked.problem(c: Checked, required: bool) -> Option<FormProblem> { if required && !(c is .On) { .Some(.Missing) } else { .None } }
+
+/// What a key does on a box: the space checks it, and Enter sends its form.
+@derive(Eq, std.Show, Copy)
+pub enum CheckKey { Press, Submit }
+
+pub fn check_key(key: ui.KeyIn, repeat: bool) -> Option<CheckKey> {
+    if repeat { return .None }
+    match key { .Space => .Some(.Press), .Enter => .Some(.Submit), _ => .None }
+}
+
+priv fn FormCheck.blocks(c: FormCheck) -> bool { !c.off && c.problem is .Some(_) }
+
+priv fn Form.field(f: Form, name: str) -> Option<FormField> {
+    for x in f.fields { if x.name == name { return .Some(x.clone()) } }
+    .None
+}
+
+/// The place of a field, which is new when the form knows nothing of it.
+priv fn Form.place(mut f: Form, name: str) -> u64 {
+    for i in 0..f.fields.len() { if f.fields[i].name == name { return i } }
+    f.fields.push(FormField { name: name.clone() })
+    f.fields.len() - 1
+}
+
+/// After an error of the server, the next errors wait again for a try to send.
+priv fn FormField.forgive(mut x: FormField) {
+    if x.refusal is .None { return }
+    x.refusal = .None
+    x.revealed = false
+}
