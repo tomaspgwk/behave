@@ -1,0 +1,372 @@
+/// A text field with tokens in it, of one line or many. The application draws `TokenText.pieces` and
+/// the caret, and says which place of the text is below the pointer.
+namespace behave
+
+/// What Backspace and Delete do beside a token.
+@derive(Eq, std.Show, Copy)
+pub enum TokenErase {
+    /// They take it out.
+    Whole
+    /// The first one selects it, and the second one takes it out.
+    Select
+    /// It becomes its trigger and its label as text.
+    Revert
+}
+
+/// The key that sends the text. The other forms of Enter start a line.
+@derive(Eq, std.Show, Copy)
+pub enum TokenSubmit { Never, Enter, CmdEnter }
+
+@derive(Eq, std.Show, Copy)
+pub struct TokenInputRule {
+    pub erase: TokenErase = .Whole
+    pub submit: TokenSubmit = .Enter
+    /// A copy has the label of each token. If not, it has its written form, which `Paste` reads.
+    pub copies_label: bool = false
+    pub mac: bool = false
+    pub rtl: bool = false
+    pub off: bool = false
+    pub read_only: bool = false
+}
+
+/// The caret, and where the selection started. The two are the same without a selection.
+@derive(Eq, std.Hash, std.Show, Copy)
+pub struct TokenCaret { pub anchor: u64 = 0, pub caret: u64 = 0 }
+
+/// An entry of the undo.
+@derive(Eq, std.Hash, std.Show)
+pub struct TokenStep { pub value: TokenText = TokenText {}, pub select: Option<TokenCaret> = .None }
+
+/// Start it with `TokenInput.of`.
+@derive(Eq, std.Hash, std.Show)
+pub struct TokenInput {
+    pub select: TokenCaret = TokenCaret {}
+    pub focused: bool = false
+    /// The text that an input method did not end, to draw at the caret.
+    pub composing: str = ""
+    /// The hand is down, and selects.
+    pub drags: bool = false
+    pub undo: Undo<TokenStep>
+    /// The value after the last event. Another one comes from outside.
+    priv seen: TokenText
+    priv last_id: u64 = 0
+    /// Where the last edit left the caret. An edit in another place is one more step of the undo.
+    priv edited: Option<u64> = .None
+    priv spaced: bool = false
+}
+
+@derive(Eq, std.Show)
+pub enum TokenInputEvent {
+    Type { text: str }
+    Compose { text: str }
+    Line
+    Erase { right: bool, unit: ui.CaretUnit }
+    Move { right: bool, unit: ui.CaretUnit, extend: bool }
+    /// The caret goes to a place, as with the pointer or with the arrows between lines. Two clicks
+    /// select a word, and three a line.
+    Go { to: u64, extend: bool, clicks: u32 }
+    /// The hand moves with the button down.
+    Drag { to: u64 }
+    Release
+    SelectAll
+    Copy
+    Cut
+    /// The user asks for the clipboard. Read it, and send `Paste`.
+    AskPaste
+    Paste { text: str }
+    Undo
+    Redo
+    /// The application puts a text or a token in place of a part, or at the selection. A space comes
+    /// after a token that is alone.
+    Insert { range: Option<TextRange>, what: TokenText }
+    /// A token that was `Pending` is ready, with this label, value and status.
+    Settle { id: u64, token: Token }
+    /// A token that was `Pending` cannot load. It goes away also from the undo.
+    Fail { id: u64 }
+    /// The button of a token.
+    Remove { id: u64 }
+    Submit
+    Focus
+    Blur
+}
+
+/// What changed in the text, where a token is one `TOKEN_MARK`. `by_hand` says that the user did it,
+/// thus it can open a menu of `TriggerMenu`.
+@derive(Eq, std.Show)
+pub struct TokenEdit { pub diff: TextDiff, pub by_hand: bool }
+
+/// What the application must do after an event. An application that refuses the value puts back the
+/// state that it had.
+@derive(Eq, std.Show)
+pub struct TokenInputDone {
+    pub value: Option<TokenText> = .None
+    pub edit: Option<TokenEdit> = .None
+    /// The tokens that came in and went out, to say them to a screen reader. The ones that came in
+    /// have their `id`.
+    pub added: Vec<Token> = []
+    pub removed: Vec<Token> = []
+    /// This token is selected, and the next Backspace takes it out: say it.
+    pub warned: Option<u64> = .None
+    /// Put this text in the clipboard.
+    pub copy: Option<str> = .None
+    pub asks_paste: bool = false
+    /// Send the text.
+    pub submit: bool = false
+}
+
+/// The state for a value, with a name for each of its tokens.
+pub fn TokenInput.of(mut value: TokenText) -> TokenInput {
+    let s = TokenInput { undo: Undo.of(TokenStep {}), seen: TokenText {} }
+    s.name_tokens(mut value)
+    s.reset(value)
+    s
+}
+
+/// Applies an event. `value` is the present one.
+pub fn TokenInput.hear(mut s: TokenInput, event: TokenInputEvent, value: TokenText, rule: TokenInputRule, now_ms: u64) -> TokenInputDone {
+    let done = TokenInputDone {}
+    if rule.off { return done }
+    if value != s.seen {
+        s.undo.record(TokenStep { value: value.clone() }, "", now_ms)
+        s.seen = value.clone()
+        for k in value.tokens { s.last_id = std.num.max(s.last_id, k.id) }
+        s.place(value.text.len())
+    }
+    let picked = s.selected()
+    let len = value.text.len()
+    match event {
+        .Focus => s.focused = true
+        .Blur => {
+            s.focused = false
+            s.drags = false
+            s.composing = ""
+        }
+        .Move { right, unit, extend } => {
+            let at = s.select.caret
+            let to = if !extend && unit is .Grapheme && picked.start != picked.end { if right { picked.end } else { picked.start } } else { token_step(value.text, at, right, unit) }
+            s.go(to, extend)
+        }
+        .Go { to, extend, clicks } => {
+            let at = value.text.floor_char_boundary(std.num.min(to, len))
+            s.drags = clicks > 0
+            if clicks < 2 { s.go(at, extend) } else if clicks == 3 {
+                s.select = TokenCaret { anchor: token_step(value.text, at, false, .Line), caret: token_step(value.text, at, true, .Line) }
+            } else if value.token_at(at) is .Some(_) { s.select = TokenCaret { anchor: at, caret: at + TOKEN_MARK.len() } } else {
+                let (lo, hi) = ui.edit_run(value.text, 0, len, at)
+                s.select = TokenCaret { anchor: lo, caret: hi }
+            }
+        }
+        .Drag(to) => if s.drags { s.go(value.text.floor_char_boundary(std.num.min(to, len)), true) }
+        .Release => s.drags = false
+        .SelectAll => s.select = TokenCaret { anchor: 0, caret: len }
+        .Copy | .Cut => {
+            if picked.start == picked.end { return done }
+            let part = value.slice(picked)
+            done.copy = .Some(if rule.copies_label { part.label() } else { part.write() })
+            if event is .Cut && !rule.read_only { s.commit(value, value.replace(picked, TokenText {}), picked.start, "", true, now_ms, mut done) }
+        }
+        .Submit => done.submit = true
+        .Settle { id, token } => {
+            s.undo.change_all { step => TokenStep { value: settle_token(step.value, id, token), select: step.select } }
+            let (next, at) = (settle_token(value, id, token), s.select)
+            if next != value {
+                s.seen = next.clone()
+                done.value = .Some(next)
+            }
+            s.select = at
+        }
+        .Fail(id) => {
+            s.undo.change_all { step => TokenStep { value: without_token(step.value, id), select: .None } }
+            let .Some(range) = value.range_of(id) else { return done }
+            let (next, at) = (value.replace(range, TokenText {}), s.select)
+            done.removed.push(value.tokens[value.token_at(range.start) ?? 0].clone())
+            s.seen = next.clone()
+            done.edit = .Some(TokenEdit { diff: TextDiff { range, inserted: "" }, by_hand: false })
+            done.value = .Some(next)
+            s.select = TokenCaret { anchor: after_loss(at.anchor, range), caret: after_loss(at.caret, range) }
+        }
+        _ if rule.read_only => {}
+        .Compose(text) => s.composing = text.clone()
+        .Type(text) => s.types(text, value, now_ms, mut done)
+        .Line => s.types("\n", value, now_ms, mut done)
+        .Erase { right, unit } => s.erase(right, unit, value, rule, now_ms, mut done)
+        .AskPaste => done.asks_paste = true
+        .Paste(text) => {
+            let what = read_tokens(text)
+            if !what.is_empty() { s.commit(value, value.replace(picked, what), picked.start + what.text.len(), "", true, now_ms, mut done) }
+        }
+        .Undo => if s.undo.undo() is .Some(step) { s.show(step, value, mut done) }
+        .Redo => if s.undo.redo() is .Some(step) { s.show(step, value, mut done) }
+        .Insert { range, what } => {
+            let place = range ?? picked
+            let next = what.clone()
+            let after = value.text[place.end..]
+            if what.text == TOKEN_MARK && (after.is_empty() || !std.text.is_whitespace(std.text.decode_char(after, 0).c)) { next.text.push(" ") }
+            s.commit(value, value.replace(place, next), place.start + next.text.len(), "", false, now_ms, mut done)
+        }
+        .Remove(id) => {
+            let .Some(range) = value.range_of(id) else { return done }
+            s.commit(value, value.replace(range, TokenText {}), after_loss(s.select.caret, range), "", false, now_ms, mut done)
+        }
+    }
+    done
+}
+
+/// The selected part of the text.
+pub fn TokenInput.selected(s: TokenInput) -> TextRange { TextRange { start: std.num.min(s.select.anchor, s.select.caret), end: std.num.max(s.select.anchor, s.select.caret) } }
+
+/// The caret for a `TriggerMenu`: nothing with a selection.
+pub fn TokenInput.caret(s: TokenInput) -> Option<u64> { if s.select.anchor == s.select.caret { .Some(s.select.caret) } else { .None } }
+
+/// Puts the input on the node just closed. `at` is the place of the text at a point of that node.
+/// `row` is the place one line up (true) or down from another, and nothing at the first and the last
+/// line. To join it with a `TriggerMenu`, use `token_input_event` in the handler of the application.
+pub fn on_token_input<Msg: std.Storable>(mut v: ui.View<Msg>, s: TokenInput, rule: TokenInputRule, at: |f32, f32| -> u64, row: |u64, bool| -> Option<u64>, send: |move TokenInputEvent| -> Msg) {
+    if rule.off { return }
+    v.on_input({ move e => if token_input_event(e, s, rule, at, row) is .Some(event) { .Send(send(event.clone())) } else { .Pass } })
+}
+
+/// The event of `on_token_input`.
+pub fn token_input_event(e: ui.InputEvent, s: TokenInput, rule: TokenInputRule, at: |f32, f32| -> u64, row: |u64, bool| -> Option<u64>) -> Option<TokenInputEvent> {
+    match e.kind {
+        .Text(text) => .Some(.Type(text.clone()))
+        .Composing { text, .. } => .Some(.Compose(text.clone()))
+        .Focus => .Some(.Focus)
+        .Blur => .Some(.Blur)
+        .Down { button: .Left, clicks } => .Some(.Go { to: at(e.x, e.y), extend: e.mods.shift, clicks: (std.num.max(clicks, 1) - 1) % 3 + 1 })
+        .Move if s.drags => .Some(.Drag(at(e.x, e.y)))
+        .Up { button: .Left } => .Some(.Release)
+        .Key { key, .. } => token_input_key(key, e.mods, s.select.caret, rule, row)
+        _ => .None
+    }
+}
+
+priv fn token_input_key(key: ui.KeyIn, mods: ui.Mods, caret: u64, rule: TokenInputRule, row: |u64, bool| -> Option<u64>) -> Option<TokenInputEvent> {
+    let far = mods.cmd || mods.ctrl
+    if key is .Space && !far { return .Some(.Type(" ")) }
+    if key is .Enter {
+        let sends = match rule.submit { .Never => false, .Enter => mods == ui.Mods {}, .CmdEnter => far && !mods.shift }
+        return .Some(if sends { .Submit } else { .Line })
+    }
+    if key is .Up | .Down && !far && !mods.opt {
+        let up = key is .Up
+        return .Some(.Go { to: row(caret, up) ?? if up { 0 } else { std.u64.MAX }, extend: mods.shift, clicks: 0 })
+    }
+    let turned = rule.rtl && key is .Left | .Right
+    match ui.edit_key_on(key, mods, rule.mac) {
+        .Pass => .None
+        .Move { unit, right, extend } => .Some(.Move { right: right != turned, unit, extend })
+        .Delete { unit, right } => .Some(.Erase { right, unit })
+        .SelectAll => .Some(.SelectAll)
+        .Copy => .Some(.Copy)
+        .Cut => .Some(.Cut)
+        .Paste => .Some(.AskPaste)
+        .Undo => .Some(.Undo)
+        .Redo => .Some(.Redo)
+    }
+}
+
+priv fn TokenInput.go(mut s: TokenInput, to: u64, extend: bool) { s.select = TokenCaret { anchor: if extend { s.select.anchor } else { to }, caret: to } }
+
+priv fn TokenInput.place(mut s: TokenInput, at: u64) {
+    s.select = TokenCaret { anchor: at, caret: at }
+    s.edited = .None
+}
+
+priv fn TokenInput.reset(mut s: TokenInput, value: TokenText) {
+    s.undo = Undo.of(TokenStep { value: value.clone() })
+    s.seen = value.clone()
+    s.place(value.text.len())
+}
+
+/// Two tokens never have the same name. The first one keeps it.
+priv fn TokenInput.name_tokens(mut s: TokenInput, mut value: TokenText) {
+    for k in value.tokens { s.last_id = std.num.max(s.last_id, k.id) }
+    let seen = std.Set.new<u64>()
+    for k in mut value.tokens {
+        if k.id == 0 || seen.contains(k.id) {
+            s.last_id += 1
+            k.id = s.last_id
+        }
+        let _ = seen.insert(k.id)
+    }
+}
+
+/// Makes a value the present one. The edits of one `kind` in the same place join in one step.
+priv fn TokenInput.commit(mut s: TokenInput, value: TokenText, move next: TokenText, caret: u64, kind: str, by_hand: bool, now_ms: u64, mut done: TokenInputDone) {
+    s.name_tokens(mut next)
+    s.place(caret)
+    if next == value { return }
+    s.undo.record(TokenStep { value: next.clone(), select: .Some(s.select) }, kind, now_ms)
+    s.tell(value, move next, by_hand, mut done)
+}
+
+priv fn TokenInput.tell(mut s: TokenInput, value: TokenText, move next: TokenText, by_hand: bool, mut done: TokenInputDone) {
+    done.edit = .Some(TokenEdit { diff: text_diff(value.text, next.text), by_hand })
+    for k in value.tokens { if !has_token(next, k.id) { done.removed.push(k.clone()) } }
+    for k in next.tokens { if !has_token(value, k.id) { done.added.push(k.clone()) } }
+    s.seen = next.clone()
+    done.value = .Some(move next)
+}
+
+priv fn TokenInput.show(mut s: TokenInput, step: TokenStep, value: TokenText, mut done: TokenInputDone) {
+    let end = step.value.text.len()
+    let at = s.select
+    s.edited = .None
+    s.select = if step.select is .Some(c) { c } else {
+        TokenCaret { anchor: step.value.text.floor_char_boundary(std.num.min(at.anchor, end)), caret: step.value.text.floor_char_boundary(std.num.min(at.caret, end)) }
+    }
+    if step.value != value { s.tell(value, step.value.clone(), false, mut done) }
+}
+
+priv fn TokenInput.types(mut s: TokenInput, text: str, value: TokenText, now_ms: u64, mut done: TokenInputDone) {
+    s.composing = ""
+    let what = token_text(text)
+    if what.is_empty() { return }
+    let at = s.selected()
+    // A new word is a new step of the undo, and so is a different place.
+    if s.edited != .Some(at.start) || (s.spaced && !token_blank(what.text)) { s.undo.seal() }
+    s.spaced = token_blank(token_near(what.text, what.text.len(), false))
+    let to = at.start + what.text.len()
+    s.commit(value, value.replace(at, what), to, "type", true, now_ms, mut done)
+    s.edited = .Some(to)
+}
+
+priv fn TokenInput.erase(mut s: TokenInput, right: bool, unit: ui.CaretUnit, value: TokenText, rule: TokenInputRule, now_ms: u64, mut done: TokenInputDone) {
+    let at = s.selected()
+    if at.start != at.end { return s.commit(value, value.replace(at, TokenText {}), at.start, "", true, now_ms, mut done) }
+    let to = token_step(value.text, at.start, right, unit)
+    if to == at.start && !(unit is .Line) { return }
+    // At an end of its line, a step over the line takes the end itself.
+    let to = if to == at.start { token_step(value.text, at.start, right, .Grapheme) } else { to }
+    let range = TextRange { start: std.num.min(at.start, to), end: std.num.max(at.start, to) }
+    let next_to = token_near(value.text, at.start, right) == TOKEN_MARK
+    if next_to && !(unit is .Line) {
+        let token = value.tokens[value.token_at(range.start) ?? return].clone()
+        if rule.erase is .Select {
+            s.select = TokenCaret { anchor: at.start, caret: to }
+            done.warned = .Some(token.id)
+            return
+        }
+        let text = if rule.erase is .Revert { token_text("${token.trigger}${token.label}") } else { TokenText {} }
+        return s.commit(value, value.replace(range, text), range.start + text.text.len(), "", true, now_ms, mut done)
+    }
+    if s.edited != .Some(at.start) { s.undo.seal() }
+    s.commit(value, value.replace(range, TokenText {}), range.start, "erase", true, now_ms, mut done)
+    s.edited = .Some(range.start)
+}
+
+priv fn has_token(t: TokenText, id: u64) -> bool {
+    for k in t.tokens { if k.id == id { return true } }
+    false
+}
+
+/// A token with what is now known of it. It keeps its name, its kind and its trigger.
+priv fn settle_token(t: TokenText, id: u64, now: Token) -> TokenText {
+    TokenText { text: t.text.clone(), tokens: [if k.id == id { Token { value: now.value.clone(), label: now.label.clone(), status: now.status, ..k.clone() } } else { k.clone() } for k in t.tokens] }
+}
+
+priv fn without_token(t: TokenText, id: u64) -> TokenText { if t.range_of(id) is .Some(r) { t.replace(r, TokenText {}) } else { t.clone() } }
+
+/// Where a place of the text is after a part of it goes away.
+priv fn after_loss(at: u64, lost: TextRange) -> u64 { if at >= lost.end { at - (lost.end - lost.start) } else { std.num.min(at, lost.start) } }
