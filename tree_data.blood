@@ -15,8 +15,8 @@ pub struct TreeNode {
 /// The tree of a list of nodes. The children of a node are in the order of the list.
 pub struct TreeData {
     pub nodes: Vec<TreeNode>
-    priv kids: Vec<Vec<u64>>
-    priv tops: Vec<u64>
+    kids: Vec<Vec<u64>>
+    tops: Vec<u64>
 }
 
 /// Where a node is between its brothers, from 1, as a screen reader counts.

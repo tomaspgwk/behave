@@ -50,6 +50,11 @@ pub fn GridNav.stop(s: GridNav, size: GridSize, on: |GridCell| -> bool) -> Optio
     grid_corner(size, true, on)
 }
 
+/// Follows the active cell after the rows or the columns change. `place` says where a cell is now.
+pub fn GridNav.relist(mut s: GridNav, place: |GridCell| -> Option<GridCell>) {
+    if s.at is .Some(at) { s.at = place(at) }
+}
+
 /// The cell where a step goes, over the ones that are off. It answers `from` when there is none.
 pub fn grid_step(from: GridCell, step: GridStep, size: GridSize, on: |GridCell| -> bool) -> GridCell {
     if size.rows == 0 { return from }

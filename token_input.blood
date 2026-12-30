@@ -48,11 +48,11 @@ pub struct TokenInput {
     pub drags: bool = false
     pub undo: Undo<TokenStep>
     /// The value after the last event. Another one comes from outside.
-    priv seen: TokenText
-    priv last_id: u64 = 0
+    seen: TokenText
+    last_id: u64 = 0
     /// Where the last edit left the caret. An edit in another place is one more step of the undo.
-    priv edited: Option<u64> = .None
-    priv spaced: bool = false
+    edited: Option<u64> = .None
+    spaced: bool = false
 }
 
 @derive(Eq, std.Show)

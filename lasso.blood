@@ -9,7 +9,7 @@ pub struct Lasso {
     pub area: Option<Area> = .None
     /// The entries that it selects, with the ones from before if Shift was down.
     pub value: Vec<u64> = []
-    priv base: Vec<u64> = []
+    base: Vec<u64> = []
 }
 
 @derive(Eq, std.Show, Copy)
@@ -56,6 +56,12 @@ pub fn Lasso.hear(mut s: Lasso, event: LassoEvent, areas: [Area], value: [u64], 
             .Nothing
         }
     }
+}
+
+/// Follows the entries after the list changes during a drag. `place` says where an entry is now.
+pub fn Lasso.relist(mut s: Lasso, place: |u64| -> Option<u64>) {
+    s.value = relisted(s.value, place)
+    s.base = relisted(s.base, place)
 }
 
 /// Puts the behavior on the node just closed, which is the surface. The entries on it take their own

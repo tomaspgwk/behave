@@ -9,6 +9,8 @@ pub struct ListSource {
     /// The places that show while there is no query, as the recent ones. `None`: all of them.
     pub first: Option<Vec<u64>> = .None
     pub status: AsyncStatus = .Idle
+    /// See `ListSource.fold`.
+    pub folded: Option<MatchFold> = .None
 }
 
 /// When a list gives the highlight to an entry without the user.
@@ -31,17 +33,38 @@ pub enum ListStart { Plain, First, Last }
 @derive(Eq, std.Hash, std.Show, Copy)
 pub struct ListPlaced { pub at: Option<Option<u64>> = .None }
 
+/// The last search of a list, thus only a new query or a new list does the search again.
+@derive(Eq, std.Hash, std.Show)
+pub struct ListFound {
+    of: Option<ListAsked> = .None
+    places: Vec<u64> = []
+    /// The first of all the entries whose text is the query.
+    named: Option<u64> = .None
+}
+
+/// What a search needs to be the same one. `among` is zero for all the entries.
+@derive(Eq, std.Hash, std.Show)
+struct ListAsked { stamp: u64, query: str, mode: MatchMode, among: u64 }
+
 pub fn list_source(texts: [str]) -> ListSource { ListSource { entries: entries_of(texts) } }
+
+/// Makes a long list fast: the search reads each text one time, and the events and the drawing do not
+/// search again while the query is the same. Call it after each change of the entries or of `more`,
+/// and before the `Refresh`. A change of only `Entry.off` does not need it.
+pub fn ListSource.fold(mut l: ListSource) { l.folded = .Some(MatchFold.of(l.entries, l.more)) }
 
 /// The places of the entries that a query shows. `blank` says that the field has no text. Without a
 /// `filter`, all the entries show, as when a server already made the search.
 pub fn ListSource.find(l: ListSource, query: str, blank: bool, filter: Option<MatchMode>) -> Vec<u64> {
     if blank && l.first is .Some(first) { return [i for i in first if i < l.entries.len()] }
-    if filter is .Some(mode) { match_entries(l.entries, query, mode, l.more) } else { [i for i in 0..l.entries.len()] }
+    let .Some(mode) = filter else { return [i for i in 0..l.entries.len()] }
+    if l.folded is .Some(f) && f.texts.len() == l.entries.len() { return f.find(query, [i for i in 0..l.entries.len()], mode) }
+    match_entries(l.entries, query, mode, l.more)
 }
 
 /// The entry of `shown` whose text is the query, without its case and its accents.
 pub fn ListSource.named(l: ListSource, query: str, shown: [u64]) -> Option<u64> {
+    if l.folded is .Some(f) && f.texts.len() == l.entries.len() { return f.named(query, shown) }
     let text = fold_text(query)
     if text.is_empty() { return .None }
     for i in shown { if i < l.entries.len() && fold_text(l.entries[i].text) == text { return .Some(i) } }
@@ -70,18 +93,39 @@ fn ListSource.first_on(l: ListSource, shown: [u64]) -> Option<u64> {
     .None
 }
 
-/// The entries with the lines after them, for `ListNav`.
-fn ListSource.lines(l: ListSource) -> Vec<Entry> {
-    let out = l.entries.clone()
-    out.push(Entry {})
-    out.push(Entry {})
-    out
+/// Searches a folded list, when it is not the search of `found`. The next calls of `ListFound.shown`
+/// then only copy the answer.
+fn ListFound.look(mut found: ListFound, l: ListSource, query: str, filter: Option<MatchMode>) {
+    let asked = l.asked(query, filter, 0)
+    if asked is .None || found.of == asked { return }
+    found.places = l.find(query, false, filter)
+    found.named = l.named(query, [i for i in 0..l.entries.len()])
+    found.of = asked
+}
+
+/// The places that `ListSource.find` gives.
+fn ListFound.shown(found: ListFound, l: ListSource, query: str, blank: bool, filter: Option<MatchMode>) -> Vec<u64> {
+    let asked = l.asked(query, filter, 0)
+    if asked is .Some(_) && found.of == asked { found.places.clone() } else { l.find(query, blank, filter) }
+}
+
+/// Whether an entry has the query as its text, also when it does not show.
+fn ListFound.has_name(found: ListFound, l: ListSource, query: str, filter: Option<MatchMode>) -> bool {
+    let asked = l.asked(query, filter, 0)
+    (if asked is .Some(_) && found.of == asked { found.named } else { l.named(query, [i for i in 0..l.entries.len()]) }) is .Some(_)
+}
+
+/// The key of a search. Nothing for one that costs nothing, and for a list that is not folded.
+fn ListSource.asked(l: ListSource, query: str, filter: Option<MatchMode>, among: u64) -> Option<ListAsked> {
+    let .Some(mode) = filter else { return .None }
+    let .Some(f) = l.folded else { return .None }
+    if f.texts.len() != l.entries.len() || std.text.trim_view(query).is_empty() { return .None }
+    .Some(ListAsked { stamp: f.stamp, query: query.clone(), mode, among })
 }
 
 /// Applies an event of the list, also when it has lines that are not entries.
 fn ListNav.hear_lines(mut s: ListNav, event: ListEvent, l: ListSource, shown: [u64], value: [u64], rule: ListRule, now_ms: u64) -> ListDone {
-    if l.count(shown) == shown.len() { return s.hear(event, l.entries, shown, value, rule, now_ms) }
-    s.hear(event, l.lines(), shown, value, rule, now_ms)
+    s.hear_with(event, l.entries, if l.count(shown) == shown.len() { 0 } else { 2 }, shown, value, rule, now_ms)
 }
 
 /// Keeps the highlight on its line when the number of entries changes. `count` is the old number.
@@ -92,10 +136,13 @@ fn ListNav.move_lines(mut s: ListNav, mut placed: ListPlaced, mut count: u64, l:
     count = n
 }
 
-/// Follows the entries after the list changes. The lines go with the next event.
-fn ListNav.relist_lines(mut s: ListNav, mut placed: ListPlaced, count: u64, place: |u64| -> Option<u64>) {
-    s.relist { i => if i < count { place(i) } else { .Some(i) } }
-    if placed.at is .Some(.Some(i)) && i < count { placed.at = .Some(place(i)) }
+/// Follows the entries after the list changes. The lines go with the next event: until then their
+/// place is above the one of each entry, because the new number of entries is not known.
+fn ListNav.relist_lines(mut s: ListNav, mut placed: ListPlaced, mut count: u64, place: |u64| -> Option<u64>) {
+    let old = count
+    count = LIST_LINES
+    s.relist { i => if i < old { place(i) } else { .Some(i - old + LIST_LINES) } }
+    if placed.at is .Some(.Some(i)) { placed.at = .Some(if i < old { place(i) } else { .Some(i - old + LIST_LINES) }) }
 }
 
 /// Puts the highlight where it goes after the list changed. `target` is where the list wants it, and
@@ -132,6 +179,9 @@ fn Popup.field_focus(mut s: Popup, on: bool, area: Area, rules: PopupRules, now_
 }
 
 priv const LIST_CONTROL: str = "control"
+
+/// The number of entries between a change of the list and the next event.
+priv const LIST_LINES: u64 = 0xffff_ffff
 
 /// What the line that selects all shows, for the entries of `shown`.
 fn list_all(l: ListSource, shown: [u64], value: [u64], rule: SelectionRule) -> SelectionAll {

@@ -19,6 +19,16 @@ test "the first cell has the stop, and the keys move it by cells, rows, pages an
     assert seen == [grid_cell(0, 1), grid_cell(0, 3), grid_cell(10, 3), grid_cell(99, 3), grid_cell(0, 0), grid_cell(0, 0), grid_cell(0, 0)]
 }
 
+test "the active cell follows its row, and goes away with it" {
+    // Arrange
+    let (moved, gone) = (GridNav { at: .Some(grid_cell(4, 2)) }, GridNav { at: .Some(grid_cell(4, 2)) })
+    // Act
+    moved.relist { c => .Some(GridCell { row: c.row + 1, ..c }) }
+    gone.relist { c => if c.row == 4 { .None } else { .Some(c) } }
+    // Assert
+    assert moved.at == .Some(grid_cell(5, 2)) && gone.at is .None
+}
+
 test "a step at the edge of the grid keeps the active cell" {
     // Arrange
     let s = GridNav { at: .Some(grid_cell(99, 3)) }

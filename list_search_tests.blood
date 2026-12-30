@@ -30,6 +30,122 @@ test "only the entries count, and a list that loads or failed is not empty" {
     assert lines == [3, 4] && l.count([1, 3, 4]) == 1 && empty == [true, false, false] && l.first_on([3, 0, 2]) == .Some(2)
 }
 
+test "a folded list searches again only for another query, another filter or other texts" {
+    // Arrange
+    let l = search_fruits()
+    l.fold()
+    let found = ListFound {}
+    found.look(l, "pe", .Some(.Contains))
+    let first = found.shown(l, "pe", false, .Some(.Contains))
+    // The same list with texts that never match says if there was a search.
+    if l.folded is .Some(f) { l.folded = .Some(MatchFold { texts: ["", "", ""], ..f.clone() }) }
+    // Act
+    found.look(l, "pe", .Some(.Contains))
+    let kept = (found.shown(l, "pe", false, .Some(.Contains)), found.has_name(l, "pemar", .Some(.Contains)))
+    let other = [found.shown(l, "pem", false, .Some(.Contains)), found.shown(l, "pe", false, .Some(.Starts))]
+    l.entries[1].text = "Plum"
+    l.fold()
+    let next = found.shown(l, "pe", false, .Some(.Contains))
+    // Assert
+    assert first == [1u64, 2u64] && kept == ([1u64, 2u64], false) && other == [[], []] && next == [2u64]
+}
+
+test "a list with more entries than its folded texts searches in the entries" {
+    // Arrange
+    let l = search_fruits()
+    l.fold()
+    // Act
+    l.entries.push(Entry { text: "Grape" })
+    // Assert
+    assert l.find("pe", false, .Some(.Contains)) == [1u64, 2u64, 3u64] && l.named("grape", [0, 3]) == .Some(3)
+}
+
+test "a move of the pointer in a folded list does not search again" {
+    // Arrange
+    let l = ListSource { entries: entries_of(["Chile", "China", "Peru", "Chad"]) }
+    l.fold()
+    let (c, s, a) = (Combobox {}, Select {}, Autocomplete {})
+    let (cr, sr, ar) = (ComboboxRule { create: .Some(1) }, SelectRule { search: true }, AutocompleteRule {})
+    let _ = c.hear(.Write("ch"), l, [], cr, 0)
+    let _ = s.hear(.Toggle, l, [], sr, 0)
+    let _ = s.hear(.Write("ch"), l, [], sr, 0)
+    let _ = a.hear(.Write { text: "ch", grows: true }, l, "", ar, 0)
+    let d = CommandData { list: ListSource { entries: l.entries.clone() }, inside: [.None, .None, .None, .Some(2)] }
+    d.list.fold()
+    let p = Command {}
+    let _ = p.hear(.Write("ch"), d, CommandRule {}, 0)
+    let t = TriggerMenu {}
+    let lists = [TriggerList { rule: TriggerRule { trigger: "@" }, list: ListSource { entries: l.entries.clone() } }]
+    lists[0].list.fold()
+    let _ = t.hear(.Edit { diff: TextDiff { range: TextRange { start: 0, end: 0 }, inserted: "@ch" }, by_hand: true }, lists, "@ch", .Some(3), TriggerMenuRule {}, 0)
+    let nothing: Vec<str> = ["", "", "", ""]
+    if l.folded is .Some(f) { l.folded = .Some(MatchFold { texts: nothing.clone(), ..f.clone() }) }
+    if d.list.folded is .Some(f) { d.list.folded = .Some(MatchFold { texts: nothing.clone(), ..f.clone() }) }
+    if lists[0].list.folded is .Some(f) { lists[0].list.folded = .Some(MatchFold { texts: nothing, ..f.clone() }) }
+    // Act
+    let point = ListEvent.Point(.Some(1))
+    let _ = c.hear(.List(point.clone()), l, [], cr, 0)
+    let _ = s.hear(.List(point.clone()), l, [], sr, 0)
+    let _ = a.hear(.List(point.clone()), l, "ch", ar, 0)
+    let _ = p.hear(.List(point.clone()), d, CommandRule {}, 0)
+    let _ = t.hear(.List(point), lists, "@ch", .Some(3), TriggerMenuRule {}, 0)
+    // Assert
+    assert c.shown(l, [], cr) == [0u64, 1u64, 3u64, l.create_line()] && s.shown(l, sr) == [0u64, 1u64, 3u64] && a.shown(l, ar) == [0u64, 1u64, 3u64]
+    assert p.shown(d, CommandRule {}) == [0u64, 1u64] && t.shown(lists) == [0u64, 1u64, 3u64]
+    assert [c.nav.at, s.nav.at, a.nav.at, p.nav.at, t.nav.at] == [.Some(1u64), .Some(1u64), .Some(1u64), .Some(1u64), .Some(1u64)]
+}
+
+/// Some entries with few letters, thus many queries match them.
+priv fn search_random(mut t: std.Tape) -> ListSource {
+    let (words, l) = (["a", "Á", "b", "ab", " ba", "a-b"], ListSource {})
+    for _ in 0..t.uint_span(1, 5) {
+        l.entries.push(Entry { text: "${words[t.pick(6)]}${words[t.pick(6)]}", off: t.pick(4) == 0 })
+        l.more.words.push([words[t.pick(6)].clone()])
+        l.more.groups.push(t.pick(3))
+    }
+    l
+}
+
+test "a folded list and one that is not do the same after any events" {
+    verify.property(seed: 61, trials: 400) { mut t =>
+        // Arrange
+        let plain = search_random(mut t)
+        let folded = ListSource { entries: plain.entries.clone(), more: MatchMore { words: plain.more.words.clone(), groups: plain.more.groups.clone() } }
+        folded.fold()
+        let filter: Option<MatchMode> = [Option<MatchMode>.Some(.Contains), .Some(.Starts), .Some(.Fuzzy), .None][t.pick(4)]
+        let cr = ComboboxRule { filter, many: t.pick(2) == 0, all: t.pick(2) == 0, create: if t.pick(2) == 0 { .Some(1) } else { .None } }
+        let sr = SelectRule { filter, search: true, many: t.pick(2) == 0, all: t.pick(2) == 0 }
+        let (c, d, s, r) = (Combobox {}, Combobox {}, Select {}, Select {})
+        let (cv, sv): (Vec<u64>, Vec<u64>) = ([], [])
+        let same = true
+        // Act
+        for _ in 0..12 {
+            if t.pick(6) == 0 {
+                plain = search_random(mut t)
+                folded = ListSource { entries: plain.entries.clone(), more: MatchMore { words: plain.more.words.clone(), groups: plain.more.groups.clone() } }
+                folded.fold()
+                cv = []
+                sv = []
+                let _ = c.hear(.Refresh, plain, cv, cr, 0)
+                let _ = d.hear(.Refresh, folded, cv, cr, 0)
+                let _ = s.hear(.Refresh, plain, sv, sr, 0)
+                let _ = r.hear(.Refresh, folded, sv, sr, 0)
+            }
+            let text = ["", "a", "ab", "b ", "Áb", "ba"][t.pick(6)].clone()
+            let go: ListEvent = [ListEvent.Go { step: .Next, mods: ui.Mods {} }, .Go { step: .Last, mods: ui.Mods {} }, .Point(.Some(t.pick(5))), .Enter(ui.Mods {}), .Press { at: t.pick(5), mods: ui.Mods {} }][t.pick(5)].clone()
+            let which = t.pick(8)
+            let (ce, se): (ComboboxEvent, SelectEvent) = if which < 3 { (.Write(text.clone()), .Write(text)) } else if which == 3 { (.Toggle, .Toggle) } else if which == 4 { (.Close(.Escape), .Close(.Escape)) } else { (.List(go.clone()), .List(go)) }
+            let (one, two) = (c.hear(ce, plain, cv, cr, 0), d.hear(ce, folded, cv, cr, 0))
+            let (three, four) = (s.hear(se, plain, sv, sr, 0), r.hear(se, folded, sv, sr, 0))
+            if one.value is .Some(v) { cv = v.clone() }
+            if three.value is .Some(v) { sv = v.clone() }
+            same = same && one == two && three == four && c.nav == d.nav && s.nav == r.nav && c.shown(plain, cv, cr) == d.shown(folded, cv, cr) && s.shown(plain, sr) == r.shown(folded, sr)
+        }
+        // Assert
+        same
+    }
+}
+
 test "the highlight follows the wish of the list until the user moves it" {
     // Arrange
     let (nav, placed) = (ListNav {}, ListPlaced {})

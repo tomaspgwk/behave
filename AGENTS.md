@@ -15,6 +15,7 @@
 - The entries of a list are `[Entry]` (`entry.blood`). Do not write a second type for the same thing.
 - A composite is one node with `on_x`. A function of the application, `at: |x, y| -> Option<u64>`, says which entry is at a place of it. The entries have no `on_click`. `ui` keeps only the first `on_input` of a node: to join two behaviors on one node, call their key functions (`list_key`, `roving_key`) from one handler.
 - `priv` is private to the namespace, not to the file. The name of a private helper starts with the name of its file. A helper for the scenes of the tests is in `lists_stage_tests.blood`.
+- A field of a public struct is never `priv`: with one, another package cannot create the struct, also not with `{}`. A field that is not for the application has no `pub`. A new state goes in `outside_tests.blood`.
 - A function takes `rtl: bool` when left and right change with the direction of the text.
 
 ## Components

@@ -52,7 +52,7 @@ fn Chat.caret(mut c: Chat, at: u64) {
 fn Chat.press(mut c: Chat, key: ui.KeyIn) { if c.s.key(key, ui.Mods {}, c.rule) is .Some(e) { c.does(e) } }
 
 /// The texts that the list shows, or nothing when it is closed.
-fn Chat.shows(c: Chat) -> Vec<str> { if c.s.popup.open { [c.s.source(c.lists).entries[i].text.clone() for i in c.s.shown(c.lists)] } else { [] } }
+fn Chat.shows(c: Chat) -> Vec<str> { if c.s.popup.open && c.s.source(c.lists) is .Some(l) { [l.entries[i].text.clone() for i in c.s.shown(c.lists)] } else { [] } }
 
 test "a trigger opens its list, the query filters it, and Enter writes the entry" {
     // Arrange
@@ -377,6 +377,54 @@ test "the menu follows its entries when their order changes" {
     assert c.s.nav.at == .Some(2) && asks.s.level is .None && !asks.s.popup.open
 }
 
+test "an argument that the user gave follows its entries" {
+    // Arrange
+    let (moved, gone) = (chat(""), chat(""))
+    moved.types("/mo")
+    moved.press(.Enter)
+    moved.types("son")
+    moved.press(.Tab)
+    gone.types("/mo")
+    gone.press(.Enter)
+    gone.types("son")
+    gone.press(.Tab)
+    // Act
+    moved.s.relist(1, .Some(0)) { i => .Some(i + 3) }
+    gone.s.relist(1, .Some(0)) { _i => .None }
+    moved.press(.Enter)
+    gone.press(.Enter)
+    // Assert
+    assert moved.picks[0].arguments == [.Some(TriggerValue { text: "sonnet", entry: .Some(4) }), .None]
+    assert gone.picks[0].arguments == [.Some(TriggerValue { text: "sonnet" }), .None]
+}
+
+test "a new text in the place of an entry that asks for an argument ends the match" {
+    // Arrange
+    let (app, hand, part) = (chat(""), chat(""), chat(""))
+    for c in ["app", "hand"] {
+        if c == "app" { app.types("/name") } else { hand.types("/name") }
+        if c == "app" { app.press(.Enter) } else { hand.press(.Enter) }
+    }
+    part.types("/mo")
+    part.press(.Enter)
+    part.types("opus")
+    part.press(.Tab)
+    let old = app.field.value.clone()
+    // Act
+    app.field.set("El niño duerme")
+    app.does(.Edit { diff: text_diff(old, app.field.value), by_hand: false })
+    hand.field.select_all()
+    hand.edit(.Paste, "hola, nos vemos")
+    hand.press(.Enter)
+    // The user writes over the end of the first argument and the start of the second one.
+    part.field.select(9, 12)
+    part.edit(.Paste, "ñandú")
+    // Assert
+    assert app.s.level is .None && !app.s.popup.open && app.field.value == "El niño duerme"
+    assert hand.s.level is .None && hand.field.value == "hola, nos vemos"
+    assert part.field.value == "/model opñandú" && part.s.argument() == .Some(0)
+}
+
 // Every order of the letters, the keys and the caret
 
 @derive(Eq, std.Show)
@@ -385,13 +433,13 @@ priv struct Scribe { s: TriggerMenu = TriggerMenu {}, text: str = "", caret: u64
 impl std.Hash for Scribe { fn hash(p: Self) -> u64 { "$p".hash() } }
 
 @derive(Eq, std.Show, Copy)
-priv enum ScribeAct { Trigger, Letter, Blank, Less, Next, Enter, Tab, Escape, Home, End, Outside, Reopen }
+priv enum ScribeAct { Trigger, Letter, Blank, Less, Next, Enter, Tab, Escape, Home, End, Outside, Reopen, Replace, Paste }
 
 /// `forget_escape` does not remember the match that the user closed.
 priv struct ScribeModel { turns: u64 = 6, forget_escape: bool = false }
 
 impl verify.Named<ScribeAct> for ScribeModel {
-    fn action_name(_m: Self, a: ScribeAct) -> str { match a { .Trigger => "trigger", .Letter => "letter", .Blank => "blank", .Less => "less", .Next => "next", .Enter => "enter", .Tab => "tab", .Escape => "escape", .Home => "home", .End => "end", .Outside => "outside", .Reopen => "reopen" } }
+    fn action_name(_m: Self, a: ScribeAct) -> str { match a { .Trigger => "trigger", .Letter => "letter", .Blank => "blank", .Less => "less", .Next => "next", .Enter => "enter", .Tab => "tab", .Escape => "escape", .Home => "home", .End => "end", .Outside => "outside", .Reopen => "reopen", .Replace => "replace", .Paste => "paste" } }
 }
 
 priv fn scribe_lists() -> Vec<TriggerList> {
@@ -416,6 +464,7 @@ impl verify.Model<Scribe, ScribeAct> for ScribeModel {
         if s.moves == 0 { return }
         for a in [ScribeAct.Trigger, .Letter, .Blank, .Home, .End, .Outside, .Reopen] { out.push(a) }
         if s.caret > 0 { out.push(.Less) }
+        if s.text.len() > 1 { for a in [ScribeAct.Replace, .Paste] { out.push(a) } }
         for a in [ScribeAct.Next, .Enter, .Tab, .Escape] { out.push(a) }
     }
 
@@ -446,6 +495,12 @@ impl verify.Model<Scribe, ScribeAct> for ScribeModel {
                 let _ = p.s.hear(.Edit { diff: TextDiff { range: TextRange { start: 0, end: 0 }, inserted: "b " }, by_hand: false }, scribe_lists(), p.text, .Some(p.caret), TriggerMenuRule {}, 0)
                 if !was && p.s.popup.open { p.wrong = "the_application_opens_nothing" }
                 p.closed = false
+            }
+            // The application puts another text, and the user pastes over all but the first letter.
+            .Replace | .Paste => {
+                p.closed = false
+                let hand = act is .Paste
+                let _ = p.edits(TextRange { start: if hand { 1 } else { 0 }, end: p.text.len() }, "bb bb bb", hand)
             }
             .Home | .End => {
                 p.closed = false
@@ -478,6 +533,7 @@ impl verify.Model<Scribe, ScribeAct> for ScribeModel {
         if !p.wrong.is_empty() { out.push(verify.FailureId.invariant("state", .Custom(p.wrong.clone()))) }
         if p.s.level is .Some(l) {
             if l.from > p.caret || l.start > l.opens || l.opens > l.from || p.text[l.from..p.caret] != l.query { out.push(verify.FailureId.invariant("state", .Custom("the_query_is_the_text_before_the_caret"))) }
+            if l.entry is .Some(i) { if !p.text[l.start..].starts_with("${if l.continued { "" } else { "/" }}${scribe_lists()[0].list.entries[i].text} ") { out.push(verify.FailureId.invariant("state", .Custom("an_argument_comes_after_its_entry"))) } }
         } else if p.s.popup.open { out.push(verify.FailureId.invariant("state", .Custom("an_open_list_has_a_match"))) }
         let shown = p.s.shown(scribe_lists())
         if p.s.nav.at is .Some(at) { if !p.s.popup.open || !shown.contains(at) { out.push(verify.FailureId.invariant("state", .Custom("the_highlight_is_on_an_entry_that_shows"))) } }

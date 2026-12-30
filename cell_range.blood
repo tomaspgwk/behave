@@ -91,6 +91,15 @@ pub fn CellPick.hear(mut s: CellPick, mut nav: GridNav, event: CellPickEvent, si
     }
 }
 
+/// Follows the corners of the range after the rows or the columns change. `place` says where a cell is
+/// now. Without one of its corners, the range ends. Send `Clear` in its place when the rows have
+/// another order, because the cells between the corners are then other ones.
+pub fn CellPick.relist(mut s: CellPick, place: |GridCell| -> Option<GridCell>) {
+    if s.held is .Some(at) { s.held = place(at) }
+    let .Some(r) = s.range else { return }
+    s.range = if place(r.anchor) is .Some(anchor) && place(r.end) is .Some(end) { .Some(CellRange { anchor, end }) } else { .None }
+}
+
 /// The selected rows and columns: the range, or only the active cell. It is always in the grid, also
 /// after the grid lost some rows.
 pub fn CellPick.bounds(s: CellPick, nav: GridNav, size: GridSize) -> Option<CellBounds> {

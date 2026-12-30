@@ -60,6 +60,27 @@ test "a line above the window that gets its real height does not move what is in
     assert above && s.scroll == 150.0 && !edge && s.on_screen(6) == was - 20.0 + 70.0
 }
 
+test "the heights of a frame that come together do not move what is in view, in each lane" {
+    // Arrange
+    let (one, two) = (VIRTUAL_ONE, VirtualRule { lanes: 2, over: 0 })
+    let (a, b, c) = (virtual_of(100, one), virtual_of(100, one), virtual_of(100, two))
+    for i in 0..12 { for r in [true, false] { let _ = if r { a.hear(.Measure { at: i, size: 20.0 }, one) } else { b.hear(.Measure { at: i, size: 20.0 }, one) } } }
+    for i in 0..30 { let _ = c.hear(.Measure { at: i, size: 20.0 }, two) }
+    let _ = a.hear(.Scroll(110.0), one)
+    let _ = b.hear(.Scroll(110.0), one)
+    let _ = c.hear(.Scroll(110.0), two)
+    let lines = [VirtualSize { at: 7, size: 90.0 }, VirtualSize { at: 0, size: 60.0 }, VirtualSize { at: 2, size: 5.0 }, VirtualSize { at: 3, size: 0.0 }, VirtualSize { at: 999, size: 7.0 }]
+    // Act
+    let moved = a.hear(.Sizes(lines.to_vec()), one)
+    for l in lines { let _ = b.hear(.Measure { at: l.at, size: l.size }, one) }
+    let _ = c.hear(.Sizes([VirtualSize { at: 0, size: 50.0 }, VirtualSize { at: 1, size: 25.0 }]), two)
+    let still = c.scroll
+    // Assert
+    assert moved && a.scroll == 135.0 && a.on_screen(6) == 10.0 && a.on_screen(8) == 120.0
+    assert b.scroll == a.scroll && b.total == a.total && [a.line(i) for i in 0..100u64] == [b.line(i) for i in 0..100u64]
+    assert still == 140.0 && c.line(12).top - still == 10.0
+}
+
 test "after the thumb goes to a new place, the first heights do not move it" {
     // Arrange
     let s = virtual_of(1000, VIRTUAL_ONE)
@@ -197,13 +218,13 @@ test "the lines of a window are the ones that cross it, with any heights and lan
 priv struct VirtualState { sizes: Vec<u64>, real: Vec<bool>, scroll: u64, jump: Option<(u64, bool)>, landed: bool, moves: u64, slipped: bool = false }
 
 @derive(Eq, std.Show, Copy)
-priv enum VirtualAct { Scroll { to: u64 }, Measure { at: u64, size: u64 }, Start { at: u64 }, End { at: u64 }, Sort }
+priv enum VirtualAct { Scroll { to: u64 }, Measure { at: u64, size: u64 }, Two { at: u64, size: u64 }, Start { at: u64 }, End { at: u64 }, Sort }
 
 /// `lose_jump` forgets the last jump before each event.
 priv struct VirtualModel { lose_jump: bool = false }
 
 impl verify.Named<VirtualAct> for VirtualModel {
-    fn action_name(_m: Self, a: VirtualAct) -> str { match a { .Scroll(_) => "scroll", .Measure { .. } => "measure", .Start(_) => "start", .End(_) => "end", .Sort => "sort" } }
+    fn action_name(_m: Self, a: VirtualAct) -> str { match a { .Scroll(_) => "scroll", .Measure { .. } => "measure", .Two { .. } => "two", .Start(_) => "start", .End(_) => "end", .Sort => "sort" } }
 }
 
 /// The lines have the places 0 to 4 as their identity. The window has 30 points.
@@ -225,6 +246,7 @@ impl verify.Model<VirtualState, VirtualAct> for VirtualModel {
         for to in [0u64, 30, 70] { out.push(.Scroll(to)) }
         for at in 0..5u64 {
             for size in [10u64, 40] { out.push(.Measure { at, size }) }
+            if at < 4 { out.push(.Two { at, size: 15 }) }
             out.push(.Start(at))
             out.push(.End(at))
         }
@@ -238,13 +260,21 @@ impl verify.Model<VirtualState, VirtualAct> for VirtualModel {
         if m.lose_jump { v.jump = .None }
         let still = v.first_whole()
         let was = if still is .Some(i) { v.on_screen(i) } else { 0.0 }
-        let above = if act is .Measure { at, .. } { v.on_screen(at) + v.line(at).size <= 0.0 } else { false }
+        let above = if act is .Measure { at, .. } { v.on_screen(at) + v.line(at).size <= 0.0 } else if act is .Two { at, .. } { v.on_screen(at + 1) + v.line(at + 1).size <= 0.0 } else { false }
         match act {
             .Scroll(to) => { let _ = v.hear(.Scroll(to.to_f32()), VIRTUAL_ONE) }
             .Measure { at, size } => {
                 let _ = v.hear(.Measure { at, size: size.to_f32() }, VIRTUAL_ONE)
                 s.sizes[at] = size
                 s.real[at] = true
+            }
+            .Two { at, size } => {
+                let lines = [VirtualSize { at, size: size.to_f32() }, VirtualSize { at: at + 1, size: (size * 2).to_f32() }]
+                let _ = v.hear(.Sizes(lines.to_vec()), VIRTUAL_ONE)
+                for k in 0..2u64 {
+                    s.sizes[at + k] = size * (k + 1)
+                    s.real[at + k] = true
+                }
             }
             .Start(at) => { let _ = v.hear(.Jump { at, align: .Start }, VIRTUAL_ONE) }
             .End(at) => { let _ = v.hear(.Jump { at, align: .End }, VIRTUAL_ONE) }
@@ -258,7 +288,7 @@ impl verify.Model<VirtualState, VirtualAct> for VirtualModel {
         if above && old.jump is .None && !old.landed && v.scroll < v.most(VIRTUAL_ONE) && v.scroll > 0.0 { if still is .Some(i) { s.slipped = v.on_screen(i) != was } }
         s.scroll = v.scroll.to_u64()
         s.landed = v.landed
-        s.jump = if old.jump is .Some(j) && act is .Measure { .. } | .Sort { .Some(j) } else { match act { .Start(at) => .Some((at, false)), .End(at) => .Some((at, true)), _ => .None } }
+        s.jump = if old.jump is .Some(j) && act is .Measure { .. } | .Two { .. } | .Sort { .Some(j) } else { match act { .Start(at) => .Some((at, false)), .End(at) => .Some((at, true)), _ => .None } }
         if act is .Sort && v.jump is .Some(j) { s.jump = .Some((j.at, j.align is .End)) }
         .Some(s)
     }

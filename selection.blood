@@ -20,7 +20,7 @@ pub struct Selection {
     /// What was selected when the anchor was put, to which a range adds.
     pub base: Vec<u64> = []
     /// The value after the last event. Another value is one from outside, and it ends the range.
-    priv seen: Vec<u64> = []
+    seen: Vec<u64> = []
 }
 
 @derive(Eq, std.Show, Copy)

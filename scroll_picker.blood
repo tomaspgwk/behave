@@ -10,8 +10,8 @@ pub struct ScrollPicker {
     pub at: Option<u64> = .None
     pub held: Option<ScrollPickerGrab> = .None
     /// When a turn of the wheel ends.
-    priv rest: Option<u64> = .None
-    priv hand: Velocity = Velocity {}
+    rest: Option<u64> = .None
+    hand: Velocity = Velocity {}
 }
 
 /// Where the hand took the list. It is a drag when it goes far enough.
@@ -48,6 +48,7 @@ priv const PICKER_KEEPS: f32 = 0.998
 pub fn ScrollPicker.hear(mut s: ScrollPicker, event: ScrollPickerEvent, entries: [Entry], centers: [f32], view: f32, now_ms: u64) -> ScrollPickerDone {
     let n = std.num.min(entries.len(), centers.len())
     if n == 0 { return .Nothing }
+    let (entries, centers) = (entries[0..n], centers[0..n])
     match event {
         .Wheel(by) => {
             if s.held is .Some(_) { return .Nothing }
@@ -110,6 +111,12 @@ pub fn ScrollPicker.show(mut s: ScrollPicker, at: u64, centers: [f32]) {
     if busy || at >= centers.len() { return }
     s.at = .Some(at)
     s.middle = centers[at]
+}
+
+/// Follows the option after the list changes. `place` says where an option is now. Call `show` after
+/// it, for the new centers.
+pub fn ScrollPicker.relist(mut s: ScrollPicker, place: |u64| -> Option<u64>) {
+    if s.at is .Some(at) { s.at = place(at) }
 }
 
 /// The center with the motion of a list that stops. Under the hand it has no motion.

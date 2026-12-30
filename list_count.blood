@@ -4,11 +4,11 @@ namespace behave
 
 @derive(Eq, std.Hash, std.Show)
 pub struct ListCount {
-    priv query: str = ""
-    priv loading: bool = false
+    query: str = ""
+    loading: bool = false
     /// What was said is that the entries load, thus the number is still to say.
-    priv waits: bool = false
-    priv due: Option<u64> = .None
+    waits: bool = false
+    due: Option<u64> = .None
 }
 
 /// What to say, in the words of the application.

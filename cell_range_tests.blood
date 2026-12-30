@@ -21,6 +21,20 @@ test "Shift with the arrows grows the range from the active cell, which stays" {
     assert far.1 == .Some(CellBounds { top: 0, left: 2, bottom: 2, right: 4 })
 }
 
+test "a range follows its corners when rows come and go, and ends without one of them" {
+    // Arrange
+    let nav = GridNav {}
+    let s = CellPick {}
+    for e in [CellPickEvent.Press { cell: grid_cell(2, 1), more: false }, .Paint(grid_cell(4, 3))] { let _ = s.hear(mut nav, e, CELLS_SIZE) { _ => true } }
+    let gone = s
+    // Act
+    s.relist { c => .Some(GridCell { row: if c.row > 2 { c.row + 2 } else { c.row }, ..c }) }
+    let more = s.bounds(nav, CELLS_SIZE)
+    gone.relist { c => if c.row == 2 { .None } else { .Some(c) } }
+    // Assert
+    assert more == .Some(CellBounds { top: 2, left: 1, bottom: 6, right: 3 }) && gone.range is .None && gone.held is .None
+}
+
 test "in a text from right to left, the range grows to the side of the arrow" {
     // Arrange
     let size = GridSize { rtl: true, ..CELLS_SIZE }
