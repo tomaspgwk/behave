@@ -54,13 +54,13 @@ pub fn number_parts(value: f64, locale: Locale, style: NumberStyle) -> Vec<Numbe
             out.push(NumberPart { kind: .Integer, text: std.mem.take(mut run) })
             out.push(NumberPart { kind: .Group, text: locale.group.clone() })
         }
-        std.text.push_byte(mut run, d.at(i.to_i64() - whole.to_i64() + d.point) + 48)
+        std.text.push_scalar(mut run, d.at(i.to_i64() - whole.to_i64() + d.point).to_u32() + 48)
     }
     out.push(NumberPart { kind: .Integer, text: move run })
     let decimals = std.num.max(style.least, std.num.max(d.digits.len().to_i64() - d.point, 0).to_u64())
     if decimals > 0 {
         let rest = ""
-        for i in 0..decimals { std.text.push_byte(mut rest, d.at(d.point + i.to_i64()) + 48) }
+        for i in 0..decimals { std.text.push_scalar(mut rest, d.at(d.point + i.to_i64()).to_u32() + 48) }
         out.push(NumberPart { kind: .Decimal, text: locale.decimal.clone() })
         out.push(NumberPart { kind: .Fraction, text: move rest })
     }

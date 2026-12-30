@@ -14,11 +14,11 @@ pub enum ColorGamut {
 pub enum HueWay { Shorter, Longer, Up, Down }
 
 /// An edge has this error, so that a color that goes to a different space and comes back is in.
-priv const EDGE_ERROR: f64 = 0.000075
+priv const GAMUT_ERROR: f64 = 0.000075
 priv const JUST_VISIBLE: f64 = 0.02
 
 pub fn Color.is_in(c: Color, gamut: ColorGamut) -> bool {
-    for v in c.to(gamut.space()).channels() { if v < -EDGE_ERROR || v > 1.0 + EDGE_ERROR { return false } }
+    for v in c.to(gamut.space()).channels() { if v < -GAMUT_ERROR || v > 1.0 + GAMUT_ERROR { return false } }
     true
 }
 

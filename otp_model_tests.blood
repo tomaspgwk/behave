@@ -1,6 +1,6 @@
 namespace behave
 
-priv fn at(start: u64, end: u64) -> TextRange { TextRange { start, end } }
+priv fn otp_range(start: u64, end: u64) -> TextRange { TextRange { start, end } }
 
 test "a pattern accepts its characters only" {
     // Arrange
@@ -28,42 +28,42 @@ test "the digits of a different script are plain ones, unless the pattern has th
 test "a code goes in the place of the selection, and a whole one replaces the value" {
     // Arrange
     // Act
-    let seen = [otp_insert("12", at(2, 2), "34", 6), otp_insert("123456", at(2, 3), "9", 6), otp_insert("1234", at(4, 4), "5678", 6), otp_insert("12", at(1, 1), "654321", 6), otp_insert("12345", at(5, 5), "6", 6)]
+    let seen = [otp_insert("12", otp_range(2, 2), "34", 6), otp_insert("123456", otp_range(2, 3), "9", 6), otp_insert("1234", otp_range(4, 4), "5678", 6), otp_insert("12", otp_range(1, 1), "654321", 6), otp_insert("12345", otp_range(5, 5), "6", 6)]
     // Assert
-    assert seen == [("1234", at(4, 4)), ("129456", at(3, 4)), ("123456", at(5, 6)), ("654321", at(5, 6)), ("123456", at(5, 6))]
+    assert seen == [("1234", otp_range(4, 4)), ("129456", otp_range(3, 4)), ("123456", otp_range(5, 6)), ("654321", otp_range(5, 6)), ("123456", otp_range(5, 6))]
 }
 
 test "a deleted character leaves its place empty, and the next one goes there" {
     // Arrange
     // Act
-    let (value, hole) = otp_erase("1234", at(1, 2), true)
+    let (value, hole) = otp_erase("1234", otp_range(1, 2), true)
     let (back, next) = otp_insert(value, hole, "9", 4)
     // Assert
-    assert value == "134" && hole == at(1, 1) && back == "1934" && next == at(2, 3)
-    assert otp_erase("12", at(2, 2), true) == ("1", at(1, 1)) && otp_erase("12", at(0, 0), true) == ("12", at(0, 0)) && otp_erase("12", at(0, 0), false) == ("2", at(0, 0)) && otp_erase("12", at(2, 2), false) == ("12", at(2, 2))
+    assert value == "134" && hole == otp_range(1, 1) && back == "1934" && next == otp_range(2, 3)
+    assert otp_erase("12", otp_range(2, 2), true) == ("1", otp_range(1, 1)) && otp_erase("12", otp_range(0, 0), true) == ("12", otp_range(0, 0)) && otp_erase("12", otp_range(0, 0), false) == ("2", otp_range(0, 0)) && otp_erase("12", otp_range(2, 2), false) == ("12", otp_range(2, 2))
 }
 
 test "the focus goes after the code, and a press takes the slot below it" {
     // Arrange
     // Act
     // Assert
-    assert otp_focus(2, 6) == at(2, 2) && otp_focus(6, 6) == at(5, 6) && otp_press(1, 4, 6) == at(1, 2) && otp_press(5, 4, 6) == at(4, 4)
+    assert otp_focus(2, 6) == otp_range(2, 2) && otp_focus(6, 6) == otp_range(5, 6) && otp_press(1, 4, 6) == otp_range(1, 2) && otp_press(5, 4, 6) == otp_range(4, 4)
 }
 
 test "the arrows go one slot, and past the code to the empty one" {
     // Arrange
     // Act
     // Assert
-    assert otp_key(.Left, at(2, 3), 4, 6, false) == .Some(at(1, 2)) && otp_key(.Left, at(4, 4), 4, 6, false) == .Some(at(3, 4)) && otp_key(.Left, at(0, 1), 4, 6, false) == .Some(at(0, 1)) && otp_key(.Right, at(1, 2), 4, 6, false) == .Some(at(2, 3)) && otp_key(.Right, at(3, 4), 4, 6, false) == .Some(at(4, 4))
-    assert otp_key(.Left, at(1, 2), 4, 6, true) == .Some(at(2, 3)) && otp_key(.Right, at(1, 2), 4, 6, true) == .Some(at(0, 1))
-    assert otp_key(.Home, at(3, 3), 3, 6, false) == .Some(at(0, 1)) && otp_key(.End, at(0, 1), 3, 6, false) == .Some(at(3, 3)) && otp_key(.End, at(0, 1), 6, 6, false) == .Some(at(5, 6)) && otp_key(.Home, at(0, 0), 0, 6, false) == .Some(at(0, 0)) && otp_key(.Up, at(1, 2), 4, 6, false) is .None
+    assert otp_key(.Left, otp_range(2, 3), 4, 6, false) == .Some(otp_range(1, 2)) && otp_key(.Left, otp_range(4, 4), 4, 6, false) == .Some(otp_range(3, 4)) && otp_key(.Left, otp_range(0, 1), 4, 6, false) == .Some(otp_range(0, 1)) && otp_key(.Right, otp_range(1, 2), 4, 6, false) == .Some(otp_range(2, 3)) && otp_key(.Right, otp_range(3, 4), 4, 6, false) == .Some(otp_range(4, 4))
+    assert otp_key(.Left, otp_range(1, 2), 4, 6, true) == .Some(otp_range(2, 3)) && otp_key(.Right, otp_range(1, 2), 4, 6, true) == .Some(otp_range(0, 1))
+    assert otp_key(.Home, otp_range(3, 3), 3, 6, false) == .Some(otp_range(0, 1)) && otp_key(.End, otp_range(0, 1), 3, 6, false) == .Some(otp_range(3, 3)) && otp_key(.End, otp_range(0, 1), 6, 6, false) == .Some(otp_range(5, 6)) && otp_key(.Home, otp_range(0, 0), 0, 6, false) == .Some(otp_range(0, 0)) && otp_key(.Up, otp_range(1, 2), 4, 6, false) is .None
 }
 
 test "a slot is active for the character that the next one replaces" {
     // Arrange
     // Act
-    let open = otp_slots("12", 4, .Some(at(2, 2)))
-    let full = otp_slots("1234", 4, .Some(at(1, 2)))
+    let open = otp_slots("12", 4, .Some(otp_range(2, 2)))
+    let full = otp_slots("1234", 4, .Some(otp_range(1, 2)))
     let away = otp_slots("", 2, .None)
     // Assert
     assert [s.active for s in open] == [false, false, true, false] && open[2].char == "" && full[1] == OtpSlot { char: "2", active: true } && !away[0].active && !away[1].active

@@ -50,7 +50,7 @@ pub fn Draft.hear<T: std.Eq + std.Clone>(mut d: Draft<T>, current: T, now_ms: u6
         if now_ms >= r.until_ms { d.rest = .None }
         return
     }
-    let place = place_of(r.earlier, current)
+    let place = draft_place(r.earlier, current)
     d.rest = if place is .Some(i) { .Some(DraftRest { value: r.value.clone(), before: current.clone(), earlier: r.earlier.slice(i + 1, r.earlier.len()), until_ms: now_ms + LATE_VALUE_MS }) } else { .None }
 }
 
@@ -59,13 +59,13 @@ pub fn Draft.shown<T: std.Eq + std.Clone>(d: Draft<T>, current: T) -> T { if d.l
 
 /// The value from which the next change starts: the one that the hand left last.
 pub fn Draft.latest<T: std.Eq + std.Clone>(d: Draft<T>, current: T) -> T {
-    if d.rest is .Some(r) && (current == r.before || place_of(r.earlier, current) is .Some(_)) { r.value.clone() } else { current.clone() }
+    if d.rest is .Some(r) && (current == r.before || draft_place(r.earlier, current) is .Some(_)) { r.value.clone() } else { current.clone() }
 }
 
 /// When to call `Draft.hear` if the value of the application does not change.
 pub fn Draft.wakes_at<T>(d: Draft<T>) -> Option<u64> { if d.rest is .Some(r) { .Some(r.until_ms) } else { .None } }
 
-priv fn place_of<T: std.Eq>(list: Vec<T>, value: T) -> Option<u64> {
+priv fn draft_place<T: std.Eq>(list: Vec<T>, value: T) -> Option<u64> {
     for i in 0..list.len() { if list[i] == value { return .Some(i) } }
     .None
 }

@@ -28,7 +28,7 @@ pub fn date_tokens(pattern: str) -> Vec<DateToken> {
     let i: u64 = 0
     while i < pattern.len() {
         let c = std.text.decode_char(pattern, i)
-        let field: Option<DateField> = if quoted { .None } else { field_of(c.c) }
+        let field: Option<DateField> = if quoted { .None } else { date_field_of(c.c) }
         if field is .Some(f) {
             let end = i
             while end < pattern.len() && pattern.byte(end).to_u32() == c.c { end += 1 }
@@ -108,7 +108,7 @@ pub fn parse_date(text: str, locale: Locale, today: Date) -> Option<Date> {
     if parse_iso_date(plain) is .Some(d) { return .Some(d) }
     let numbers: Vec<str> = []
     let words: Vec<str> = []
-    split_words(std.text.lower(plain), mut numbers, mut words)
+    date_words(std.text.lower(plain), mut numbers, mut words)
     let .Some(month) = month_in(words, locale) else { return .None }
     let order = date_order(locale.numeric)
     if month == 0 {
@@ -125,14 +125,14 @@ pub fn parse_date(text: str, locale: Locale, today: Date) -> Option<Date> {
         }
         if numbers.len() == 2 { order = [f for f in order if !(f is .Year)] }
         if numbers.len() != order.len() { return .None }
-        return date_of(order, numbers, 0, today)
+        return date_from_numbers(order, numbers, 0, today)
     }
-    if numbers.len() == 1 { return date_of([.Day], numbers, month, today) }
+    if numbers.len() == 1 { return date_from_numbers([.Day], numbers, month, today) }
     if numbers.len() != 2 { return .None }
     let named: Vec<DateField> = [f for f in date_order(locale.long) if !(f is .Month)]
-    let found = date_of(named, numbers, month, today)
+    let found = date_from_numbers(named, numbers, month, today)
     if found is .Some(_) { return found }
-    date_of([f for f in order if !(f is .Month)], numbers, month, today)
+    date_from_numbers([f for f in order if !(f is .Month)], numbers, month, today)
 }
 
 /// The time in a text that a person wrote, as "7:05 PM" or "19:05".
@@ -183,7 +183,7 @@ priv fn DateToken.show(t: DateToken, at: DateTime, locale: Locale) -> str {
     }
 }
 
-priv fn field_of(c: u32) -> Option<DateField> {
+priv fn date_field_of(c: u32) -> Option<DateField> {
     match c {
         'y' => .Some(.Year)
         'M' => .Some(.Month)
@@ -218,7 +218,7 @@ priv fn squeezed(s: str) -> str {
 }
 
 /// The runs of digits and the runs of letters. The other marks only divide them.
-priv fn split_words(s: str, mut numbers: Vec<str>, mut words: Vec<str>) {
+priv fn date_words(s: str, mut numbers: Vec<str>, mut words: Vec<str>) {
     let run = ""
     let kind: u64 = 0
     for c in s.chars() {
@@ -273,14 +273,14 @@ priv fn is_filler(word: str, locale: Locale) -> bool {
             let .Text { text } = t else { continue }
             let numbers: Vec<str> = []
             let words: Vec<str> = []
-            split_words(std.text.lower(text), mut numbers, mut words)
+            date_words(std.text.lower(text), mut numbers, mut words)
             if words.contains(word) { return true }
         }
     }
     false
 }
 
-priv fn date_of(order: Vec<DateField>, numbers: Vec<str>, month: u64, today: Date) -> Option<Date> {
+priv fn date_from_numbers(order: Vec<DateField>, numbers: Vec<str>, month: u64, today: Date) -> Option<Date> {
     let d = Date { year: today.year, month, day: 0 }
     for i in 0..order.len() {
         let n = std.num.parse_u64(numbers[i]) ?? 0

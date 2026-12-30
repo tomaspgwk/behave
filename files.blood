@@ -76,7 +76,7 @@ pub fn format_file_size(bytes: u64, locale: Locale) -> str {
 }
 
 /// The types with which a system gives an extension. Windows gives a CSV as a file of Excel.
-priv const KNOWN: [(str, str); 14] = [
+priv const KNOWN_FILES: [(str, str); 14] = [
     (".pdf", "application/pdf"), (".png", "image/png"), (".jpg", "image/jpeg"), (".jpeg", "image/jpeg"), (".gif", "image/gif"),
     (".webp", "image/webp"), (".svg", "image/svg+xml"), (".txt", "text/plain"), (".md", "text/markdown text/x-markdown"),
     (".csv", "text/csv application/vnd.ms-excel"), (".json", "application/json"), (".zip", "application/zip application/x-zip-compressed"),
@@ -110,7 +110,7 @@ priv fn FileRules.takes_kind(r: FileRules, kind: str) -> Option<bool> {
         let entry = std.text.lower(a)
         if !entry.starts_with(".") { if is_kind(bare, entry) { return .Some(true) } else { continue } }
         let known = false
-        for (extension, kinds) in KNOWN {
+        for (extension, kinds) in KNOWN_FILES {
             if extension != entry { continue }
             known = true
             if kinds.split(" ").contains(bare) { return .Some(true) }

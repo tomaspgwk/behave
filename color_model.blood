@@ -67,62 +67,62 @@ pub fn ColorSpace.hue_at(s: ColorSpace) -> Option<u64> {
     match s { .Hsl | .Hsv | .Hwb => .Some(0), .Lch | .Oklch => .Some(2), _ => .None }
 }
 
-priv struct Matrix { x: [f64; 3], y: [f64; 3], z: [f64; 3] }
+priv struct ColorRows { x: [f64; 3], y: [f64; 3], z: [f64; 3] }
 
-priv const RGB_TO_XYZ: Matrix = Matrix {
+priv const RGB_TO_XYZ: ColorRows = ColorRows {
     x: [506752.0 / 1228815.0, 87881.0 / 245763.0, 12673.0 / 70218.0]
     y: [87098.0 / 409605.0, 175762.0 / 245763.0, 12673.0 / 175545.0]
     z: [7918.0 / 409605.0, 87881.0 / 737289.0, 1001167.0 / 1053270.0]
 }
-priv const XYZ_TO_RGB: Matrix = Matrix {
+priv const XYZ_TO_RGB: ColorRows = ColorRows {
     x: [12831.0 / 3959.0, -329.0 / 214.0, -1974.0 / 3959.0]
     y: [-851781.0 / 878810.0, 1648619.0 / 878810.0, 36519.0 / 878810.0]
     z: [705.0 / 12673.0, -2585.0 / 12673.0, 705.0 / 667.0]
 }
-priv const P3_TO_XYZ: Matrix = Matrix {
+priv const P3_TO_XYZ: ColorRows = ColorRows {
     x: [608311.0 / 1250200.0, 189793.0 / 714400.0, 198249.0 / 1000160.0]
     y: [35783.0 / 156275.0, 247089.0 / 357200.0, 198249.0 / 2500400.0]
     z: [0.0, 32229.0 / 714400.0, 5220557.0 / 5000800.0]
 }
-priv const XYZ_TO_P3: Matrix = Matrix {
+priv const XYZ_TO_P3: ColorRows = ColorRows {
     x: [446124.0 / 178915.0, -333277.0 / 357830.0, -72051.0 / 178915.0]
     y: [-14852.0 / 17905.0, 63121.0 / 35810.0, 423.0 / 17905.0]
     z: [11844.0 / 330415.0, -50337.0 / 660830.0, 316169.0 / 330415.0]
 }
-priv const D65_TO_D50: Matrix = Matrix {
+priv const D65_TO_D50: ColorRows = ColorRows {
     x: [1.0479297925449969, 0.022946870601609652, -0.05019226628920524]
     y: [0.02962780877005599, 0.9904344267538799, -0.017073799063418826]
     z: [-0.009243040646204504, 0.015055191490298152, 0.7518742814281371]
 }
-priv const D50_TO_D65: Matrix = Matrix {
+priv const D50_TO_D65: ColorRows = ColorRows {
     x: [0.955473421488075, -0.02309845494876471, 0.06325924320057072]
     y: [-0.0283697093338637, 1.0099953980813041, 0.021041441191917323]
     z: [0.012314014864481998, -0.020507649298898964, 1.330365926242124]
 }
-priv const XYZ_TO_LMS: Matrix = Matrix {
+priv const XYZ_TO_LMS: ColorRows = ColorRows {
     x: [0.819022437996703, 0.3619062600528904, -0.1288737815209879]
     y: [0.0329836539323885, 0.9292868615863434, 0.0361446663506424]
     z: [0.0481771893596242, 0.2642395317527308, 0.6335478284694309]
 }
-priv const LMS_TO_OKLAB: Matrix = Matrix {
+priv const LMS_TO_OKLAB: ColorRows = ColorRows {
     x: [0.210454268309314, 0.7936177747023054, -0.0040720430116193]
     y: [1.9779985324311684, -2.42859224204858, 0.450593709617411]
     z: [0.0259040424655478, 0.7827717124575296, -0.8086757548750474]
 }
-priv const OKLAB_TO_LMS: Matrix = Matrix {
+priv const OKLAB_TO_LMS: ColorRows = ColorRows {
     x: [1.0, 0.3963377773761749, 0.2158037573099136]
     y: [1.0, -0.1055613458156586, -0.0638541728258133]
     z: [1.0, -0.0894841775298119, -1.2914855480194092]
 }
-priv const LMS_TO_XYZ: Matrix = Matrix {
+priv const LMS_TO_XYZ: ColorRows = ColorRows {
     x: [1.2268798758459243, -0.5578149944602171, 0.2813910456659647]
     y: [-0.0405757452148008, 1.112286803280317, -0.0717110580655164]
     z: [-0.0763729366746601, -0.4214933324022432, 1.5869240198367816]
 }
 
 priv const D50_WHITE: [f64; 3] = [0.3457 / 0.3585, 1.0, (1.0 - 0.3457 - 0.3585) / 0.3585]
-priv const KAPPA: f64 = 24389.0 / 27.0
-priv const EPSILON: f64 = 216.0 / 24389.0
+priv const LAB_KAPPA: f64 = 24389.0 / 27.0
+priv const LAB_EPSILON: f64 = 216.0 / 24389.0
 /// Below these chromas a hue does not show.
 priv const GREY_LCH: f64 = 0.0015
 priv const GREY_OKLCH: f64 = 0.000004
@@ -154,19 +154,19 @@ priv fn ColorSpace.is_above(s: ColorSpace, other: ColorSpace) -> bool {
 /// From this space to its base.
 priv fn ColorSpace.up(s: ColorSpace, v: [f64; 3]) -> [f64; 3] {
     match s {
-        .Srgb => each(v, |x| color.Transfer.Srgb.decode(x))
+        .Srgb => each_channel(v, |x| color.Transfer.Srgb.decode(x))
         .SrgbLinear => RGB_TO_XYZ.by(v)
-        .DisplayP3 => P3_TO_XYZ.by(each(v, |x| color.Transfer.Srgb.decode(x)))
+        .DisplayP3 => P3_TO_XYZ.by(each_channel(v, |x| color.Transfer.Srgb.decode(x)))
         .Hsl => {
-            let (l, s) = (v[2] / 100.0, v[1] / 100.0)
-            let half = s * std.f64.min(l, 1.0 - l)
+            let (l, strong) = (v[2] / 100.0, v[1] / 100.0)
+            let half = strong * std.f64.min(l, 1.0 - l)
             let h = v[0] / 30.0
             [l - half * hsl_wave(h), l - half * hsl_wave(h + 8.0), l - half * hsl_wave(h + 4.0)]
         }
         .Hsv => {
-            let (value, s) = (v[2] / 100.0, v[1] / 100.0)
+            let (value, strong) = (v[2] / 100.0, v[1] / 100.0)
             let h = v[0] / 60.0
-            [value - value * s * hsv_wave(h + 5.0), value - value * s * hsv_wave(h + 3.0), value - value * s * hsv_wave(h + 1.0)]
+            [value - value * strong * hsv_wave(h + 5.0), value - value * strong * hsv_wave(h + 3.0), value - value * strong * hsv_wave(h + 1.0)]
         }
         .Hwb => {
             let total = v[1] + v[2]
@@ -176,13 +176,13 @@ priv fn ColorSpace.up(s: ColorSpace, v: [f64; 3]) -> [f64; 3] {
         }
         .Lab => {
             let y = (v[0] + 16.0) / 116.0
-            [lab_light(v[1] / 500.0 + y) * D50_WHITE[0], (if v[0] > KAPPA * EPSILON { y * y * y } else { v[0] / KAPPA }) * D50_WHITE[1], lab_light(y - v[2] / 200.0) * D50_WHITE[2]]
+            [lab_light(v[1] / 500.0 + y) * D50_WHITE[0], (if v[0] > LAB_KAPPA * LAB_EPSILON { y * y * y } else { v[0] / LAB_KAPPA }) * D50_WHITE[1], lab_light(y - v[2] / 200.0) * D50_WHITE[2]]
         }
         .Lch | .Oklch => {
             let (sin, cos) = std.f64.sin_cos(v[2] * std.f64.PI / 180.0)
             [v[0], v[1] * cos, v[1] * sin]
         }
-        .Oklab => LMS_TO_XYZ.by(each(OKLAB_TO_LMS.by(v), |x| x * x * x))
+        .Oklab => LMS_TO_XYZ.by(each_channel(OKLAB_TO_LMS.by(v), |x| x * x * x))
         .XyzD50 => D50_TO_D65.by(v)
         .XyzD65 => v
     }
@@ -191,18 +191,18 @@ priv fn ColorSpace.up(s: ColorSpace, v: [f64; 3]) -> [f64; 3] {
 /// From the base of this space to it.
 priv fn ColorSpace.down(s: ColorSpace, v: [f64; 3]) -> [f64; 3] {
     match s {
-        .Srgb => each(v, |x| color.Transfer.Srgb.encode(x))
+        .Srgb => each_channel(v, |x| color.Transfer.Srgb.encode(x))
         .SrgbLinear => XYZ_TO_RGB.by(v)
-        .DisplayP3 => each(XYZ_TO_P3.by(v), |x| color.Transfer.Srgb.encode(x))
+        .DisplayP3 => each_channel(XYZ_TO_P3.by(v), |x| color.Transfer.Srgb.encode(x))
         .Hsl => {
-            let (max, min) = ends_of(v)
+            let (max, min) = channel_ends(v)
             let light = (max + min) / 2.0
             let hue = rgb_hue(v, max, max - min)
-            let s = if std.f64.is_nan(hue) || light == 0.0 || light == 1.0 { 0.0 } else { (max - light) / std.f64.min(light, 1.0 - light) }
-            if s < 0.0 { [hue_turn(hue + 180.0), -s * 100.0, light * 100.0] } else { [hue_turn(hue), s * 100.0, light * 100.0] }
+            let strong = if std.f64.is_nan(hue) || light == 0.0 || light == 1.0 { 0.0 } else { (max - light) / std.f64.min(light, 1.0 - light) }
+            if strong < 0.0 { [hue_turn(hue + 180.0), -strong * 100.0, light * 100.0] } else { [hue_turn(hue), strong * 100.0, light * 100.0] }
         }
         .Hsv => {
-            let (max, min) = ends_of(v)
+            let (max, min) = channel_ends(v)
             let hue = rgb_hue(v, max, max - min)
             [hue_turn(hue), if std.f64.is_nan(hue) || max == 0.0 { 0.0 } else { (max - min) / max * 100.0 }, max * 100.0]
         }
@@ -211,21 +211,21 @@ priv fn ColorSpace.down(s: ColorSpace, v: [f64; 3]) -> [f64; 3] {
             let f = [lab_curve(v[0] / D50_WHITE[0]), lab_curve(v[1] / D50_WHITE[1]), lab_curve(v[2] / D50_WHITE[2])]
             [116.0 * f[1] - 16.0, 500.0 * (f[0] - f[1]), 200.0 * (f[1] - f[2])]
         }
-        .Lch => polar(v, GREY_LCH)
-        .Oklch => polar(v, GREY_OKLCH)
-        .Oklab => LMS_TO_OKLAB.by(each(XYZ_TO_LMS.by(v), |x| std.f64.cbrt(x)))
+        .Lch => polar_color(v, GREY_LCH)
+        .Oklch => polar_color(v, GREY_OKLCH)
+        .Oklab => LMS_TO_OKLAB.by(each_channel(XYZ_TO_LMS.by(v), |x| std.f64.cbrt(x)))
         .XyzD50 => D65_TO_D50.by(v)
         .XyzD65 => v
     }
 }
 
-priv fn Matrix.by(m: Matrix, v: [f64; 3]) -> [f64; 3] {
-    [dot(m.x, v), dot(m.y, v), dot(m.z, v)]
+priv fn ColorRows.by(m: ColorRows, v: [f64; 3]) -> [f64; 3] {
+    [row_dot(m.x, v), row_dot(m.y, v), row_dot(m.z, v)]
 }
 
-priv fn dot(a: [f64; 3], b: [f64; 3]) -> f64 { a[0] * b[0] + a[1] * b[1] + a[2] * b[2] }
+priv fn row_dot(a: [f64; 3], b: [f64; 3]) -> f64 { a[0] * b[0] + a[1] * b[1] + a[2] * b[2] }
 
-priv fn each(v: [f64; 3], f: |f64| -> f64) -> [f64; 3] { [f(v[0]), f(v[1]), f(v[2])] }
+priv fn each_channel(v: [f64; 3], f: |f64| -> f64) -> [f64; 3] { [f(v[0]), f(v[1]), f(v[2])] }
 
 /// The channel for a hue in twelfths of a turn, from -1 to 1.
 priv fn hsl_wave(at: f64) -> f64 {
@@ -245,7 +245,7 @@ fn hue_turn(hue: f64) -> f64 {
     if h >= 360.0 { 0.0 } else { h }
 }
 
-priv fn ends_of(v: [f64; 3]) -> (f64, f64) { (std.f64.max(std.f64.max(v[0], v[1]), v[2]), std.f64.min(std.f64.min(v[0], v[1]), v[2])) }
+priv fn channel_ends(v: [f64; 3]) -> (f64, f64) { (std.f64.max(std.f64.max(v[0], v[1]), v[2]), std.f64.min(std.f64.min(v[0], v[1]), v[2])) }
 
 priv fn rgb_hue(v: [f64; 3], max: f64, delta: f64) -> f64 {
     if delta < GREY_RGB { return std.f64.NAN }
@@ -254,11 +254,11 @@ priv fn rgb_hue(v: [f64; 3], max: f64, delta: f64) -> f64 {
     60.0 * ((v[0] - v[1]) / delta + 4.0)
 }
 
-priv fn polar(v: [f64; 3], grey: f64) -> [f64; 3] {
+priv fn polar_color(v: [f64; 3], grey: f64) -> [f64; 3] {
     let chroma = std.f64.hypot(v[1], v[2])
     [v[0], chroma, if chroma < grey { std.f64.NAN } else { hue_turn(std.f64.atan2(v[2], v[1]) * 180.0 / std.f64.PI) }]
 }
 
-priv fn lab_curve(x: f64) -> f64 { if x > EPSILON { std.f64.cbrt(x) } else { (KAPPA * x + 16.0) / 116.0 } }
+priv fn lab_curve(x: f64) -> f64 { if x > LAB_EPSILON { std.f64.cbrt(x) } else { (LAB_KAPPA * x + 16.0) / 116.0 } }
 
-priv fn lab_light(x: f64) -> f64 { if x * x * x > EPSILON { x * x * x } else { (116.0 * x - 16.0) / KAPPA } }
+priv fn lab_light(x: f64) -> f64 { if x * x * x > LAB_EPSILON { x * x * x } else { (116.0 * x - 16.0) / LAB_KAPPA } }

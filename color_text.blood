@@ -6,14 +6,14 @@ namespace behave
 pub fn parse_color(text: str) -> Option<Color> {
     let s = std.text.ascii_lower_str(text.trim())
     if s == "transparent" { return .Some(Color { alpha: 0.0, ..Color.of(.Srgb, 0.0, 0.0, 0.0) }) }
-    if s.starts_with("#") { return if color.parse_hex(std.bytes.of_str(s)) is .Some(bits) { .Some(of_bits(bits)) } else { .None } }
+    if s.starts_with("#") { return if color.parse_hex(std.bytes.of_str(s)) is .Some(bits) { .Some(color_of_bits(bits)) } else { .None } }
     let open = s.find("(") ?? s.len()
-    if open == s.len() { return if color.lookup_named(std.bytes.of_str(s)) is .Some(bits) { .Some(of_bits(bits)) } else { .None } }
+    if open == s.len() { return if color.lookup_named(std.bytes.of_str(s)) is .Some(bits) { .Some(color_of_bits(bits)) } else { .None } }
     if !s.ends_with(")") { return .None }
     let name = s[0..open].clone()
     let body = s[open + 1..s.len() - 1].clone()
     if name == "color" { return parse_predefined(body) }
-    let .Some((space, kinds)) = function_of(name) else { return .None }
+    let .Some((space, kinds)) = color_function(name) else { return .None }
     if body.contains(",") {
         let parts: Vec<str> = [p.trim() for p in body.split(",")]
         if !(space is .Srgb || space is .Hsl) || parts.len() < 3 || parts.len() > 4 || parts.contains("none") { return .None }
@@ -65,26 +65,26 @@ pub fn Color.hex(c: Color) -> str {
 
 /// What a channel takes: how much are the number 1 and 100%, and its limits.
 @derive(Copy)
-priv enum Channel { Hue, Value { number: f64, percent: f64, min: f64, max: f64 } }
+priv enum ColorChannel { Hue, Value { number: f64, percent: f64, min: f64, max: f64 } }
 
-priv const FREE: Channel = Channel.Value { number: 1.0, percent: 1.0, min: std.f64.NEG_INFINITY, max: std.f64.INFINITY }
-priv const UNIT: Channel = Channel.Value { number: 1.0, percent: 1.0, min: 0.0, max: 1.0 }
-priv const BYTE: Channel = Channel.Value { number: 1.0 / 255.0, percent: 1.0, min: 0.0, max: 1.0 }
+priv const COLOR_FREE: ColorChannel = ColorChannel.Value { number: 1.0, percent: 1.0, min: std.f64.NEG_INFINITY, max: std.f64.INFINITY }
+priv const COLOR_UNIT: ColorChannel = ColorChannel.Value { number: 1.0, percent: 1.0, min: 0.0, max: 1.0 }
+priv const COLOR_BYTE: ColorChannel = ColorChannel.Value { number: 1.0 / 255.0, percent: 1.0, min: 0.0, max: 1.0 }
 
-priv fn function_of(name: str) -> Option<(ColorSpace, [Channel; 3])> {
+priv fn color_function(name: str) -> Option<(ColorSpace, [ColorChannel; 3])> {
     let (none, top) = (std.f64.NEG_INFINITY, std.f64.INFINITY)
-    let cent = Channel.Value { number: 1.0, percent: 100.0, min: none, max: top }
-    let light = Channel.Value { number: 1.0, percent: 100.0, min: 0.0, max: 100.0 }
-    let axis = Channel.Value { number: 1.0, percent: 125.0, min: none, max: top }
-    let small_axis = Channel.Value { number: 1.0, percent: 0.4, min: none, max: top }
+    let cent = ColorChannel.Value { number: 1.0, percent: 100.0, min: none, max: top }
+    let light = ColorChannel.Value { number: 1.0, percent: 100.0, min: 0.0, max: 100.0 }
+    let axis = ColorChannel.Value { number: 1.0, percent: 125.0, min: none, max: top }
+    let small_axis = ColorChannel.Value { number: 1.0, percent: 0.4, min: none, max: top }
     match name {
-        "rgb" | "rgba" => .Some((.Srgb, [BYTE, BYTE, BYTE]))
-        "hsl" | "hsla" => .Some((.Hsl, [Channel.Hue, .Value { number: 1.0, percent: 100.0, min: 0.0, max: top }, cent]))
-        "hwb" => .Some((.Hwb, [Channel.Hue, cent, cent]))
+        "rgb" | "rgba" => .Some((.Srgb, [COLOR_BYTE, COLOR_BYTE, COLOR_BYTE]))
+        "hsl" | "hsla" => .Some((.Hsl, [ColorChannel.Hue, .Value { number: 1.0, percent: 100.0, min: 0.0, max: top }, cent]))
+        "hwb" => .Some((.Hwb, [ColorChannel.Hue, cent, cent]))
         "lab" => .Some((.Lab, [light, axis, axis]))
         "lch" => .Some((.Lch, [light, .Value { number: 1.0, percent: 150.0, min: 0.0, max: top }, .Hue]))
-        "oklab" => .Some((.Oklab, [UNIT, small_axis, small_axis]))
-        "oklch" => .Some((.Oklch, [UNIT, .Value { number: 1.0, percent: 0.4, min: 0.0, max: top }, .Hue]))
+        "oklab" => .Some((.Oklab, [COLOR_UNIT, small_axis, small_axis]))
+        "oklch" => .Some((.Oklch, [COLOR_UNIT, .Value { number: 1.0, percent: 0.4, min: 0.0, max: top }, .Hue]))
         _ => .None
     }
 }
@@ -100,7 +100,7 @@ priv fn parse_predefined(body: str) -> Option<Color> {
         "xyz-d50" => .XyzD50
         _ => return .None
     }
-    read_channels(space, [FREE, FREE, FREE], parts.slice(1, 4), alpha)
+    read_channels(space, [COLOR_FREE, COLOR_FREE, COLOR_FREE], parts.slice(1, 4), alpha)
 }
 
 /// The words before the slash, and the opacity after it.
@@ -110,15 +110,15 @@ priv fn split_alpha(body: str) -> Option<(Vec<str>, str)> {
     .Some((std.text.split_whitespace(sides[0]), if sides.len() == 2 { sides[1].trim() } else { "1" }))
 }
 
-priv fn read_channels(space: ColorSpace, kinds: [Channel; 3], texts: Vec<str>, alpha: str) -> Option<Color> {
+priv fn read_channels(space: ColorSpace, kinds: [ColorChannel; 3], texts: Vec<str>, alpha: str) -> Option<Color> {
     if texts.len() != 3 { return .None }
     let c = Color { space, coords: [.None, .None, .None] }
     for i in 0..3u64 { if texts[i] != "none" { c.coords[i] = .Some(kinds[i].read(texts[i])?) } }
-    c.alpha = if alpha == "none" { 0.0 } else { UNIT.read(alpha)? }
+    c.alpha = if alpha == "none" { 0.0 } else { COLOR_UNIT.read(alpha)? }
     .Some(c)
 }
 
-priv fn Channel.read(kind: Channel, text: str) -> Option<f64> {
+priv fn ColorChannel.read(kind: ColorChannel, text: str) -> Option<f64> {
     let end = number_end(text)
     if end == 0 { return .None }
     let plus: u64 = if text.starts_with("+") { 1 } else { 0 }
@@ -162,11 +162,11 @@ priv fn number_end(text: str) -> u64 {
 
 priv fn digits_end(text: str, from: u64) -> u64 { std.text.skip_bytes(text, from, |b| b >= '0' && b <= '9') }
 
-priv fn of_bits(bits: u32) -> Color {
-    Color { alpha: byte_of(bits, 0), ..Color.of(.Srgb, byte_of(bits, 24), byte_of(bits, 16), byte_of(bits, 8)) }
+priv fn color_of_bits(bits: u32) -> Color {
+    Color { alpha: color_byte(bits, 0), ..Color.of(.Srgb, color_byte(bits, 24), color_byte(bits, 16), color_byte(bits, 8)) }
 }
 
-priv fn byte_of(bits: u32, shift: u32) -> f64 { ((bits >> shift) & 255).to_f64() / 255.0 }
+priv fn color_byte(bits: u32, shift: u32) -> f64 { ((bits >> shift) & 255).to_f64() / 255.0 }
 
 /// The color in a space, in the range that its text can have. A hue that the change lost is 0.
 priv fn Color.cut_to(c: Color, space: ColorSpace) -> Color {

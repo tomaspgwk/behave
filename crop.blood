@@ -64,10 +64,10 @@ pub fn crop_name(source: str, kind: str) -> str {
         "image/webp" => "webp"
         _ => if kind.contains("/") { kind.split("/")[1].clone() } else { "png" }
     }
-    let base = if source == "" { "image" } else { source[0..source_end(source)].clone() }
+    let base = if source == "" { "image" } else { source[0..crop_base_end(source)].clone() }
     "$base.$extension"
 }
 
-priv fn source_end(name: str) -> u64 { std.text.rfind(name, ".") ?? name.len() }
+priv fn crop_base_end(name: str) -> u64 { std.text.rfind(name, ".") ?? name.len() }
 
 priv fn whole_pixels(x: f32) -> u32 { std.f32.max(1.0, std.f32.round(x)).to_u32() }

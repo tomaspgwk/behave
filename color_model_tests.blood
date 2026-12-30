@@ -1,6 +1,6 @@
 namespace behave
 
-priv const SPACES: [ColorSpace; 12] = [.Srgb, .SrgbLinear, .DisplayP3, .Hsl, .Hsv, .Hwb, .Lab, .Lch, .Oklab, .Oklch, .XyzD65, .XyzD50]
+priv const COLOR_SPACES: [ColorSpace; 12] = [.Srgb, .SrgbLinear, .DisplayP3, .Hsl, .Hsv, .Hwb, .Lab, .Lch, .Oklab, .Oklch, .XyzD65, .XyzD50]
 
 fn css_color(text: str) -> Color { parse_color(text) ?? Color { alpha: -1.0, ..Color.of(.Srgb, -9.0, -9.0, -9.0) } }
 
@@ -67,8 +67,8 @@ test "property: a color goes to each space and comes back" {
     verify.property(seed: 61, trials: 3000) { mut t =>
         // Arrange
         let c = Color.of(.Srgb, t.uint_span(0, 255).to_f64() / 255.0, t.uint_span(0, 255).to_f64() / 255.0, t.uint_span(0, 255).to_f64() / 255.0)
-        let first = SPACES[t.pick(12)]
-        let second = SPACES[t.pick(12)]
+        let first = COLOR_SPACES[t.pick(12)]
+        let second = COLOR_SPACES[t.pick(12)]
         // Act
         let back = c.to(first).to(second).to(.Srgb)
         // Assert
@@ -80,7 +80,7 @@ test "each grey and each hue of the wheel comes back from each space" {
     // Arrange
     let good = true
     // Act
-    for space in SPACES {
+    for space in COLOR_SPACES {
         for i in 0..256u64 {
             let x = i.to_f64() / 255.0
             good = good && near_color(Color.of(.Srgb, x, x, x).to(space).to(.Srgb), [x, x, x], 1e-6)

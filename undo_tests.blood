@@ -15,7 +15,7 @@ test "each edit is a step, and an edit after a step back loses the steps ahead" 
 
 test "the edits of one kind join until a pause, another kind or a seal" {
     // Arrange
-    let u = Undo.of("".clone())
+    let u = Undo.of("")
     // Act
     u.record("a", "type", 1000)
     u.record("ab", "type", 1499)

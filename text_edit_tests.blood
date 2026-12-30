@@ -16,7 +16,7 @@ test "property: the difference of two texts makes the second from the first" {
     verify.property(seed: 83, trials: 3000) { mut t =>
         // Arrange
         let pieces = ["a", "b", "\u{E9}", "\u{E8}", "\u{1F600}", "\u{1F601}", " "]
-        let (a, b) = ("".clone(), "".clone())
+        let (a, b) = ("", "")
         for _ in 0..t.uint_span(0, 6) { a.push(pieces[t.pick(7)]) }
         for _ in 0..t.uint_span(0, 6) { b.push(pieces[t.pick(7)]) }
         // Act
