@@ -1,0 +1,197 @@
+namespace behave
+
+test "a load starts when the user stops, and only for the last query" {
+    // Arrange
+    let s = AsyncOptions {}
+    // Act
+    let first = s.hear(.Write("r"), AsyncRule {}, 0)
+    let _ = s.hear(.Write("ro"), AsyncRule {}, 150)
+    let early = s.hear(.Tick, AsyncRule {}, 349)
+    let wakes = s.wakes_at()
+    let load = s.hear(.Tick, AsyncRule {}, 350)
+    // Assert
+    assert first is .Nothing && early is .Nothing && wakes == .Some(350) && load == .Load { serial: s.serial, page: 0 }
+    assert s.query == "ro" && s.status is .Loading && s.wakes_at() is .None
+}
+
+test "an answer that is too late does nothing" {
+    // Arrange
+    let s = AsyncOptions {}
+    let now = AsyncRule { wait_ms: 0 }
+    let _ = s.hear(.Write("a"), now, 0)
+    let _ = s.hear(.Tick, now, 0)
+    let old = s.serial
+    // Act
+    let _ = s.hear(.Write("ab"), now, 0)
+    let late = s.hear(.Loaded { serial: old, more: true }, now, 0)
+    let _ = s.hear(.Tick, now, 0)
+    let failed = s.hear(.Failed(old), now, 0)
+    let good = s.hear(.Loaded { serial: s.serial, more: false }, now, 0)
+    // Assert
+    assert late is .Nothing && failed is .Nothing && good is .Replace && s.status is .Idle && !s.more
+}
+
+test "the pages go one after the other, and a page that failed or stopped is asked again" {
+    // Arrange
+    let s = AsyncOptions { query: "x" }
+    let r = AsyncRule {}
+    let pages: Vec<AsyncDone> = []
+    // Act
+    let _ = s.hear(.Reload, r, 0)
+    pages.push(s.hear(.Loaded { serial: s.serial, more: true }, r, 0))
+    let _ = s.hear(.More, r, 0)
+    let twice = s.hear(.More, r, 0)
+    let _ = s.hear(.Failed(s.serial), r, 0)
+    pages.push(s.hear(.More, r, 0))
+    pages.push(s.hear(.Loaded { serial: s.serial, more: true }, r, 0))
+    let _ = s.hear(.More, r, 0)
+    let _ = s.hear(.Stop, r, 0)
+    pages.push(s.hear(.More, r, 0))
+    let _ = s.hear(.Loaded { serial: s.serial, more: false }, r, 0)
+    pages.push(s.hear(.More, r, 0))
+    // Assert
+    assert twice is .Nothing && pages == [AsyncDone.Replace, .Load { serial: 3, page: 1 }, .Append, .Load { serial: 6, page: 2 }, .Nothing]
+}
+
+test "after a first page that failed, more is the first page of the new query" {
+    // Arrange
+    let s = AsyncOptions { query: "x" }
+    let now = AsyncRule { wait_ms: 0 }
+    let _ = s.hear(.Reload, now, 0)
+    let _ = s.hear(.Loaded { serial: s.serial, more: true }, now, 0)
+    // Act
+    let _ = s.hear(.Write("y"), now, 0)
+    let _ = s.hear(.Tick, now, 0)
+    let _ = s.hear(.Failed(s.serial), now, 0)
+    let status = s.status
+    let again = s.hear(.More, now, 0)
+    // Assert
+    assert status is .Failed && again == .Load { serial: s.serial, page: 0 }
+}
+
+test "a short query clears the options, loads nothing, and leaves the load in progress" {
+    // Arrange
+    let s = AsyncOptions {}
+    let r = AsyncRule { wait_ms: 0, least: 3 }
+    let _ = s.hear(.Write("par"), r, 0)
+    let _ = s.hear(.Tick, r, 0)
+    let old = s.serial
+    // Act
+    let short = s.hear(.Write("pa "), r, 0)
+    let late = s.hear(.Loaded { serial: old, more: true }, r, 0)
+    let reload = s.hear(.Reload, r, 0)
+    // Assert
+    assert short is .Clear && late is .Nothing && reload is .Clear && s.status is .Idle && s.query == "pa " && s.wakes_at() is .None
+}
+
+test "a selected entry in the field is not a query" {
+    // Arrange
+    let s = AsyncOptions { query: "Ro" }
+    // Act
+    let _ = s.hear(.Picked, AsyncRule {}, 0)
+    let load = s.hear(.Tick, AsyncRule {}, 200)
+    // Assert
+    assert s.query == "" && load == .Load { serial: s.serial, page: 0 }
+}
+
+test "the end of a list asks one time for each length, and again after an error" {
+    // Arrange
+    let s = LoadMore {}
+    // Act
+    let seen = [s.reached(20, .Idle), s.reached(20, .Idle), s.reached(20, .Loading), s.reached(20, .Failed), s.reached(40, .Loading), s.reached(40, .Idle)]
+    // Assert
+    assert seen == [true, false, false, true, false, true]
+}
+
+// Every order of the questions and the answers
+
+@derive(Eq, std.Hash, std.Show)
+priv struct AsyncState { s: AsyncOptions = AsyncOptions {}, sent: Vec<(u64, str, u64)> = [], options: Vec<(str, u64)> = [], moves: u64, stopped: bool = false }
+
+@derive(Eq, std.Show, Copy)
+priv enum AsyncAct { Write { query: u64 }, Tick, More, Stop, Reload, Answer { at: u64, more: bool }, Fail { at: u64 } }
+
+/// `any_answer` takes also an answer that is too late. `keep_pages` counts the pages of the old query.
+priv struct AsyncModel { any_answer: bool = false, keep_pages: bool = false }
+
+impl verify.Named<AsyncAct> for AsyncModel {
+    fn action_name(_m: Self, a: AsyncAct) -> str { match a { .Write(_) => "write", .Tick => "tick", .More => "more", .Stop => "stop", .Reload => "reload", .Answer { .. } => "answer", .Fail(_) => "fail" } }
+}
+
+impl verify.Model<AsyncState, AsyncAct> for AsyncModel {
+    fn init(_m: Self, mut out: Vec<AsyncState>) { out.push(AsyncState { moves: 7 }) }
+
+    fn actions(_m: Self, s: AsyncState, mut out: Vec<AsyncAct>) {
+        if s.moves == 0 { return }
+        for query in 0..3u64 { out.push(.Write(query)) }
+        for a in [AsyncAct.Tick, .More, .Stop, .Reload] { out.push(a) }
+        for at in 0..s.sent.len() {
+            out.push(.Answer { at, more: true })
+            out.push(.Answer { at, more: false })
+            out.push(.Fail(at))
+        }
+    }
+
+    fn step(m: Self, old: AsyncState, act: AsyncAct) -> Option<AsyncState> {
+        let s = old.clone()
+        s.moves -= 1
+        let answer: (u64, str, u64) = (0, "", 0)
+        let event: AsyncEvent = match act {
+            .Write(query) => .Write(["", "a", "ab"][query].clone())
+            .Tick => .Tick
+            .More => .More
+            .Stop => .Stop
+            .Reload => .Reload
+            .Answer { at, more } => {
+                answer = s.sent.remove(at) ?? answer
+                AsyncEvent.Loaded { serial: if m.any_answer { s.s.serial } else { answer.0 }, more }
+            }
+            .Fail(at) => {
+                answer = s.sent.remove(at) ?? answer
+                AsyncEvent.Failed(answer.0)
+            }
+        }
+        let pages = s.s.pages
+        let done = s.s.hear(event, AsyncRule { wait_ms: 0, least: 1 }, 0)
+        if m.keep_pages && act is .Write(_) { s.s.pages = pages }
+        s.stopped = act is .Stop || (s.stopped && !(done is .Load { .. } | .Clear | .Replace))
+        match done {
+            .Load { serial, page } => s.sent.push((serial, s.s.query.clone(), page))
+            .Clear => s.options = []
+            .Replace => s.options = [(answer.1.clone(), answer.2)]
+            .Append => s.options.push((answer.1.clone(), answer.2))
+            .Nothing => {}
+        }
+        // Three answers on their way are sufficient, and keep the space small.
+        if s.sent.len() > 3 { .None } else { .Some(s) }
+    }
+
+    fn check(_m: Self, s: AsyncState, mut out: Vec<verify.FailureId>) {
+        for i in 0..s.options.len() {
+            if s.options[i].0 != s.options[0].0 { out.push(verify.FailureId.invariant("state", .Custom("the_options_are_of_one_query"))) }
+            if s.options[i].1 != i { out.push(verify.FailureId.invariant("state", .Custom("the_pages_are_in_order"))) }
+        }
+        if s.s.status is .Idle && !s.stopped && !s.options.is_empty() && s.options[0].0 != s.s.query { out.push(verify.FailureId.invariant("state", .Custom("the_options_are_of_the_last_query"))) }
+        let expected = s.s.wakes_at() is .Some(_)
+        for q in s.sent { expected = expected || q.0 == s.s.serial }
+        if s.s.status is .Loading && !expected { out.push(verify.FailureId.invariant("state", .Custom("a_load_always_ends"))) }
+    }
+}
+
+test "model: the options are always the pages of one query, in every order of the answers" {
+    let spec = verify.spec<AsyncModel, AsyncState, AsyncAct>(AsyncModel {})
+    let space = spec.explore(.{ name: "async", deadlock: false })
+    assert space.states_len() > 1000
+}
+
+test "model: the check finds an answer that is too late" {
+    let broken = verify.spec<AsyncModel, AsyncState, AsyncAct>(AsyncModel { any_answer: true })
+    let proof = broken.try_explore(.{ name: "async", deadlock: false }).verdict
+    verify.breaks("any_answer_is_good", proof, op: .Some("state")).assert_caught()
+}
+
+test "model: the check finds the pages of an old query" {
+    let broken = verify.spec<AsyncModel, AsyncState, AsyncAct>(AsyncModel { keep_pages: true })
+    let proof = broken.try_explore(.{ name: "async", deadlock: false }).verdict
+    verify.breaks("the_pages_stay", proof, op: .Some("state")).assert_caught()
+}

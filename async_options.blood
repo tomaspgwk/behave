@@ -1,0 +1,137 @@
+/// The options of a list that a server searches: the wait while the user writes, the pages, and only
+/// the answer to the last question.
+namespace behave
+
+@derive(Eq, std.Hash, std.Show, Copy)
+pub enum AsyncStatus { Idle, Loading, Failed }
+
+@derive(Eq, std.Show, Copy)
+pub struct AsyncRule {
+    /// How long the user must stop before a load starts.
+    pub wait_ms: u64 = 200
+    /// How many letters a query needs. A shorter one clears the options and loads nothing.
+    pub least: u64 = 0
+}
+
+/// The options belong to the application, which keeps the old ones while the next ones load.
+@derive(Eq, std.Hash, std.Show)
+pub struct AsyncOptions {
+    pub query: str = ""
+    /// It is `Loading` from the first letter: the old options are not an answer to the new query.
+    pub status: AsyncStatus = .Idle
+    /// There is one more page.
+    pub more: bool = false
+    /// The number of the last load. An answer with another one is too late.
+    pub serial: u64 = 0
+    priv due: Option<u64> = .None
+    /// How many pages of this query the application has.
+    priv pages: u64 = 0
+}
+
+@derive(Eq, std.Show)
+pub enum AsyncEvent {
+    /// The user wrote a query.
+    Write { text: str }
+    /// The text of the field is an entry that the user selected, and not a query: all the options load.
+    Picked
+    /// Loads the query again, now. Send it also at the start, to have options before the user writes.
+    Reload
+    /// The list is at its end.
+    More
+    /// The time of `AsyncOptions.wakes_at` is here.
+    Tick
+    /// The list closed.
+    Stop
+    /// The answer to a load. `more` says that there is one more page.
+    Loaded { serial: u64, more: bool }
+    Failed { serial: u64 }
+}
+
+/// What the application must do after an event.
+@derive(Eq, std.Show, Copy)
+pub enum AsyncDone {
+    Nothing
+    /// Take out all the options.
+    Clear
+    /// Ask for a page of `AsyncOptions.query`, from zero, and answer with the same `serial`.
+    Load { serial: u64, page: u64 }
+    /// The options of the answer replace the old ones, or go after them.
+    Replace
+    Append
+}
+
+pub fn AsyncOptions.hear(mut s: AsyncOptions, event: AsyncEvent, rule: AsyncRule, now_ms: u64) -> AsyncDone {
+    match event {
+        .Write(text) => s.search(text, rule, now_ms)
+        .Picked => s.search("", rule, now_ms)
+        .Reload => {
+            if async_short(s.query, rule) { return s.clear() }
+            s.pages = 0
+            s.load()
+        }
+        .More => if !(s.status is .Failed) && (s.status is .Loading || !s.more) { .Nothing } else { s.load() }
+        .Tick => {
+            let .Some(due) = s.due else { return .Nothing }
+            if now_ms < due { .Nothing } else { s.load() }
+        }
+        .Stop => {
+            s.due = .None
+            s.serial += 1
+            if s.status is .Loading { s.status = .Idle }
+            .Nothing
+        }
+        .Loaded { serial, more } => {
+            if !s.waits_for(serial) { return .Nothing }
+            s.status = .Idle
+            s.more = more
+            s.pages += 1
+            if s.pages == 1 { .Replace } else { .Append }
+        }
+        .Failed(serial) => {
+            if s.waits_for(serial) { s.status = .Failed }
+            .Nothing
+        }
+    }
+}
+
+/// When to send `Tick`.
+pub fn AsyncOptions.wakes_at(s: AsyncOptions) -> Option<u64> { s.due }
+
+/// Asks for more entries one time for each length of a list. It is for an application with its own
+/// loads: `AsyncOptions` does not need it. A new query starts with a new one.
+@derive(Eq, std.Hash, std.Show, Copy)
+pub struct LoadMore { pub asked: Option<u64> = .None }
+
+/// The list of `count` entries is at its end. Answers true when it is time to load.
+pub fn LoadMore.reached(mut s: LoadMore, count: u64, status: AsyncStatus) -> bool {
+    if status is .Loading || (s.asked == .Some(count) && !(status is .Failed)) { return false }
+    s.asked = .Some(count)
+    true
+}
+
+priv fn AsyncOptions.search(mut s: AsyncOptions, text: str, rule: AsyncRule, now_ms: u64) -> AsyncDone {
+    if text == s.query && s.status is .Loading { return .Nothing }
+    s.query = text.clone()
+    if async_short(text, rule) { return s.clear() }
+    s.status = .Loading
+    s.serial += 1
+    s.pages = 0
+    s.due = .Some(now_ms + rule.wait_ms)
+    .Nothing
+}
+
+priv fn AsyncOptions.load(mut s: AsyncOptions) -> AsyncDone {
+    s.due = .None
+    s.status = .Loading
+    s.serial += 1
+    .Load { serial: s.serial, page: s.pages }
+}
+
+priv fn AsyncOptions.clear(mut s: AsyncOptions) -> AsyncDone {
+    s = AsyncOptions { query: s.query.clone(), serial: s.serial + 1 }
+    .Clear
+}
+
+priv fn AsyncOptions.waits_for(s: AsyncOptions, serial: u64) -> bool { s.status is .Loading && s.due is .None && serial == s.serial }
+
+priv fn async_short(text: str, rule: AsyncRule) -> bool { std.text.char_count(std.text.trim_view(text)) < rule.least }
