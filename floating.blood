@@ -1,0 +1,137 @@
+/// A window that opens from a control, with its layer, its place and its motion. The popover, the
+/// tooltip, the hover card, the dialog and the drawer are made of it.
+namespace behave
+
+@derive(Eq, std.Show)
+pub struct Floating {
+    pub popup: Popup = Popup {}
+    pub motion: Presence = Presence {}
+    /// It opened without a wait, as the next tooltip of a bar, thus without a motion.
+    pub instant: bool = false
+    /// See `PlaceWant.inside`.
+    pub inside: bool = false
+}
+
+/// Make it with `FloatingRules.of`, in each event and in each view, from the size of the window.
+@derive(Eq, std.Show)
+pub struct FloatingRules {
+    /// The name of the layer.
+    pub id: str
+    /// The layer that has the control.
+    pub parent: str = ""
+    pub kind: PopupKind
+    pub popup: PopupRules
+    /// Without it, the one of the kind.
+    pub modal: Option<LayerModal> = .None
+    pub w: f32
+    pub h: f32
+    /// The part of the window of the application that it can use.
+    pub view: Area
+    /// A dialog goes in the middle of the view, and uses only the margin.
+    pub want: PlaceWant
+    pub rtl: bool = false
+    /// The time of its motion in and out. Zero: none.
+    pub motion_ms: u64 = 0
+}
+
+/// The usual rules of a kind.
+pub fn FloatingRules.of(kind: PopupKind, id: str, w: f32, h: f32, view: Area) -> FloatingRules {
+    let want = match kind {
+        .Menu | .List => PlaceWant {}
+        .Tooltip => PlaceWant { side: .Top, align: .Center }
+        .Popover | .HoverCard | .Dialog => PlaceWant { align: .Center }
+    }
+    FloatingRules { id: id.clone(), kind, popup: kind.rules(), w, h, view, want }
+}
+
+/// Applies an event, and puts the layer in `layers` or closes it there with the ones that opened
+/// from it. `Tick` is for the wait and for the motion.
+pub fn Floating.hear(mut s: Floating, event: PopupEvent, r: FloatingRules, mut layers: Layers, now_ms: u64) -> PopupDone {
+    if event is .Tick && s.motion.tick(now_ms) is .Gone { layers.gone(r.id) }
+    let warm = r.popup.warm && s.popup.closed_ms is .Some(at) && now_ms < at + POPUP_WARM_MS
+    let done = s.popup.hear(event, r.popup, now_ms)
+    match done {
+        .Opened(_) => {
+            s.instant = warm
+            s.inside = false
+            s.moves(true, r, mut layers, now_ms)
+            s.put(r, mut layers)
+        }
+        .Moved => {
+            s.instant = true
+            s.put(r, mut layers)
+        }
+        .Closed { why, .. } => {
+            let _ = layers.close(r.id, why is .PressOut | .Control)
+            s.moves(false, r, mut layers, now_ms)
+        }
+        _ => {}
+    }
+    done
+}
+
+/// Call it when the window or a layer around it changes. The window closes with the layer that has
+/// its control, or when the control goes out of the view.
+pub fn Floating.follow(mut s: Floating, r: FloatingRules, mut layers: Layers, now_ms: u64) -> PopupDone {
+    if !s.popup.open { return .Nothing }
+    if !layers.is_open(r.id) {
+        s.popup.held = false
+        return s.hear(.Close(.Code), r, mut layers, now_ms)
+    }
+    if !(r.kind is .Dialog) && !in_view(s.popup.control, r.view) { return s.hear(.Close(.AnchorGone), r, mut layers, now_ms) }
+    s.inside = s.place(r).inside
+    s.put(r, mut layers)
+    .Nothing
+}
+
+pub fn Floating.place(s: Floating, r: FloatingRules) -> Place {
+    if !(r.kind is .Dialog) { return place_beside(s.popup.control, r.w, r.h, r.view, PlaceWant { inside: s.inside, ..r.want }, r.rtl) }
+    let (room_w, room_h) = (std.f32.max(r.view.w - r.want.margin * 2.0, 0.0), std.f32.max(r.view.h - r.want.margin * 2.0, 0.0))
+    let (w, h) = (std.f32.min(r.w, room_w), std.f32.min(r.h, room_h))
+    Place { area: Area { x: r.view.x + (r.view.w - w) / 2.0, y: r.view.y + (r.view.h - h) / 2.0, w, h }, side: .Bottom, align: .Center, room_w, room_h }
+}
+
+/// Whether the application draws it now. While it goes out, it is not in use.
+pub fn Floating.drawn(s: Floating) -> bool { s.popup.open || s.motion.drawn() }
+
+/// When the state needs a `Tick`.
+pub fn Floating.wakes_at(s: Floating) -> Option<u64> { sooner(s.popup.wakes_at(), s.motion.wakes_at()) }
+
+/// Draws the window in its layer, as one of the last things of the view. `shade` is the look of the
+/// layer below it and `look` the one of the panel. `label` is its name for a screen reader. `out`
+/// gets a press out of it and the Escape: give them to `Layers.hear`, and send `Close` to each layer
+/// of the answer.
+@inline
+pub fn float_window<Msg: std.Storable>(mut v: ui.View<Msg>, s: Floating, r: FloatingRules, layers: Layers, label: str, shade: ui.Style, look: ui.Style, send: |move PopupEvent| -> Msg, out: |LayersEvent| -> Msg, body: |mut ui.View<Msg>| -> ()) {
+    if s.drawn() {
+        let at = s.place(r).area
+        on_layer(mut v, r.id, layers, r.id, shade, out) { mut v =>
+            if r.popup.hover_ms is .Some(_) { popup_bridge(mut v, s.popup, at, send) }
+            float_at(mut v, "place", at) { mut v =>
+                v.stack("panel", ui.Box { w: .Fill, h: .Fill, style: v.style(look) }) { mut v => body(mut v) }
+                if !(r.kind is .Tooltip) { v.describe_pane_title(label) }
+                on_popup_body(mut v, s.popup, send)
+            }
+        }
+    }
+}
+
+/// The reason to give to `PopupEvent.Close` for a layer that `Layers.hear` closes.
+pub fn LayersEvent.why(e: LayersEvent) -> PopupWhy { match e { .Press { .. } => .PressOut, .Escape => .Escape, .Blur => .Blur } }
+
+/// The first of two times, when there is one.
+fn sooner(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    let (.Some(x), .Some(y)) = (a, b) else { return if a is .Some(_) { a } else { b } }
+    .Some(std.num.min(x, y))
+}
+
+fn Floating.put(s: Floating, r: FloatingRules, mut layers: Layers) {
+    let l = r.kind.layer(r.id, r.parent)
+    let modal = r.modal ?? l.modal
+    layers.push(Layer { modal, area: s.place(r).area, control: s.popup.control, ..l })
+}
+
+priv fn Floating.moves(mut s: Floating, open: bool, r: FloatingRules, mut layers: Layers, now_ms: u64) {
+    let long = if open && s.instant { 0 } else { r.motion_ms }
+    if s.motion.set(open, long, now_ms) is .Gone { layers.gone(r.id) }
+}

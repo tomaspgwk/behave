@@ -1,0 +1,265 @@
+namespace behave
+
+/// The window of `hand_stage`.
+const HAND_VIEW: Area = Area { w: 800.0, h: 600.0 }
+priv const FLOAT_A: Area = Area { x: 100.0, y: 100.0, w: 80.0, h: 30.0 }
+priv const FLOAT_B: Area = Area { x: 300.0, y: 100.0, w: 80.0, h: 30.0 }
+
+priv fn float_opens(from: str, area: Area) -> PopupEvent { .Open { from: from.clone(), area } }
+
+test "each kind has its rules" {
+    // Act
+    let (pop, tip, card) = (popover_rules("a", 100.0, 50.0, HAND_VIEW), tooltip_rules("b", 100.0, 50.0, HAND_VIEW), hover_card_rules("c", 100.0, 50.0, HAND_VIEW))
+    let (hover, press) = (popover_rules("a", 1.0, 1.0, HAND_VIEW).on_hover(), tooltip_rules("b", 1.0, 1.0, HAND_VIEW).on_press())
+    // Assert
+    assert pop.want.side is .Bottom && pop.want.align is .Center && pop.popup.press && pop.popup.hover_ms is .None
+    assert tip.want.side is .Top && !tip.popup.press && tip.popup.warm && card.want.side is .Bottom && card.popup.close_ms == 300
+    assert hover.popup.hover_ms == .Some(300) && hover.popup.press && press.popup.press && press.popup.hover_ms == .Some(600)
+}
+
+test "a popover opens beside its control, with its layer, and the layer stays until the motion ends" {
+    // Arrange
+    let (s, layers) = (Floating {}, Layers {})
+    let r = FloatingRules { motion_ms: 100, ..popover_rules("share", 120.0, 60.0, HAND_VIEW) }
+    // Act
+    let opened = s.hear(float_opens("a", FLOAT_A), r, mut layers, 0)
+    let layer = layers.open[0].clone()
+    let _ = s.hear(.Tick, r, mut layers, 100)
+    let closed = s.hear(.Close(.Escape), r, mut layers, 200)
+    let (leaves, drawn, wakes) = (layers.open.len() == 1 && !layers.is_open("share"), s.drawn(), s.wakes_at())
+    let _ = s.hear(.Tick, r, mut layers, 300)
+    // Assert
+    assert opened == .Opened(true) && layer.area == Area { x: 80.0, y: 134.0, w: 120.0, h: 60.0 } && layer.control == FLOAT_A && layer.modal is .None
+    assert closed == .Closed { why: .Escape, focus: true } && leaves && drawn && wakes == .Some(300) && layers.open.is_empty() && !s.drawn()
+}
+
+test "another control takes the open window, and its layer goes there" {
+    // Arrange
+    let (s, layers) = (Floating {}, Layers {})
+    let r = popover_rules("share", 80.0, 60.0, HAND_VIEW)
+    let _ = s.hear(float_opens("a", FLOAT_A), r, mut layers, 0)
+    // Act
+    let done = s.hear(float_opens("b", FLOAT_B), r, mut layers, 10)
+    // Assert
+    assert done is .Moved && layers.open.len() == 1 && layers.open[0].control == FLOAT_B && layers.open[0].area.x == 300.0 && s.instant
+}
+
+test "a window closes with the layer around it, and does not take the focus back" {
+    // Arrange
+    let (outer, inner, layers) = (Floating {}, Floating {}, Layers {})
+    let ro = popover_rules("outer", 300.0, 300.0, HAND_VIEW)
+    let ri = FloatingRules { parent: "outer", ..popover_rules("inner", 80.0, 60.0, HAND_VIEW) }
+    let _ = outer.hear(float_opens("a", FLOAT_A), ro, mut layers, 0)
+    let _ = inner.hear(float_opens("b", FLOAT_B), ri, mut layers, 10)
+    // Act
+    let still = inner.follow(ri, mut layers, 15)
+    let _ = outer.hear(.Close(.Button), ro, mut layers, 20)
+    let done = inner.follow(ri, mut layers, 20)
+    // Assert
+    assert still is .Nothing && done == .Closed { why: .Code, focus: false } && layers.open.is_empty()
+}
+
+test "a window closes when its control goes out of the view, and a dialog stays" {
+    // Arrange
+    let (s, ask, layers) = (Floating {}, Floating {}, Layers {})
+    let r = popover_rules("share", 80.0, 60.0, HAND_VIEW)
+    let d = FloatingRules.of(.Dialog, "ask", 300.0, 200.0, HAND_VIEW)
+    let _ = s.hear(float_opens("a", FLOAT_A), r, mut layers, 0)
+    let _ = ask.hear(float_opens("a", FLOAT_A), d, mut layers, 0)
+    let small = Area { w: 90.0, h: 600.0 }
+    // Act
+    let done = s.follow(FloatingRules { view: small, ..r.clone() }, mut layers, 10)
+    let stays = ask.follow(FloatingRules { view: small, ..d.clone() }, mut layers, 10)
+    // Assert
+    assert done == .Closed { why: .AnchorGone, focus: false } && stays is .Nothing && ask.popup.open
+}
+
+test "a dialog is in the middle, and not larger than the view" {
+    // Arrange
+    let s = Floating {}
+    // Act
+    let small = s.place(FloatingRules.of(.Dialog, "ask", 300.0, 200.0, HAND_VIEW))
+    let large = s.place(FloatingRules.of(.Dialog, "ask", 300.0, 2000.0, HAND_VIEW))
+    // Assert
+    assert small.area == Area { x: 250.0, y: 200.0, w: 300.0, h: 200.0 } && large.area == Area { x: 250.0, y: 8.0, w: 300.0, h: 584.0 } && large.room_h == 584.0
+}
+
+test "the next tooltip opens without a motion, and the first one with it" {
+    // Arrange
+    let (s, layers) = (Floating {}, Layers {})
+    let r = FloatingRules { motion_ms: 100, ..tooltip_rules("tip", 80.0, 20.0, HAND_VIEW) }
+    let _ = s.hear(.Enter { from: "a", area: FLOAT_A }, r, mut layers, 0)
+    let _ = s.hear(.Tick, r, mut layers, 600)
+    let first = (s.instant, s.motion.moving)
+    let _ = s.hear(.Leave { from: "a", crosses: false }, r, mut layers, 1000)
+    let _ = s.hear(.Tick, r, mut layers, 1016)
+    // Act
+    let done = s.hear(.Enter { from: "b", area: FLOAT_B }, r, mut layers, 1050)
+    // Assert
+    assert !first.0 && first.1 && done == .Opened(false) && s.instant && !s.motion.moving && layers.is_open("tip")
+}
+
+test "a tooltip that a press opens says its text, and the next press closes it" {
+    // Arrange
+    let (s, layers) = (Floating {}, Layers {})
+    let r = tooltip_rules("tip", 80.0, 20.0, HAND_VIEW).on_press()
+    let _ = s.hear(.Enter { from: "a", area: FLOAT_A }, r, mut layers, 0)
+    // Act
+    let pressed = s.hear(.Press("a"), r, mut layers, 100)
+    let says = s.speaks(pressed)
+    let again = s.hear(.Press("a"), r, mut layers, 200)
+    let _ = s.hear(.Leave { from: "a", crosses: false }, r, mut layers, 300)
+    let _ = s.hear(.Enter { from: "a", area: FLOAT_A }, r, mut layers, 9000)
+    let hover = s.hear(.Tick, r, mut layers, 9600)
+    // Assert
+    assert pressed == .Opened(false) && says && again is .Closed { .. } && hover == .Opened(false) && !s.speaks(hover)
+}
+
+test "a name shows at once after another name, when the tips are warm" {
+    // Arrange
+    let (cold, warm) = (Tips {}, Tips { warm_ms: 400 })
+    let (a, b) = (Tip { text: "a", area: FLOAT_A }, Tip { text: "b", area: FLOAT_B })
+    // Act
+    for s in [0u64] {
+        cold.point_at(.Some(a.clone()), s)
+        warm.point_at(.Some(a.clone()), s)
+    }
+    let soon = warm.clone_of()
+    soon.point_at(.Some(b.clone()), 100)
+    cold.point_at(.Some(b.clone()), 1000)
+    warm.point_at(.Some(b.clone()), 1000)
+    let next = warm.shown(1000)
+    warm.point_at(.None, 2000)
+    let late = warm.clone_of()
+    warm.point_at(.Some(a.clone()), 2399)
+    late.point_at(.Some(a.clone()), 2400)
+    // Assert
+    assert soon.shown(101) is .None && cold.shown(1000) is .None && next == .Some(b) && warm.shown(2399) == .Some(a) && late.shown(2400) is .None
+}
+
+priv fn Tips.clone_of(s: Tips) -> Tips { Tips { over: s.over.clone(), at_ms: s.at_ms, wait_ms: s.wait_ms, warm_ms: s.warm_ms, gone_ms: s.gone_ms } }
+
+// The scene
+
+priv struct FloatApp { pop: Floating = Floating {}, tip: Floating = Floating {}, card: Floating = Floating {}, layers: Layers = Layers {}, now_ms: u64 = 0, page: u64 = 0, saves: u64 = 0 }
+
+@derive(Eq, std.Show)
+priv enum FloatMsg { Pop { event: PopupEvent }, Tip { event: PopupEvent }, Card { event: PopupEvent }, Layers { event: LayersEvent }, Link, Icon, Save }
+
+priv fn float_pop_rules() -> FloatingRules { popover_rules("pop", 200.0, 100.0, HAND_VIEW) }
+priv fn float_tip_rules() -> FloatingRules { tooltip_rules("tip", 60.0, 20.0, HAND_VIEW) }
+priv fn float_card_rules() -> FloatingRules { hover_card_rules("card", 200.0, 100.0, HAND_VIEW) }
+
+impl ui.App<FloatMsg> for FloatApp {
+    fn draw(a: Self, mut v: ui.View<FloatMsg>) {
+        v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.row("page", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 100.0, top: 100.0 }, gap: 100.0 }) { mut v =>
+                v.rect("share", ui.Box { w: .Fixed(100.0), h: .Fixed(30.0) })
+                on_popup(mut v, a.pop.popup, "share", float_pop_rules().popup, a.pop.place(float_pop_rules()).area) { move e => .Pop(e) }
+                v.button_box("icon", "", .Fixed(100.0), .Fixed(30.0), ui.StyleId.none(), .Icon)
+                on_tooltip(mut v, a.tip, "icon", float_tip_rules(), "Save", true) { move e => .Tip(e) }
+                v.button_box("link", "Ada", .Fixed(100.0), .Fixed(30.0), ui.StyleId.none(), .Link)
+                on_hover_card(mut v, a.card, "link", float_card_rules()) { move e => .Card(e) }
+            }
+            on_page_press(mut v, a.layers) { e => .Layers(e) }
+            float_window(mut v, a.pop, float_pop_rules(), a.layers, "Share", ui.Style {}, ui.Style {}, { move e => .Pop(e) }, { e => .Layers(e) }) { mut v => v.button_box("save", "Save", .Fixed(80.0), .Fixed(30.0), ui.StyleId.none(), .Save) }
+            float_window(mut v, a.tip, float_tip_rules(), a.layers, "", ui.Style {}, ui.Style {}, { move e => .Tip(e) }, { e => .Layers(e) }) { mut v => v.text("text", "Save", ui.StyleId.none()) }
+            float_window(mut v, a.card, float_card_rules(), a.layers, "Ada", ui.Style {}, ui.Style {}, { move e => .Card(e) }, { e => .Layers(e) }) { mut v => v.button_box("follow", "Follow", .Fixed(80.0), .Fixed(30.0), ui.StyleId.none(), .Save) }
+        }
+    }
+
+    fn on(mut a: Self, m: FloatMsg, mut _cmds: ui.Cmds<FloatMsg>) {
+        match m {
+            .Pop(event) => { let _ = a.pop.hear(event, float_pop_rules(), mut a.layers, a.now_ms) }
+            .Tip(event) => { let _ = a.tip.hear(event, float_tip_rules(), mut a.layers, a.now_ms) }
+            .Card(event) => { let _ = a.card.hear(event, float_card_rules(), mut a.layers, a.now_ms) }
+            .Layers(event) => for id in a.layers.hear(event).close {
+                let close = PopupEvent.Close(event.why())
+                if id == "pop" { let _ = a.pop.hear(close, float_pop_rules(), mut a.layers, a.now_ms) } else if id == "tip" { let _ = a.tip.hear(close, float_tip_rules(), mut a.layers, a.now_ms) } else { let _ = a.card.hear(close, float_card_rules(), mut a.layers, a.now_ms) }
+            }
+            .Link => a.page += 1
+            .Icon => {
+                a.page += 1
+                let _ = a.tip.hear(.Press("icon"), float_tip_rules(), mut a.layers, a.now_ms)
+            }
+            .Save => a.saves += 1
+        }
+    }
+}
+
+priv fn HandStage.float_rest(mut d: HandStage<FloatApp, FloatMsg>, ms: u64) {
+    d.app.now_ms += ms
+    let now = d.app.now_ms
+    let _ = d.app.tip.hear(.Tick, float_tip_rules(), mut d.app.layers, now)
+    let _ = d.app.card.hear(.Tick, float_card_rules(), mut d.app.layers, now)
+    let _ = d.app.pop.hear(.Tick, float_pop_rules(), mut d.app.layers, now)
+    d.paint()
+}
+
+priv fn HandStage.float_click(mut d: HandStage<FloatApp, FloatMsg>, x: f32, y: f32) {
+    d.down(x, y)
+    d.up(x, y)
+}
+
+test "in the scene a popover opens below its control, its button works, and a press on the page closes it" {
+    // Arrange
+    let d = hand_stage<FloatApp, FloatMsg>(FloatApp {})
+    // Act
+    d.float_click(150.0, 115.0)
+    let at = d.app.pop.place(float_pop_rules()).area
+    let open = d.app.pop.popup.open
+    d.float_click(at.x + 10.0, at.y + 10.0)
+    let (saved, stays) = (d.app.saves, d.app.pop.popup.open)
+    d.float_click(700.0, 500.0)
+    // Assert
+    assert open && at == Area { x: 50.0, y: 134.0, w: 200.0, h: 100.0 } && saved == 1 && stays && !d.app.pop.popup.open && d.app.layers.open.is_empty()
+}
+
+test "in the scene the Escape and a second press close a popover" {
+    // Arrange
+    let d = hand_stage<FloatApp, FloatMsg>(FloatApp {})
+    // Act
+    d.float_click(150.0, 115.0)
+    d.key(.Escape)
+    let by_key = d.app.pop.popup.open
+    d.float_click(150.0, 115.0)
+    let again = d.app.pop.popup.open
+    d.float_click(150.0, 115.0)
+    // Assert
+    assert !by_key && again && !d.app.pop.popup.open
+}
+
+test "in the scene a tooltip waits, and a press uses the control and hides the text" {
+    // Arrange
+    let d = hand_stage<FloatApp, FloatMsg>(FloatApp {})
+    // Act
+    d.pull(350.0, 115.0)
+    d.float_rest(599)
+    let early = d.app.tip.popup.open
+    d.float_rest(1)
+    let (shown, at) = (d.app.tip.popup.open, d.app.tip.place(float_tip_rules()).area)
+    d.float_click(350.0, 115.0)
+    // Assert
+    assert !early && shown && at == Area { x: 320.0, y: 76.0, w: 60.0, h: 20.0 } && !d.app.tip.popup.open && d.app.page == 1
+}
+
+test "in the scene the pointer goes from a link to its card and uses it" {
+    // Arrange
+    let d = hand_stage<FloatApp, FloatMsg>(FloatApp {})
+    // Act
+    d.pull(550.0, 115.0)
+    d.float_rest(600)
+    d.pull(550.0, 132.0)
+    d.float_rest(1000)
+    let between = d.app.card.popup.open
+    d.pull(500.0, 145.0)
+    d.float_rest(1000)
+    d.float_click(500.0, 145.0)
+    let used = d.app.saves
+    d.pull(50.0, 500.0)
+    d.float_rest(299)
+    let stays = d.app.card.popup.open
+    d.float_rest(1)
+    // Assert
+    assert between && used == 1 && stays && !d.app.card.popup.open
+}
