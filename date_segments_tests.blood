@@ -1,0 +1,329 @@
+namespace behave
+
+priv const DAY_ONLY: SegmentShape = SegmentShape {}
+priv const CLOCK_24: SegmentShape = SegmentShape { date: false, time: .Some(TimeUnit.Minute) }
+priv const CLOCK_12: SegmentShape = SegmentShape { date: false, time: .Some(TimeUnit.Minute), half_days: true }
+priv const DATE_CLOCK_12: SegmentShape = SegmentShape { time: .Some(TimeUnit.Minute), half_days: true }
+priv const SEGMENT_NOW: DateTime = DateTime { date: Date { year: 2026, month: 1, day: 31 } }
+
+/// The input and its application, which takes each value.
+@derive(Eq, std.Hash, std.Show)
+priv struct SegmentDesk { s: DateSegments, value: Option<DateValue>, changes: u64 }
+
+priv fn SegmentDesk.at(field: DateField, value: str) -> SegmentDesk { SegmentDesk { s: DateSegments { active: .Some(field) }, value: DateValue.parse(value), changes: 0 } }
+
+priv fn SegmentDesk.send(mut d: SegmentDesk, event: DateSegmentsEvent, shape: SegmentShape, locale: Locale) {
+    if d.s.hear(event, d.value, shape, locale, SEGMENT_NOW) is .Change { value } {
+        d.value = value
+        d.changes += 1
+    }
+}
+
+priv fn SegmentDesk.text(d: SegmentDesk, shape: SegmentShape, locale: Locale) -> str {
+    let out = ""
+    for p in d.s.parts(d.value, shape, locale) { if p.text == "" { out.push("_") } else { out.push(p.text) } }
+    out
+}
+
+priv fn SegmentDesk.iso(d: SegmentDesk) -> str { if d.value is .Some(v) { v.iso(false) } else { "none" } }
+
+priv fn paste_event(text: str) -> DateSegmentsEvent { .Paste { text: text.clone() } }
+
+/// What is there after a person writes a text from a part.
+priv fn desk_after(field: DateField, value: str, text: str, shape: SegmentShape, locale: Locale) -> SegmentDesk {
+    let d = SegmentDesk.at(field, value)
+    d.send(.Text { text: text.clone() }, shape, locale)
+    d
+}
+
+test "the parts have the order, the marks and the clock of the language" {
+    // Arrange
+    let empty = DateSegments {}
+    let shown = SegmentDesk.at(.Month, "2026-11-02T14:05")
+    let hour = SegmentShape { date: false, time: .Some(TimeUnit.Hour), half_days: true }
+    let seconds = SegmentShape { date: false, time: .Some(TimeUnit.Second) }
+    // Act
+    let seen = [shown.text(DAY_ONLY, ENGLISH_US), shown.text(DAY_ONLY, ENGLISH_GB), shown.text(DATE_CLOCK_12, ENGLISH_US), shown.text(CLOCK_12, SPANISH_AR), shown.text(CLOCK_24, ENGLISH_US), shown.text(hour, ENGLISH_US), shown.text(seconds, ENGLISH_US), SegmentDesk.at(.Month, "").text(DATE_CLOCK_12, ENGLISH_US)]
+    // Assert
+    assert seen == ["11/02/2026", "02/11/2026", "11/02/2026, 02:05 PM", "02:05 p. m.", "14:05", "02 PM", "14:05:00", "_/_/_, _:_ _"]
+    assert empty.parts(.None, DAY_ONLY, SPANISH_AR)[0].name == "día" && shown.s.parts(shown.value, DAY_ONLY, ENGLISH_US)[2].max == 30
+}
+
+test "a digit that leaves no space for another one moves to the next part" {
+    // Arrange
+    let d = SegmentDesk.at(.Month, "")
+    // Act
+    d.send(.Text { text: "1" }, DAY_ONLY, ENGLISH_US)
+    let first = d.s.active
+    d.send(.Text { text: "1" }, DAY_ONLY, ENGLISH_US)
+    let second = d.s.active
+    d.send(.Text { text: "4" }, DAY_ONLY, ENGLISH_US)
+    let third = d.s.active
+    for c in ["2", "0", "2", "6"] { d.send(.Text { text: c.clone() }, DAY_ONLY, ENGLISH_US) }
+    // Assert
+    assert first == .Some(.Month) && second == .Some(.Day) && third == .Some(.Year) && d.iso() == "2026-11-04" && d.changes == 1
+}
+
+test "a digit that is too much starts its part again, and a zero waits" {
+    // Arrange
+    // Act
+    let five = desk_after(.Month, "", "1", DAY_ONLY, ENGLISH_US)
+    five.send(.Text { text: "5" }, DAY_ONLY, ENGLISH_US)
+    let zero = desk_after(.Day, "", "0", DAY_ONLY, ENGLISH_US)
+    let waiting = zero.text(DAY_ONLY, ENGLISH_US)
+    zero.send(.Text { text: "7" }, DAY_ONLY, ENGLISH_US)
+    // Assert
+    assert five.text(DAY_ONLY, ENGLISH_US) == "05/_/_" && five.s.active == .Some(.Day) && waiting == "_/0/_" && zero.text(DAY_ONLY, ENGLISH_US) == "_/07/_"
+}
+
+test "a mark moves only from a part with a digit, and not two times" {
+    // Arrange
+    // Act
+    let one = desk_after(.Month, "", "1/", DAY_ONLY, ENGLISH_US)
+    let empty = desk_after(.Month, "", "/", DAY_ONLY, ENGLISH_US)
+    let twice = desk_after(.Month, "", "12/25/2026", DAY_ONLY, ENGLISH_US)
+    let short = desk_after(.Month, "", "3/4/2026", DAY_ONLY, ENGLISH_US)
+    // Assert
+    assert one.s.active == .Some(.Day) && one.text(DAY_ONLY, ENGLISH_US) == "01/_/_" && empty.s.active == .Some(.Month) && twice.iso() == "2026-12-25" && short.iso() == "2026-03-04"
+}
+
+test "the arrows change one part and go around, and the others stay" {
+    // Arrange
+    let d = SegmentDesk.at(.Day, "2026-11-02")
+    // Act
+    d.send(.Step { up: true, page: false }, DAY_ONLY, ENGLISH_US)
+    let one = d.iso()
+    d.send(.Step { up: false, page: true }, DAY_ONLY, ENGLISH_US)
+    let page = d.iso()
+    d.send(.Edge { last: false }, DAY_ONLY, ENGLISH_US)
+    let edge = d.iso()
+    d.send(.Go { forward: true }, DAY_ONLY, ENGLISH_US)
+    let next = d.s.active
+    d.send(.Go { forward: true }, DAY_ONLY, ENGLISH_US)
+    let end = d.s.active
+    let minute = SegmentDesk.at(.Minute, "09:59")
+    minute.send(.Step { up: true, page: false }, CLOCK_24, ENGLISH_US)
+    // Assert
+    assert one == "2026-11-03" && page == "2026-11-26" && edge == "2026-11-01" && next == .Some(.Year) && end == .Some(.Year) && minute.iso() == "09:00"
+}
+
+test "a day after the end of its month is the last one" {
+    // Arrange
+    let common = SegmentDesk.at(.Month, "2026-01-31")
+    let leap = SegmentDesk.at(.Month, "2028-01-31")
+    // Act
+    common.send(.Step { up: true, page: false }, DAY_ONLY, ENGLISH_US)
+    leap.send(.Step { up: true, page: false }, DAY_ONLY, ENGLISH_US)
+    // Assert
+    assert common.iso() == "2026-02-28" && leap.iso() == "2028-02-29"
+}
+
+test "February 29 stays while the person writes its leap year" {
+    // Arrange
+    // Act
+    let seen = [desk_after(.Month, "", "02292028", DAY_ONLY, ENGLISH_US).iso(), desk_after(.Day, "", "29022028", DAY_ONLY, ENGLISH_GB).iso(), desk_after(.Month, "", "02292027", DAY_ONLY, ENGLISH_US).iso(), desk_after(.Year, "2028-02-29", "2032", DAY_ONLY, ENGLISH_US).iso()]
+    // Assert
+    assert seen == ["2028-02-29", "2028-02-29", "2027-02-28", "2032-02-29"]
+}
+
+test "an empty part starts at today, or at the end of the day where the arrow comes from" {
+    // Arrange
+    let day = SegmentDesk.at(.Day, "")
+    let minute = SegmentDesk.at(.Minute, "")
+    // Act
+    day.send(.Step { up: true, page: false }, DAY_ONLY, ENGLISH_US)
+    minute.send(.Step { up: false, page: false }, CLOCK_24, ENGLISH_US)
+    // Assert
+    assert day.text(DAY_ONLY, ENGLISH_US) == "_/31/_" && minute.text(CLOCK_24, ENGLISH_US) == "_:59"
+}
+
+test "Backspace takes a digit, then the part, and then goes back" {
+    // Arrange
+    let d = SegmentDesk.at(.Year, "2026-11-02")
+    d.send(.Text { text: "20" }, DAY_ONLY, ENGLISH_US)
+    // Act
+    d.send(.Erase { backward: true }, DAY_ONLY, ENGLISH_US)
+    let digit = d.text(DAY_ONLY, ENGLISH_US)
+    let held = d.iso()
+    d.send(.Erase { backward: true }, DAY_ONLY, ENGLISH_US)
+    let part = d.text(DAY_ONLY, ENGLISH_US)
+    let gone = d.iso()
+    d.send(.Erase { backward: true }, DAY_ONLY, ENGLISH_US)
+    // Assert
+    assert digit == "11/02/2" && held == "2026-11-02" && part == "11/02/_" && gone == "none" && d.s.active == .Some(.Day) && d.changes == 1 && d.s.is_partial(d.value, DAY_ONLY, ENGLISH_US)
+}
+
+test "a clock of 12 hours has the half of the day apart" {
+    // Arrange
+    // Act
+    let midnight = SegmentDesk.at(.Hour, "00:30").text(CLOCK_12, ENGLISH_US)
+    let noon = SegmentDesk.at(.Hour, "12:30").text(CLOCK_12, ENGLISH_US)
+    let am = desk_after(.Half, "2026-11-02T14:05", "a", DATE_CLOCK_12, ENGLISH_US).iso()
+    let hour = desk_after(.Hour, "09:30", "7p", CLOCK_12, ENGLISH_US)
+    let spanish = desk_after(.Half, "09:30", "p", CLOCK_12, SPANISH_AR).iso()
+    let same = Locale { am: "PG", pm: "PTG", ..ENGLISH_US }
+    // Assert
+    assert midnight == "12:30 AM" && noon == "12:30 PM" && am == "2026-11-02T02:05" && hour.iso() == "19:30" && spanish == "21:30"
+    assert desk_after(.Half, "09:30", "p", CLOCK_12, same).iso() == "21:30" && desk_after(.Half, "21:30", "a", CLOCK_12, same).iso() == "09:30" && desk_after(.Half, "21:30", "x", CLOCK_12, same).iso() == "21:30"
+}
+
+test "a digit that waits goes in when the focus leaves or with Enter" {
+    // Arrange
+    let enter = desk_after(.Minute, "09:30", "4", CLOCK_24, ENGLISH_US)
+    let away = desk_after(.Minute, "09:30", "4", CLOCK_24, ENGLISH_US)
+    let waiting = enter.iso()
+    // Act
+    enter.send(.Finish, CLOCK_24, ENGLISH_US)
+    away.send(.Focus { field: .None }, CLOCK_24, ENGLISH_US)
+    // Assert
+    assert waiting == "09:30" && enter.iso() == "09:04" && away.iso() == "09:04" && away.s.active is .None && desk_after(.Hour, "", "930", CLOCK_24, ENGLISH_US).iso() == "09:30"
+}
+
+test "a value that the application refuses gives back the parts" {
+    // Arrange
+    let s = DateSegments { active: .Some(.Day) }
+    let value = DateValue.parse("2026-11-02")
+    // Act
+    let done = s.hear(.Text { text: "05" }, value, DAY_ONLY, ENGLISH_US, SEGMENT_NOW)
+    let shown = SegmentDesk { s, value, changes: 0 }.text(DAY_ONLY, ENGLISH_US)
+    let again = s.hear(.Step { up: false, page: false }, value, DAY_ONLY, ENGLISH_US, SEGMENT_NOW)
+    // Assert
+    assert done == .Change { value: DateValue.parse("2026-11-05") } && shown == "11/02/2026" && again == .Change { value: DateValue.parse("2025-11-02") }
+}
+
+test "a pasted date or time takes the place of all the parts" {
+    // Arrange
+    let us = SegmentDesk.at(.Day, "")
+    let gb = SegmentDesk.at(.Day, "")
+    let both = SegmentDesk.at(.Day, "")
+    let time = SegmentDesk.at(.Hour, "")
+    let bad = SegmentDesk.at(.Day, "2026-11-02")
+    // Act
+    us.send(paste_event("12/25/2026"), DAY_ONLY, ENGLISH_US)
+    gb.send(paste_event("25/12/2026"), DAY_ONLY, ENGLISH_GB)
+    both.send(paste_event("2026-12-25"), DATE_CLOCK_12, ENGLISH_US)
+    time.send(paste_event("7:05\u{202F}PM"), CLOCK_12, ENGLISH_US)
+    bad.send(paste_event("tomorrow"), DAY_ONLY, ENGLISH_US)
+    // Assert
+    assert us.iso() == "2026-12-25" && gb.iso() == "2026-12-25" && both.iso() == "2026-12-25T00:00" && time.iso() == "19:05" && bad.iso() == "2026-11-02"
+}
+
+test "a value takes the parts of its input, and a limit without a time is all its day" {
+    // Arrange
+    let whole = DateValue.parse("2026-11-02T14:30:15") ?? DateValue {}
+    let last = DateValue.parse("2026-12-31")
+    let late = DateValue.parse("2026-12-31T23:59") ?? DateValue {}
+    let after_it = DateValue.parse("2027-01-01T00:00") ?? DateValue {}
+    let early = DateValue.parse("09:00") ?? DateValue {}
+    // Act
+    // Assert
+    assert whole.cut_to(DAY_ONLY) == DateValue.parse("2026-11-02") && early.cut_to(DAY_ONLY) is .None && whole.cut_to(CLOCK_24) == DateValue.parse("14:30") && DateValue.parse("2026-02-30") is .None && DateValue.parse("25:00") is .None
+    assert late.problem(.None, last) is .None && after_it.problem(.None, last) == .Some(.TooLarge) && early.problem(DateValue.parse("09:30:00"), .None) == .Some(.TooSmall) && early.problem(.None, .None) is .None
+}
+
+test "the keys of a part ask one thing, and turn with the text" {
+    // Arrange
+    let none = ui.Mods {}
+    // Act
+    // Assert
+    assert date_segment_key(.Left, none, false) == .Some(.Go { forward: false }) && date_segment_key(.Left, none, true) == .Some(.Go { forward: true }) && date_segment_key(.PageUp, none, false) == .Some(.Step { up: true, page: true })
+    assert date_segment_key(.Enter, none, false) == .Some(.Finish) && date_segment_key(.Tab, none, false) is .None && date_segment_key(.Up, ui.Mods { cmd: true }, false) is .None
+}
+
+test "each day of several years goes in with its digits" {
+    // Arrange
+    let good = true
+    let d = iso_day("2027-12-25")
+    // Act
+    while d.year < 2029 {
+        for locale in [ENGLISH_US, SPANISH_AR] {
+            let first: DateField = if locale.tag == "en-US" { .Month } else { .Day }
+            let digits = format_date(d, locale, locale.numeric)
+            good = good && desk_after(first, "", digits, DAY_ONLY, locale).iso() == d.iso() && desk_after(first, "", digits.replace("/", ""), DAY_ONLY, locale).iso() == d.iso()
+        }
+        d = d.add_days(1)
+    }
+    // Assert
+    assert good
+}
+
+priv struct SegmentModel { moves: u64 = 5, shape: SegmentShape = DAY_ONLY, forget_leave: bool = false }
+
+@derive(Eq, std.Hash, std.Show)
+priv struct SegmentWorld { desk: SegmentDesk, moves: u64 }
+
+@derive(Eq, std.Show, Copy)
+priv enum SegmentAct { Digit { n: u64 }, Mark, Letter, Left, Right, Up, Down, Back, Finish, Away, Middle }
+
+impl verify.Named<SegmentAct> for SegmentModel {
+    fn action_name(_m: Self, a: SegmentAct) -> str { match a { .Digit(_) => "digit", .Mark => "mark", .Letter => "letter", .Left => "left", .Right => "right", .Up => "up", .Down => "down", .Back => "back", .Finish => "finish", .Away => "away", .Middle => "middle" } }
+}
+
+impl verify.Model<SegmentWorld, SegmentAct> for SegmentModel {
+    fn init(m: Self, mut out: Vec<SegmentWorld>) {
+        let first: DateField = if m.shape.date { .Month } else { .Hour }
+        for value in ["", "2028-02-29T23:59"] {
+            let desk = SegmentDesk.at(first, value)
+            if desk.value is .Some(v) { desk.value = v.cut_to(m.shape) }
+            out.push(SegmentWorld { desk, moves: m.moves })
+        }
+    }
+
+    fn actions(_m: Self, s: SegmentWorld, mut out: Vec<SegmentAct>) {
+        if s.moves == 0 { return }
+        for n in [0u64, 1, 3, 9] { out.push(.Digit(n)) }
+        for a in [SegmentAct.Mark, .Letter, .Left, .Right, .Up, .Down, .Back, .Finish, .Away, .Middle] { out.push(a) }
+    }
+
+    fn step(m: Self, old: SegmentWorld, act: SegmentAct) -> Option<SegmentWorld> {
+        let s = old.clone()
+        s.moves -= 1
+        let middle: DateField = if m.shape.date { .Day } else { .Minute }
+        if act is .Middle && m.forget_leave {
+            s.desk.s.active = .Some(middle)
+            return .Some(s)
+        }
+        let event: DateSegmentsEvent = match act {
+            .Digit(n) => .Text { text: "$n" }
+            .Mark => .Text { text: "/" }
+            .Letter => .Text { text: "p" }
+            .Left => .Go { forward: false }
+            .Right => .Go { forward: true }
+            .Up => .Step { up: true, page: false }
+            .Down => .Step { up: false, page: true }
+            .Back => .Erase { backward: true }
+            .Finish => .Finish
+            .Away => .Focus { field: .None }
+            .Middle => .Focus { field: .Some(middle) }
+        }
+        s.desk.send(event, m.shape, ENGLISH_US)
+        .Some(s)
+    }
+
+    fn check(m: Self, s: SegmentWorld, mut out: Vec<verify.FailureId>) {
+        let d = s.desk.s
+        if d.typed is .Some(t) && d.active != .Some(t.field) { out.push(verify.FailureId.invariant("state", .Custom("a_digit_waits_only_in_the_part_with_the_focus"))) }
+        if s.desk.value is .Some(v) {
+            if v.date is .Some(day) && Date.of(day.year, day.month, day.day) is .None { out.push(verify.FailureId.invariant("state", .Custom("a_value_is_a_real_date"))) }
+            if v.date is .None && m.shape.date || (v.time is .None) != (m.shape.date && m.shape.time is .None) { out.push(verify.FailureId.invariant("state", .Custom("a_value_has_the_parts_of_its_input"))) }
+        }
+        let empty = false
+        for p in d.parts(s.desk.value, m.shape, ENGLISH_US) {
+            if p.field is .None { continue }
+            empty = empty || p.number is .None
+            if p.number is .Some(n) && (n < p.min || n > p.max) && d.typed is .None { out.push(verify.FailureId.invariant("state", .Custom("a_part_is_in_its_limits"))) }
+        }
+        if d.typed is .None && empty != (s.desk.value is .None) { out.push(verify.FailureId.invariant("state", .Custom("the_value_is_there_when_all_the_parts_are"))) }
+    }
+}
+
+test "model: the parts and the value agree in any order of keys" {
+    let days = verify.spec<SegmentModel, SegmentWorld, SegmentAct>(SegmentModel {}).explore(.{ name: "segments", deadlock: false })
+    let clock = verify.spec<SegmentModel, SegmentWorld, SegmentAct>(SegmentModel { shape: CLOCK_12 }).explore(.{ name: "segments", deadlock: false })
+    assert days.states_len() > 1000 && clock.states_len() > 1000
+}
+
+test "model: the check finds a focus that moves without the end of its part" {
+    let proof = verify.spec<SegmentModel, SegmentWorld, SegmentAct>(SegmentModel { moves: 3, forget_leave: true }).try_explore(.{ name: "segments", deadlock: false }).verdict
+    verify.breaks("the_digit_stays_in_the_other_part", proof, op: .Some("state")).assert_caught()
+}
