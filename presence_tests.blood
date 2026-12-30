@@ -1,0 +1,104 @@
+namespace behave
+
+test "a thing that goes out stays on the screen until its motion ends" {
+    // Arrange
+    let s = Presence.there()
+    // Act
+    let started = s.set(false, 200, 1000)
+    let (drawn, half, early) = (s.drawn(), s.part(1100), s.tick(1199))
+    let done = s.tick(1200)
+    // Assert
+    assert started is .Nothing && drawn && half == 0.5 && early is .Nothing && done is .Gone && !s.drawn() && s.tick(1300) is .Nothing
+}
+
+test "a thing that opens again in the middle goes back from there" {
+    // Arrange
+    let s = Presence.there()
+    let _ = s.set(false, 200, 1000)
+    // Act
+    let _ = s.set(true, 200, 1050)
+    // Assert
+    assert s.part(1050) == 0.75 && s.wakes_at() == .Some(1100) && s.tick(1100) is .Shown && s.part(1100) == 1.0
+}
+
+test "a thing without a motion is there at once, and says it one time" {
+    // Arrange
+    let s = Presence {}
+    // Act
+    let (first, again) = (s.set(true, 0, 50), s.set(true, 0, 60))
+    // Assert
+    assert first is .Shown && again is .Nothing && s.wakes_at() is .None && s.part(50) == 1.0
+}
+
+test "a thing that is there from the start says nothing" {
+    // Arrange
+    let s = Presence.there()
+    // Act
+    let done = [s.set(true, 200, 0), s.tick(500)]
+    // Assert
+    assert done == [PresenceDone.Nothing, .Nothing] && s.drawn() && s.part(0) == 1.0
+}
+
+@derive(Eq, std.Show, Copy)
+priv enum SeeAct { Set { open: bool }, Pass { ms: u64 } }
+
+@derive(Eq, std.Show)
+priv struct SeeSeen { s: Presence, now: u64, said: u64, asked: u64, left: u64, wrong: bool }
+
+impl std.Hash for SeeSeen { fn hash(v: Self) -> u64 { "$v".hash() } }
+
+priv struct SeeModel { deaf: bool = false }
+
+impl verify.Named<SeeAct> for SeeModel {
+    fn action_name(_m: Self, a: SeeAct) -> str { match a { .Set(_) => "set", .Pass(_) => "pass" } }
+}
+
+impl verify.Model<SeeSeen, SeeAct> for SeeModel {
+    fn init(_m: Self, mut out: Vec<SeeSeen>) { out.push(SeeSeen { s: Presence {}, now: 0, said: 0, asked: 0, left: 7, wrong: false }) }
+
+    fn actions(_m: Self, s: SeeSeen, mut out: Vec<SeeAct>) {
+        if s.left == 0 { return }
+        for open in [true, false] { out.push(.Set(open)) }
+        for ms in [10u64, 30, 60] { out.push(.Pass(ms)) }
+    }
+
+    fn step(m: Self, old: SeeSeen, act: SeeAct) -> Option<SeeSeen> {
+        let now = SeeSeen { s: old.s, now: old.now, said: old.said, asked: old.asked, left: old.left - 1, wrong: false }
+        let before = now.s.part(now.now)
+        let done = match act {
+            .Set(open) => {
+                if open != now.s.open {
+                    // A new change takes the place of the one that did not end.
+                    if now.s.moving { now.said += 1 }
+                    now.asked += 1
+                }
+                now.s.set(open, 60, now.now)
+            }
+            .Pass(ms) => {
+                now.now += ms
+                if m.deaf { PresenceDone.Nothing } else { now.s.tick(now.now) }
+            }
+        }
+        if !(done is .Nothing) { now.said += 1 }
+        now.wrong = act is .Set(_) && std.f32.abs(now.s.part(now.now) - before) > 0.02
+        .Some(now)
+    }
+
+    fn check(_m: Self, s: SeeSeen, mut out: Vec<verify.FailureId>) {
+        if s.wrong { out.push(verify.FailureId.invariant("state", .Custom("a_change_does_not_jump"))) }
+        if s.said + (if s.s.moving { 1 } else { 0 }) != s.asked { out.push(verify.FailureId.invariant("state", .Custom("each_motion_ends_one_time"))) }
+        if s.s.moving && s.now >= s.s.end_ms { out.push(verify.FailureId.invariant("state", .Custom("no_motion_is_late"))) }
+    }
+}
+
+test "model: each motion ends one time, and no change jumps" {
+    let spec = verify.spec<SeeModel, SeeSeen, SeeAct>(SeeModel {})
+    let space = spec.explore(.{ name: "presence", deadlock: false })
+    assert space.states_len() > 200
+}
+
+test "model: the check finds a motion that nobody ends" {
+    let broken = verify.spec<SeeModel, SeeSeen, SeeAct>(SeeModel { deaf: true })
+    let proof = broken.try_explore(.{ name: "presence", deadlock: false }).verdict
+    verify.breaks("nobody_ends_it", proof, op: .Some("state")).assert_caught()
+}
