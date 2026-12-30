@@ -342,7 +342,7 @@ pub fn on_popup_body<Msg: std.Storable>(mut v: ui.View<Msg>, s: Popup, send: |mo
         match e.kind {
             .Move => if over { .Take } else { .Send(send(.EnterBody)) }
             .Leave => .Send(send(.LeaveBody(in_bridge(control, area, spot_of(e)))))
-            .Down { .. } | .Wheel { .. } => .Take
+            .Down { .. } => .Take
             _ => .Pass
         }
     })

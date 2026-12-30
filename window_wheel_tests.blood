@@ -1,0 +1,58 @@
+/// The wheel over a list of `ui` in each window.
+namespace behave
+
+priv struct WheelBoxApp { pop: Floating = Floating {}, layers: Layers = Layers {}, inner: str = "", modal: LayerModal = .None, kind: PopupKind = .Popover, plain: bool = false }
+@derive(Eq, std.Show)
+priv enum WheelBoxMsg { Pop { event: PopupEvent }, Out { event: LayersEvent }, Inner { id: str } }
+
+priv fn WheelBoxApp.rules(a: WheelBoxApp) -> FloatingRules {
+    let r = FloatingRules.of(a.kind, "pop", 200.0, 150.0, HAND_VIEW)
+    if a.kind is .Dialog { r } else { FloatingRules { modal: .Some(a.modal), ..r } }
+}
+
+@inline
+priv fn wheel_box_list(mut v: ui.View<WheelBoxMsg>) { v.scroll("in", ui.Box { w: .Fixed(150.0), h: .Fixed(100.0) }) { mut v => for i in 0..20u64 { v.button_box("in$i", "x", .Fixed(100.0), .Fixed(30.0), ui.StyleId.none(), .Inner("in$i ")) } } }
+
+impl ui.App<WheelBoxMsg> for WheelBoxApp {
+    fn draw(a: Self, mut v: ui.View<WheelBoxMsg>) {
+        v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.rect("share", ui.Box { w: .Fixed(100.0), h: .Fixed(30.0) })
+            on_popup(mut v, a.pop.popup, "share", a.rules().popup, a.pop.place(a.rules()).area) { move e => .Pop(e) }
+            if a.plain { float_at(mut v, "plain", Area { x: 400.0, y: 400.0, w: 200.0, h: 150.0 }) { mut v => wheel_box_list(mut v) } }
+            float_window(mut v, a.pop, a.rules(), a.layers, "Pop", ui.Style {}, ui.Style {}, { move e => .Pop(e) }, { e => .Out(e) }) { mut v => wheel_box_list(mut v) }
+        }
+    }
+    fn on(mut a: Self, m: WheelBoxMsg, mut _cmds: ui.Cmds<WheelBoxMsg>) {
+        match m {
+            .Pop(event) => { let _ = a.pop.hear(event, a.rules(), mut a.layers, 0) }
+            .Inner(id) => a.inner.push(id)
+            .Out(event) => for _ in a.layers.hear(event).close { let _ = a.pop.hear(.Close(event.why()), a.rules(), mut a.layers, 0) }
+        }
+    }
+}
+
+priv fn wheel_box_try(kind: PopupKind, modal: LayerModal, plain: bool) -> str {
+    let d = hand_stage<WheelBoxApp, WheelBoxMsg>(WheelBoxApp { kind, modal, plain })
+    let at = Area { x: 400.0, y: 400.0, w: 200.0, h: 150.0 }
+    if !plain {
+        d.down(50.0, 15.0)
+        d.up(50.0, 15.0)
+        at = d.app.pop.place(d.app.rules()).area
+    }
+    for _ in 0..2 {
+        d.down(at.x + 40.0, at.y + 40.0)
+        d.up(at.x + 40.0, at.y + 40.0)
+        d.put(.Wheel { x: at.x + 40.0, y: at.y + 40.0, dy: 60.0, precise: true })
+        d.pull(at.x + 41.0, at.y + 40.0)
+    }
+    d.app.inner.clone()
+}
+
+test "the wheel scrolls a list in each window" {
+    // Arrange
+    let windows = [(PopupKind.Popover, LayerModal.None), (.Popover, .Pointer), (.Popover, .Window), (.Dialog, .Window), (.Menu, .Pointer)]
+    // Act
+    let seen = [wheel_box_try(w.0, w.1, false) for w in windows]
+    // Assert
+    for s in seen { assert s == wheel_box_try(.Popover, .None, true) && s == "in1 in3 " }
+}

@@ -190,7 +190,7 @@ pub fn on_layer<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, s: Layers, id:
 }
 
 /// The part of a layer that is out of its panel. `on_layer` draws it. With `panel`, it also takes the
-/// presses on the empty parts of the panel, which then needs no node for them.
+/// presses on the empty parts of the panel, which then needs no node for them, and leaves it the wheel.
 pub fn layer_out<Msg: std.Storable>(mut v: ui.View<Msg>, s: Layers, id: str, send: |LayersEvent| -> Msg, panel: Area = Area {}) {
     if s.is_open(id) { v.key(.Escape, ui.Mods {}, send(.Escape)) }
     if !s.blocks(id) { return }
@@ -200,7 +200,7 @@ pub fn layer_out<Msg: std.Storable>(mut v: ui.View<Msg>, s: Layers, id: str, sen
         let press = LayersEvent.Press { x: e.rect.x + e.x, y: e.rect.y + e.y }
         match e.kind {
             // Without the press, the release out of the panel is not of the layer.
-            .Down { .. } if panel.is_under(e.rect.x + e.x, e.rect.y + e.y) => .Pass
+            .Down { .. } | .Wheel { .. } if panel.is_under(e.rect.x + e.x, e.rect.y + e.y) => .Pass
             .Down { .. } => if release { .Take } else { .Send(send(press)) }
             .Up { .. } => if release { .Send(send(press)) } else { .Take }
             .Move | .Wheel { .. } => .Take

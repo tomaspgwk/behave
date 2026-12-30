@@ -124,7 +124,9 @@ pub fn Drawer.can(s: Drawer, step: DrawerStep, r: DrawerRules) -> bool {
 pub fn drawer_window<Msg: std.Storable>(mut v: ui.View<Msg>, s: Drawer, r: DrawerRules, layers: Layers, now_ms: u64, label: str, shade: ui.Style, look: ui.Style, scroll: Option<SheetScroll>, send: |move DrawerEvent| -> Msg, out: |LayersEvent| -> Msg, body: |mut ui.View<Msg>| -> ()) {
     if s.drawn() {
         let at = s.area(r, now_ms)
-        on_layer(mut v, r.dialog.window.id, layers, r.dialog.window.id, shade, out) { mut v =>
+        let id = r.dialog.window.id
+        v.stack(id, ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: layers.blocks(id), ..shade }) }) { mut v =>
+            layer_out(mut v, layers, id, out, at)
             float_at(mut v, "place", at) { mut v =>
                 v.stack("panel", ui.Box { w: .Fill, h: .Fill, style: v.style(look) }) { mut v =>
                     on_sheet(mut v, scroll) { e => send(.Sheet(e)) }
@@ -132,7 +134,7 @@ pub fn drawer_window<Msg: std.Storable>(mut v: ui.View<Msg>, s: Drawer, r: Drawe
                 }
                 v.describe_pane_title(label)
                 // The press stays for the hand of the panel.
-                v.on_input_masked(ui.InputMask.of(.Move).with(.Wheel), { move _ => .Take })
+                v.on_input_masked(ui.InputMask.of(.Move), { move _ => .Take })
             }
         }
     }
