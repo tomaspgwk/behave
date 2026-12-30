@@ -1,0 +1,121 @@
+/// What a control needs to know of a text that a person edits: what changed, the text before the
+/// caret, and the values that the person sent before.
+namespace behave
+
+/// Bytes of a text, without the last one.
+@derive(Eq, std.Hash, std.Show, Copy)
+pub struct TextRange { pub start: u64, pub end: u64 }
+
+/// `range` is of the old text, and `inserted` is what replaced it.
+@derive(Eq, std.Show)
+pub struct TextDiff { pub range: TextRange, pub inserted: str }
+
+pub fn text_diff(before: str, after: str) -> TextDiff {
+    let most = std.num.min(before.len(), after.len())
+    let start: u64 = 0
+    while start < most && before.byte(start) == after.byte(start) { start += 1 }
+    while !before.is_char_boundary(start) || !after.is_char_boundary(start) { start -= 1 }
+    let same: u64 = 0
+    while same < most - start && before.byte(before.len() - 1 - same) == after.byte(after.len() - 1 - same) { same += 1 }
+    while !before.is_char_boundary(before.len() - same) || !after.is_char_boundary(after.len() - same) { same -= 1 }
+    TextDiff { range: TextRange { start, end: before.len() - same }, inserted: after[start..after.len() - same].clone() }
+}
+
+/// The text with a part replaced, and the caret after what came in.
+pub fn replace_text(text: str, range: TextRange, with: str) -> (str, u64) { ("${text[0..range.start]}$with${text[range.end..]}", range.start + with.len()) }
+
+/// At most `count` characters before the caret, and where they start.
+pub fn text_before(text: str, caret: u64, count: u64) -> (str, u64) {
+    let at = text.floor_char_boundary(std.num.min(caret, text.len()))
+    let start = at
+    for _ in 0..count { if start > 0 { start = text.floor_char_boundary(start - 1) } }
+    (text[start..at].clone(), start)
+}
+
+/// Where the caret goes when the application refuses an edit: `caret` is the one after the edit.
+pub fn caret_after_refusal(before: str, after: str, caret: u64) -> u64 {
+    let was = caret + before.len()
+    before.floor_char_boundary(if was > after.len() { std.num.min(was - after.len(), before.len()) } else { 0 })
+}
+
+/// The values that a person sent before, as in a terminal: Up shows the one before, and Down after
+/// the newest shows again what the person was writing.
+@derive(Eq, std.Hash, std.Show)
+pub struct InputHistory<T> {
+    pub seen: Vec<T> = []
+    /// The place of the value on the screen. After the last one there is the text of the person.
+    pub at: u64 = 0
+    /// What the person changed in each place, and the text of the person at the end.
+    pub edits: Vec<Option<T>> = []
+}
+
+/// The value to show after a step, from the oldest one in `entries` to the newest. `shown` is the
+/// value in the field. Nothing: there are no more, and the key is for the caret. An application that
+/// refuses the value puts back the history that it had.
+pub fn InputHistory.step<T: std.Eq + std.Clone>(mut h: InputHistory<T>, older: bool, entries: [T], shown: T) -> Option<T> {
+    if !h.knows(entries) { h.reset(entries) }
+    h.go(older, shown)
+}
+
+/// The same for entries that have a key, as the messages of a chat: a new one does not move the
+/// person, and does not lose the edits.
+@inline
+pub fn InputHistory.step_by_key<T: std.Eq + std.Clone>(mut h: InputHistory<T>, older: bool, entries: [T], shown: T, key: |T| -> str) -> Option<T> {
+    if !h.knows(entries) {
+        let all = h.seen.clone()
+        for e in entries { all.push(e.clone()) }
+        let keys: Vec<str> = [key(e) for e in all]
+        h.follow(entries, keys.slice(0, h.seen.len()), keys.slice(h.seen.len(), keys.len()))
+    }
+    h.go(older, shown)
+}
+
+/// Starts from the newest value, and forgets the edits.
+pub fn InputHistory.reset<T: std.Clone>(mut h: InputHistory<T>, entries: [T]) {
+    h.seen = entries.to_vec()
+    h.at = h.seen.len()
+    h.edits = [.None for _ in 0..h.seen.len() + 1]
+}
+
+/// Whether a key asks for an older value (true) or a newer one.
+pub fn history_key(key: ui.KeyIn, mods: ui.Mods) -> Option<bool> {
+    if mods.cmd || mods.shift || mods.opt || mods.ctrl { return .None }
+    match key { .Up => .Some(true), .Down => .Some(false), _ => .None }
+}
+
+/// Whether the caret cannot go more up or down in a text with lines, thus the key is for the history.
+/// A selection keeps the key. In a line that the layout divides, the layout must also say it.
+pub fn is_at_text_edge(text: str, selection: TextRange, up: bool) -> bool {
+    if selection.start != selection.end { return false }
+    !(if up { text[0..selection.start] } else { text[selection.start..] }).contains("\n")
+}
+
+fn InputHistory.knows<T: std.Eq>(h: InputHistory<T>, entries: [T]) -> bool {
+    if h.edits.len() == 0 || h.seen.len() != entries.len() { return false }
+    for i in 0..entries.len() { if h.seen[i] != entries[i] { return false } }
+    true
+}
+
+fn InputHistory.go<T: std.Clone>(mut h: InputHistory<T>, older: bool, shown: T) -> Option<T> {
+    if if older { h.at == 0 } else { h.at >= h.seen.len() } { return .None }
+    h.edits[h.at] = .Some(shown.clone())
+    h.at = if older { h.at - 1 } else { h.at + 1 }
+    if h.edits[h.at] is .Some(v) { return .Some(v.clone()) }
+    if h.at < h.seen.len() { .Some(h.seen[h.at].clone()) } else { .None }
+}
+
+fn InputHistory.follow<T: std.Clone>(mut h: InputHistory<T>, entries: [T], old: Vec<str>, new: Vec<str>) {
+    if h.edits.len() == 0 { return h.reset(entries) }
+    let edits: Vec<Option<T>> = []
+    let at = entries.len()
+    for i in 0..new.len() {
+        let kept: Option<T> = .None
+        for j in 0..old.len() { if old[j] == new[i] && h.edits[j] is .Some(v) { kept = .Some(v.clone()) } }
+        edits.push(move kept)
+        if at == entries.len() && h.at < old.len() && old[h.at] == new[i] { at = i }
+    }
+    edits.push(h.edits[old.len()].clone())
+    h.seen = entries.to_vec()
+    h.edits = move edits
+    h.at = at
+}
