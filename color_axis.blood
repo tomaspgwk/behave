@@ -1,0 +1,113 @@
+/// The channels that a person changes in a color, in the units that a person reads, and the colors
+/// along each one.
+namespace behave
+
+/// The spaces in which a person changes a color.
+@derive(Eq, std.Hash, std.Show, Copy)
+pub enum ColorEdit { Hsv, Hsl, Srgb, Oklch }
+
+@derive(Eq, std.Hash, std.Show, Copy)
+pub enum ColorChannel { Hue, Saturation, Brightness, Lightness, Chroma, Red, Green, Blue, Alpha }
+
+/// A channel in one space.
+@derive(Eq, std.Show, Copy)
+pub struct ColorAxis {
+    pub channel: ColorChannel
+    /// The least is 0.
+    pub max: f64
+    pub step: f64
+    /// How many units the number 1 of the channel is.
+    priv scale: f64
+    /// The place in the channels of the color. Nothing: it is the opacity.
+    priv place: Option<u64>
+}
+
+/// What to call a color. The application has the words.
+@derive(Eq, std.Hash, std.Show, Copy)
+pub struct ColorLook { pub tone: ColorTone, pub strength: ColorStrength, pub name: ColorName }
+
+@derive(Eq, std.Hash, std.Show, Copy)
+pub enum ColorTone { Dark, Middle, Light }
+
+@derive(Eq, std.Hash, std.Show, Copy)
+pub enum ColorStrength { Greyish, Middle, Vivid }
+
+@derive(Eq, std.Hash, std.Show, Copy)
+pub enum ColorName { Black, White, Grey, Pink, Red, Orange, Yellow, Lime, Green, Cyan, Blue, Purple, Magenta }
+
+pub fn ColorEdit.space(e: ColorEdit) -> ColorSpace { match e { .Hsv => .Hsv, .Hsl => .Hsl, .Srgb => .Srgb, .Oklch => .Oklch } }
+
+/// The channels for the two directions of an area, and the one for the line beside it.
+pub fn ColorEdit.usual(e: ColorEdit) -> (ColorChannel, ColorChannel, ColorChannel) {
+    match e { .Hsv => (.Saturation, .Brightness, .Hue), .Hsl => (.Saturation, .Lightness, .Hue), .Srgb => (.Red, .Green, .Blue), .Oklch => (.Chroma, .Lightness, .Hue) }
+}
+
+/// A channel in this space. A channel that the space does not have gives the one of its line.
+pub fn ColorEdit.axis(e: ColorEdit, channel: ColorChannel) -> ColorAxis {
+    match (e, channel) {
+        (_, .Alpha) => ColorAxis { channel, max: 100.0, step: 1.0, scale: 100.0, place: .None }
+        (.Oklch, .Lightness) => ColorAxis { channel, max: 100.0, step: 0.1, scale: 100.0, place: .Some(0) }
+        (.Oklch, .Chroma) => ColorAxis { channel, max: 0.4, step: 0.001, scale: 1.0, place: .Some(1) }
+        (.Srgb, .Red) => byte_axis(channel, 0)
+        (.Srgb, .Green) => byte_axis(channel, 1)
+        (.Srgb, .Blue) => byte_axis(channel, 2)
+        (.Hsv, .Hue) | (.Hsl, .Hue) => ColorAxis { channel, max: 360.0, step: 1.0, scale: 1.0, place: .Some(0) }
+        (.Oklch, .Hue) => ColorAxis { channel, max: 360.0, step: 1.0, scale: 1.0, place: .Some(2) }
+        (.Hsv, .Saturation) | (.Hsl, .Saturation) => ColorAxis { channel, max: 100.0, step: 1.0, scale: 1.0, place: .Some(1) }
+        (.Hsv, .Brightness) | (.Hsl, .Lightness) => ColorAxis { channel, max: 100.0, step: 1.0, scale: 1.0, place: .Some(2) }
+        _ => e.axis(e.usual().2)
+    }
+}
+
+/// The number of the channel, for a color of this space.
+pub fn ColorAxis.read(a: ColorAxis, c: Color) -> f64 { round_to((if a.place is .Some(i) { c.coords[i] ?? 0.0 } else { c.alpha }) * a.scale, 4) }
+
+/// The color with another number in the channel.
+pub fn ColorAxis.put(a: ColorAxis, c: Color, value: f64) -> Color {
+    let coord = std.f64.clamp(value, 0.0, a.max) / a.scale
+    let .Some(i) = a.place else { return Color { alpha: coord, ..c } }
+    let coords = c.coords
+    coords[i] = .Some(coord)
+    Color { coords, ..c }
+}
+
+/// The colors of a line for the channel, at equal distances, with the other channels of `c`.
+pub fn ColorAxis.stops(a: ColorAxis, c: Color) -> Vec<Color> {
+    let count: u64 = if a.channel is .Hue { 13 } else if a.channel is .Alpha { 2 } else { 5 }
+    let base = if a.channel is .Alpha { c } else { Color { alpha: 1.0, ..c } }
+    [a.put(base, a.max * at.to_f64() / (count - 1).to_f64()) for at in 0..count]
+}
+
+/// The hues at equal distances and at full strength, thus a line for a grey is not grey.
+pub fn ColorEdit.spectrum(e: ColorEdit) -> Vec<Color> {
+    [match e { .Oklch => vivid_oklch(at.to_f64() * 30.0), .Hsl => Color.of(.Hsl, at.to_f64() * 30.0, 100.0, 50.0), _ => Color.of(.Hsv, at.to_f64() * 30.0, 100.0, 100.0) } for at in 0..13u64]
+}
+
+pub fn Color.look(c: Color) -> ColorLook {
+    let v = c.to(.Oklch).channels()
+    let grey = v[1] < 0.02
+    ColorLook {
+        tone: if v[0] < 0.45 { .Dark } else if v[0] > 0.82 { .Light } else { .Middle }
+        strength: if grey { .Middle } else if v[1] < 0.08 { .Greyish } else if v[1] > 0.2 { .Vivid } else { .Middle }
+        name: if grey { if v[0] < 0.15 { .Black } else if v[0] > 0.97 { .White } else { .Grey } } else { color_name(hue_turn(v[2])) }
+    }
+}
+
+priv const HUE_NAMES: [(f64, ColorName); 10] = [(20.0, .Pink), (45.0, .Red), (70.0, .Orange), (110.0, .Yellow), (135.0, .Lime), (170.0, .Green), (215.0, .Cyan), (270.0, .Blue), (320.0, .Purple), (350.0, .Magenta)]
+
+priv fn color_name(hue: f64) -> ColorName {
+    for (end, name) in HUE_NAMES { if hue < end { return name } }
+    .Pink
+}
+
+priv fn byte_axis(channel: ColorChannel, place: u64) -> ColorAxis { ColorAxis { channel, max: 255.0, step: 1.0, scale: 255.0, place: .Some(place) } }
+
+/// The strongest color of sRGB with this hue, at a lightness where each hue has some.
+priv fn vivid_oklch(hue: f64) -> Color {
+    let (low, high) = (0.0f64, 0.4f64)
+    while high - low > 0.0005 {
+        let middle = (low + high) / 2.0
+        if Color.of(.Oklch, 0.7, middle, hue).is_in(.Srgb) { low = middle } else { high = middle }
+    }
+    Color.of(.Oklch, 0.7, std.f64.floor(low * 1000.0) / 1000.0, hue)
+}

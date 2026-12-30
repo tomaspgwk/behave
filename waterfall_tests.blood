@@ -1,0 +1,222 @@
+namespace behave
+
+// page { css, js { api } }, font
+priv const PAGE: u64 = 0
+priv const CSS: u64 = 1
+priv const JS: u64 = 2
+priv const API: u64 = 3
+priv const FONT: u64 = 4
+
+priv const TWO_CELLS: WaterfallRule = WaterfallRule { cells: 2, page: 2 }
+
+priv fn requests() -> TreeData {
+    let nodes = [("page", Option<u64>.None), ("css", .Some(0u64)), ("js", .Some(0u64)), ("api", .Some(2u64)), ("font", .None)]
+    TreeData.of([TreeNode { entry: Entry { text: n.0.clone() }, parent: n.1 } for n in nodes])
+}
+
+/// The application of a time line: it takes what the behavior answers.
+@derive(Eq, std.Hash, std.Show)
+priv struct Trace { fall: Waterfall = Waterfall {}, open: Vec<u64> = [], value: Option<u64> = .None, show: Option<u64> = .None, rtl: bool = false }
+
+priv fn Trace.does(mut a: Trace, event: WaterfallEvent, now_ms: u64 = 0) {
+    let done = a.fall.hear(event, requests(), a.open, a.value, WaterfallRule { rtl: a.rtl, ..TWO_CELLS }, now_ms)
+    a.show = done.show
+    if done.value is .Some(_) { a.value = done.value }
+    if done.open is .Some(open) { a.open = open.clone() }
+}
+
+priv fn Trace.steps(mut a: Trace, steps: [GridStep]) { for step in steps { a.does(.Go(step)) } }
+
+test "forward opens a row and then goes to its cells, and back goes the same way" {
+    // Arrange
+    let a = Trace {}
+    // Act
+    a.steps([.Right])
+    let opened = a.open.clone()
+    a.steps([.Right, .Right, .Right])
+    let cell = a.fall.cell
+    a.steps([.Left, .Left])
+    let row = a.fall.cell
+    a.steps([.Left])
+    // Assert
+    assert opened == [PAGE] && cell == 2 && row == 0 && a.open.is_empty() && a.fall.row == .Some(PAGE)
+}
+
+test "back from a row that is not open goes to the row that has it" {
+    // Arrange
+    let a = Trace { fall: Waterfall { row: .Some(CSS) }, open: [PAGE] }
+    // Act
+    a.steps([.Left])
+    // Assert
+    assert a.fall.row == .Some(PAGE) && a.open == [PAGE] && a.show == .Some(PAGE)
+}
+
+test "up, down and the pages keep the cell and stop at the ends" {
+    // Arrange
+    let a = Trace { fall: Waterfall { row: .Some(PAGE), cell: 1 }, open: [PAGE] }
+    // Act
+    a.steps([.Down])
+    let one = (a.fall.row, a.fall.cell)
+    a.steps([.PageDown])
+    let page = a.fall.row
+    a.steps([.Down, .Down])
+    let end = a.fall.row
+    a.steps([.RowEnd])
+    let last_cell = a.fall.cell
+    a.steps([.First])
+    let first = (a.fall.row, a.fall.cell)
+    // Assert
+    assert one == (.Some(CSS), 1u64) && page == .Some(FONT) && end == .Some(FONT) && last_cell == 2 && first == (.Some(PAGE), 2u64)
+}
+
+test "when a row closes, the focus below it goes to that row" {
+    // Arrange
+    let a = Trace { fall: Waterfall { row: .Some(API), cell: 1 }, open: [PAGE, JS] }
+    // Act
+    a.open = [JS]
+    let stop = a.fall.stop(requests(), a.open, .None)
+    a.steps([.Down])
+    // Assert
+    assert stop == .Some(PAGE) && a.fall.row == .Some(FONT) && a.fall.cell == 0
+}
+
+test "Tab comes in at the selected row when it shows, and if not at the first one" {
+    // Arrange
+    let s = Waterfall {}
+    // Act
+    let (shown, hidden, empty) = (s.stop(requests(), [PAGE], .Some(CSS)), s.stop(requests(), [], .Some(CSS)), s.stop(TreeData.of([]), [], .None))
+    // Assert
+    assert shown == .Some(CSS) && hidden == .Some(PAGE) && empty is .None
+}
+
+test "letters find a row that shows, and Space is one of them only in a search" {
+    // Arrange
+    let a = Trace { open: [PAGE] }
+    // Act
+    a.does(.Type("f"))
+    let found = a.fall.row
+    a.does(.Space, 10)
+    let searched = a.value
+    a.does(.Space, 2000)
+    // Assert
+    assert found == .Some(FONT) && searched is .None && a.value == .Some(FONT)
+}
+
+test "a row that the application shows opens the ones above it" {
+    // Arrange
+    let a = Trace {}
+    // Act
+    a.does(.Reveal(API))
+    // Assert
+    assert a.open == [PAGE, JS] && a.fall.row == .Some(API) && a.show == .Some(API)
+}
+
+test "the focus follows its row when the data changes" {
+    // Arrange
+    let s = Waterfall { row: .Some(CSS), cell: 2 }
+    // Act
+    s.relist({ i => .Some(i + 3) })
+    let moved = s.row
+    s.relist({ _i => .None })
+    // Assert
+    assert moved == .Some(4) && s.row is .None && s.cell == 0
+}
+
+impl ui.App<WaterfallEvent> for Trace {
+    fn draw(a: Self, mut v: ui.View<WaterfallEvent>) {
+        let shown = requests().visible(a.open)
+        v.col("rows", ui.Box { w: .Fixed(300.0), h: .Fixed(20.0 * shown.len().to_f32()) }) { _ => {} }
+        on_waterfall(mut v, a.fall, "Requests", "page", { x, y =>
+            let i = (y / 20.0).to_u64()
+            if i < shown.len() { .Some(WaterfallSpot { row: shown[i], cell: if x >= 200.0 { 2 } else if x >= 100.0 { 1 } else { 0 }, arrow: x < 20.0 }) } else { .None }
+        }) { move e => move e }
+    }
+
+    fn on(mut a: Self, e: WaterfallEvent, mut _cmds: ui.Cmds<WaterfallEvent>) { a.does(e) }
+}
+
+test "in the scene, the arrow of a row opens it, a press selects it, and the keys go on from there" {
+    // Arrange
+    let d = hand_stage<Trace, WaterfallEvent>(Trace {})
+    // Act
+    d.down(10.0, 10.0)
+    d.up(10.0, 10.0)
+    let opened = (d.app.open.clone(), d.app.value)
+    d.down(150.0, 30.0)
+    d.up(150.0, 30.0)
+    let pressed = (d.app.value, d.app.fall.cell)
+    d.key(.Down)
+    d.key(.Enter)
+    let below = d.app.value
+    d.put(.Commit { text: "p" })
+    // Assert
+    assert opened.0 == [PAGE] && opened.1 is .None && pressed == (.Some(CSS), 1u64) && below == .Some(JS) && d.app.fall.row == .Some(PAGE) && d.app.fall.cell == 0
+}
+
+test "in the scene, from right to left the left arrow goes forward" {
+    // Arrange
+    let d = hand_stage<Trace, WaterfallEvent>(Trace { rtl: true })
+    // Act
+    d.key(.Tab)
+    d.key(.Left)
+    // Assert
+    assert d.app.open == [PAGE]
+}
+
+// Every order of the events of a time line
+
+@derive(Eq, std.Hash, std.Show)
+priv struct TraceWorld { app: Trace, turns: u64 }
+
+@derive(Eq, std.Show, Copy)
+priv enum TraceAct { Go { step: GridStep }, Arrow { row: u64 }, Enter, Close }
+
+priv struct TraceModel { stay: bool = false }
+
+impl verify.Named<TraceAct> for TraceModel { fn action_name(_m: Self, a: TraceAct) -> str { std.text.show(a) } }
+
+impl verify.Model<TraceWorld, TraceAct> for TraceModel {
+    fn init(_m: Self, mut out: Vec<TraceWorld>) { out.push(TraceWorld { app: Trace {}, turns: 8 }) }
+
+    fn actions(_m: Self, w: TraceWorld, mut out: Vec<TraceAct>) {
+        if w.turns == 0 { return }
+        for step in [GridStep.Up, .Down, .Left, .Right, .RowEnd, .Last] { out.push(.Go(step)) }
+        for row in [PAGE, JS] { out.push(.Arrow(row)) }
+        out.push(.Enter)
+        out.push(.Close)
+    }
+
+    fn step(m: Self, old: TraceWorld, a: TraceAct) -> Option<TraceWorld> {
+        let w = old.clone()
+        w.turns -= 1
+        match a {
+            .Go(step) => w.app.does(.Go(step))
+            .Arrow(row) => {
+                w.app.does(.Focus(WaterfallSpot { row, arrow: true }))
+                w.app.does(.Press(WaterfallSpot { row, arrow: true }))
+            }
+            .Enter => w.app.does(.Enter)
+            .Close => w.app.open = []
+        }
+        w.app.show = .None
+        .Some(w)
+    }
+
+    fn check(m: Self, w: TraceWorld, mut out: Vec<verify.FailureId>) {
+        let shown = requests().visible(w.app.open)
+        let stop = if m.stay { w.app.fall.row } else { w.app.fall.stop(requests(), w.app.open, w.app.value) }
+        must(stop is .None || waterfall_has(shown, stop ?? 9), "the_stop_is_on_a_row_that_shows", mut out)
+        must(w.app.fall.cell <= 2, "the_cell_is_in_the_row", mut out)
+        must(!waterfall_has(w.app.open, CSS), "only_a_branch_opens", mut out)
+    }
+}
+
+test "model: the focus is always on a row that shows" {
+    let space = verify.spec<TraceModel, TraceWorld, TraceAct>(TraceModel {}).explore(.{ name: "waterfall", deadlock: false })
+    assert space.states_len() > 60
+}
+
+test "model: the check finds a focus that stays on a row that closed" {
+    let proof = verify.spec<TraceModel, TraceWorld, TraceAct>(TraceModel { stay: true }).try_explore(.{ name: "waterfall", deadlock: false }).verdict
+    verify.breaks("stop_is_ignored", proof, op: .Some("state")).assert_caught()
+}

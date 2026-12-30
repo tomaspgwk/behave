@@ -1,0 +1,106 @@
+namespace behave
+
+priv const PHOTO: CropRule = CropRule { w: 400.0, h: 300.0 }
+priv fn cut(x: f32, y: f32, w: f32, h: f32) -> Crop { Crop { area: Area { x, y, w, h } } }
+
+test "the first region is in the middle: four fifths in a box, the largest in a frame, and never too small" {
+    // Act
+    let square = CropRule { ratio: 1.0, ..PHOTO }.start()
+    let frame = CropRule { ratio: 1.0, mode: .Frame, ..PHOTO }.start()
+    let wide = CropRule { min_w: 380.0, ..PHOTO }.start()
+    // Assert
+    assert square == cut(80.0, 30.0, 240.0, 240.0) && frame == cut(50.0, 0.0, 300.0, 300.0) && wide.area.w == 380.0 && wide.area.h == 285.0
+}
+
+test "a region from another place gets the limits, the ratio and its place in the image" {
+    // Arrange
+    let square = CropRule { w: 800.0, h: 600.0, ratio: 1.0, min_w: 100.0, min_h: 100.0 }
+    let free = CropRule { w: 800.0, h: 600.0 }
+    // Act
+    let small = square.limited(cut(700.0, -50.0, 400.0, 20.0))
+    let tall = square.limited(cut(0.0, 0.0, 400.0, 200.0))
+    let same = square.limited(cut(100.0, 100.0, 200.0, 200.0))
+    let out = free.limited(cut(1000.0, 0.0, 200.5, 100.0))
+    // Assert
+    assert small == cut(700.0, 0.0, 100.0, 100.0) && tall.area.w == 200.0 && same == cut(100.0, 100.0, 200.0, 200.0) && out.area.right() <= 800.0
+}
+
+test "a region that the rule made does not change when it comes back" {
+    // Arrange
+    let rule = CropRule { w: 4032.0, h: 3024.0, ratio: 16.0 / 9.0 }
+    let first = rule.start()
+    // Act
+    let again = rule.limited(first)
+    // Assert
+    assert again == first && rule.fitted(first) == first
+}
+
+test "the zoom makes the region smaller about its middle, up to its limit" {
+    // Arrange
+    let rule = CropRule { ratio: 1.0, zoom: 3.0, ..PHOTO }
+    let first = rule.start()
+    // Act
+    let (two, eight, none) = (rule.zoomed(first, 2.0, .None), rule.zoomed(first, 8.0, .None), rule.zoomed(first, 0.5, .None))
+    // Assert
+    assert rule.zoom_of(first) == 1.25 && two == cut(125.0, 75.0, 150.0, 150.0) && eight.area.w == 100.0 && rule.zoom_of(none) == 1.0
+}
+
+test "the zoom keeps the pixel below the pointer" {
+    // Arrange
+    let rule = CropRule { mode: .Frame, ..PHOTO }
+    // Act
+    let next = rule.zoomed(cut(0.0, 0.0, 400.0, 300.0), 2.0, .Some(Spot { x: 100.0, y: 75.0 }))
+    // Assert
+    assert next == cut(50.0, 38.0, 200.0, 150.0)
+}
+
+test "a quarter of a turn turns the region with the image, and changes the axis of a mirror" {
+    // Arrange
+    let first = Crop { flip_x: true, ..cut(0.0, 0.0, 100.0, 50.0) }
+    // Act
+    let turned = PHOTO.turned(first, true)
+    let back = PHOTO.turned(turned, false)
+    let around = PHOTO.turned(PHOTO.turned(PHOTO.turned(turned, true), true), true)
+    // Assert
+    assert turned == Crop { area: Area { x: 250.0, y: 0.0, w: 50.0, h: 100.0 }, turn: .Right, flip_x: false, flip_y: true } && back == first && around == first
+}
+
+test "with a ratio, a turn keeps the shape and the zoom, but not a region that is too small" {
+    // Arrange
+    let rule = CropRule { ratio: 4.0 / 3.0, ..PHOTO }
+    let least = CropRule { min_w: 100.0, ..rule }
+    // Act
+    let turned = rule.turned(rule.zoomed(rule.start(), 2.0, .None), true)
+    let small = least.turned(least.zoomed(least.start(), 4.0, .None), true)
+    // Assert
+    assert std.f32.abs(turned.area.w / turned.area.h - 4.0 / 3.0) < 0.05 && std.f32.abs(rule.zoom_of(turned) - 2.0) < 0.05 && turned.area.right() <= 300.0
+    assert small.area.w == 100.0 && small.area.h == 75.0
+}
+
+test "a mirror puts the region on the other side" {
+    // Act
+    let across = PHOTO.flipped(cut(10.0, 20.0, 100.0, 50.0), true)
+    let both = PHOTO.flipped(across, false)
+    // Assert
+    assert across.area.x == 290.0 && across.flip_x && both.area.y == 230.0 && both.flip_y
+}
+
+test "a new ratio fits the region about its middle" {
+    // Act
+    let next = CropRule { ratio: 1.0, ..PHOTO }.fitted(PHOTO.start())
+    // Assert
+    assert next == cut(80.0, 30.0, 240.0, 240.0)
+}
+
+test "a box shows all the image, and a frame shows the region as large as it can be" {
+    // Arrange
+    let space = Area { x: 10.0, y: 10.0, w: 400.0, h: 400.0 }
+    let rule = CropRule { w: 400.0, h: 200.0 }
+    let crop = cut(100.0, 0.0, 200.0, 200.0)
+    // Act
+    let box = rule.layout(crop, space)
+    let frame = CropRule { mode: .Frame, ratio: 1.0, ..rule }.layout(crop, space)
+    // Assert
+    assert box == CropLayout { scale: 1.0, image: Area { x: 10.0, y: 110.0, w: 400.0, h: 200.0 }, cut: Area { x: 110.0, y: 110.0, w: 200.0, h: 200.0 } }
+    assert frame == CropLayout { scale: 2.0, image: Area { x: -190.0, y: 10.0, w: 800.0, h: 400.0 }, cut: space }
+}

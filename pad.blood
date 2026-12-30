@@ -66,8 +66,7 @@ pub fn PadRange.part(r: PadRange, value: Spot) -> Spot { Spot { x: r.x.part(valu
 pub fn on_pad<Msg>(mut v: ui.View<Msg>, s: Pad, value: Spot, range: PadRange, name: str, said: str, rtl: bool, send: |PadEvent| -> Msg) {
     let held = s.held
     v.on_input({ move e =>
-        let across = if e.rect.w > 0.0 { ui.clamp01(e.x / e.rect.w) } else { 0.0 }
-        let at = Spot { x: if rtl { 1.0 - across } else { across }, y: if e.rect.h > 0.0 { 1.0 - ui.clamp01(e.y / e.rect.h) } else { 0.0 } }
+        let at = pad_spot(e, rtl)
         match e.kind {
             .Down { button: .Left, .. } => .Send(send(.Press(at)))
             .Move => if held { .Send(send(.Pull(at))) } else { .Pass }
@@ -81,7 +80,13 @@ pub fn on_pad<Msg>(mut v: ui.View<Msg>, s: Pad, value: Spot, range: PadRange, na
     v.describe(0, said)
 }
 
-priv fn pad_key(key: ui.KeyIn, mods: ui.Mods, rtl: bool) -> Option<PadEvent> {
+/// Where the hand is on the surface, from 0 to 1, with `y` from the bottom.
+fn pad_spot(e: ui.InputEvent, rtl: bool) -> Spot {
+    let across = if e.rect.w > 0.0 { ui.clamp01(e.x / e.rect.w) } else { 0.0 }
+    Spot { x: if rtl { 1.0 - across } else { across }, y: if e.rect.h > 0.0 { 1.0 - ui.clamp01(e.y / e.rect.h) } else { 0.0 } }
+}
+
+fn pad_key(key: ui.KeyIn, mods: ui.Mods, rtl: bool) -> Option<PadEvent> {
     if has_command(mods) { return .None }
     let times = if mods.shift { 10.0f32 } else { 1.0f32 }
     if arrow_of(key) is .Some(to) { return .Some(.Step(Spot { x: to.x * (if rtl { -times } else { times }), y: -to.y * times })) }

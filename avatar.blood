@@ -1,0 +1,56 @@
+/// The picture of a person, with a different thing in its place until the picture is there.
+namespace behave
+
+/// The numbers are the ones that the application gives to its pictures.
+@derive(Eq, std.Hash, std.Show, Copy)
+pub struct Avatar {
+    /// When it came to the screen.
+    pub from_ms: u64
+    /// The picture that the application loads.
+    pub want: Option<u64> = .None
+    /// The picture to draw. The old one stays until the next one is there.
+    pub shown: Option<u64> = .None
+    pub failed: bool = false
+}
+
+@derive(Eq, std.Hash, std.Show, Copy)
+pub enum AvatarEvent {
+    /// The person has this picture, or none.
+    Source { picture: Option<u64> }
+    Loaded { picture: u64 }
+    Failed { picture: u64 }
+}
+
+@derive(Eq, std.Hash, std.Show, Copy)
+pub enum AvatarStatus { Idle, Loading, Loaded, Failed }
+
+/// A result for a picture that is not the present one does nothing.
+pub fn Avatar.hear(mut s: Avatar, event: AvatarEvent) {
+    match event {
+        .Source(picture) => {
+            if picture == s.want { return }
+            s.want = picture
+            s.failed = false
+            if picture is .None { s.shown = .None }
+        }
+        .Loaded(picture) => if s.want == .Some(picture) {
+            s.shown = s.want
+            s.failed = false
+        }
+        .Failed(picture) => if s.want == .Some(picture) {
+            s.shown = .None
+            s.failed = true
+        }
+    }
+}
+
+pub fn Avatar.status(s: Avatar) -> AvatarStatus {
+    if s.shown is .Some(_) { .Loaded } else if s.failed { .Failed } else if s.want is .Some(_) { .Loading } else { .Idle }
+}
+
+/// Whether to draw the initials or the icon. With `delay_ms`, a picture that comes fast does not
+/// show them before.
+pub fn Avatar.shows_fallback(s: Avatar, delay_ms: u64, now_ms: u64) -> bool { s.shown is .None && now_ms >= s.from_ms + delay_ms }
+
+/// When to draw again for the fallback, if it waits.
+pub fn Avatar.wakes_at(s: Avatar, delay_ms: u64, now_ms: u64) -> Option<u64> { if s.shown is .None && now_ms < s.from_ms + delay_ms { .Some(s.from_ms + delay_ms) } else { .None } }

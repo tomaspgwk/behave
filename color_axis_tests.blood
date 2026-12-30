@@ -1,0 +1,48 @@
+namespace behave
+
+test "a channel reads in the units of a person, and a channel that a space does not have is the one of its line" {
+    // Arrange
+    let orange = Color.of(.Srgb, 1.0, 0.5, 0.0)
+    let green = Color { alpha: 0.25, ..Color.of(.Oklch, 0.7, 0.1, 150.0) }
+    // Act
+    let seen = [ColorEdit.Srgb.axis(.Red).read(orange), ColorEdit.Oklch.axis(.Lightness).read(green), ColorEdit.Oklch.axis(.Hue).read(green), ColorEdit.Oklch.axis(.Alpha).read(green)]
+    let other = ColorEdit.Srgb.axis(.Hue).channel
+    // Assert
+    assert seen == [255.0, 70.0, 150.0, 25.0] && other is .Blue
+}
+
+test "a number past the end of a channel stays at the end" {
+    // Arrange
+    let axis = ColorEdit.Hsv.axis(.Saturation)
+    // Act
+    let (high, low) = (axis.put(Color.of(.Hsv, 10.0, 50.0, 50.0), 140.0), axis.put(Color.of(.Hsv, 10.0, 50.0, 50.0), -1.0))
+    // Assert
+    assert high == Color.of(.Hsv, 10.0, 100.0, 50.0) && low == Color.of(.Hsv, 10.0, 0.0, 50.0)
+}
+
+test "a line has the colors of its channel, and only the one of the opacity is transparent" {
+    // Arrange
+    let red = Color { alpha: 0.5, ..Color.of(.Hsv, 0.0, 100.0, 100.0) }
+    // Act
+    let (hues, alphas, values) = (ColorEdit.Hsv.axis(.Hue).stops(red), ColorEdit.Hsv.axis(.Alpha).stops(red), ColorEdit.Hsv.axis(.Brightness).stops(red))
+    // Assert
+    assert hues.len() == 13 && hues[4] == Color.of(.Hsv, 120.0, 100.0, 100.0)
+    assert alphas.len() == 2 && alphas[0].alpha == 0.0 && alphas[1].alpha == 1.0
+    assert values.len() == 5 && values[2] == Color.of(.Hsv, 0.0, 100.0, 50.0)
+}
+
+test "each hue of a spectrum is a color of the screen, also in Oklch" {
+    // Act
+    let (vivid, flat) = (ColorEdit.Oklch.spectrum(), ColorEdit.Hsl.spectrum())
+    // Assert
+    assert vivid.len() == 13 && flat[1] == Color.of(.Hsl, 30.0, 100.0, 50.0)
+    for i in 0..13u64 { assert vivid[i].is_in(.Srgb) && vivid[i].channels()[2] == i.to_f64() * 30.0 && vivid[i].channels()[1] > 0.05 }
+}
+
+test "a color has the parts of its name" {
+    // Act
+    let looks = [(parse_color(text) ?? Color.of(.Srgb, 0.0, 0.0, 0.0)).look() for text in ["#0000ff", "#ff0000", "#000000", "white", "#808080", "oklch(0.7 0.1 360)"]]
+    // Assert
+    assert [l.name for l in looks] == [ColorName.Blue, .Red, .Black, .White, .Grey, .Pink]
+    assert looks[0].strength is .Vivid && looks[4].tone is .Middle && looks[2].tone is .Dark && looks[3].tone is .Light
+}

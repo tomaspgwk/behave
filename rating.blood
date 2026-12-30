@@ -1,0 +1,122 @@
+/// A score in stars, or in parts of a star. The pointer shows the score that a press would give.
+namespace behave
+
+@derive(Eq, std.Show, Copy)
+pub struct Rating {
+    pub radio: Radio = Radio {}
+    /// The score below the pointer.
+    pub over: Option<f64> = .None
+}
+
+@derive(Eq, std.Show, Copy)
+pub struct RatingRule {
+    pub stars: u64 = 5
+    /// The scores that a star has: 2 for halves.
+    pub parts: u64 = 1
+    /// A press on the score that is there takes it out.
+    pub clears: bool = false
+    pub loops: bool = false
+    pub preview: bool = true
+    pub rtl: bool = false
+    pub access: ControlUse = .Change
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum RatingEvent {
+    /// The options of the group are the scores, from the lowest.
+    Pick { event: RadioEvent }
+    /// The pointer is on this option, or out of the stars.
+    Over { at: Option<u64> }
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum RatingDone { Nothing, Set { value: Option<f64> }, Submit }
+
+pub fn Rating.hear(mut s: Rating, event: RatingEvent, value: Option<f64>, rule: RatingRule) -> RatingDone {
+    match event {
+        .Over(at) => {
+            s.over = if rule.preview && rule.access is .Change && at is .Some(i) { .Some(rule.score(i)) } else { .None }
+            .Nothing
+        }
+        .Pick(event) => {
+            let place = rule.place(value)
+            if event is .Press(at) && place == .Some(at) && rule.clears && rule.access is .Change { return .Set(.None) }
+            match s.radio.hear(event, rule.entries(), place, rule.radio()) {
+                .Nothing => .Nothing
+                .Check(at) => .Set(.Some(rule.score(at)))
+                .Submit => .Submit
+            }
+        }
+    }
+}
+
+/// The score to draw: the one below the pointer, or `value`.
+pub fn Rating.shown(s: Rating, value: Option<f64>, rule: RatingRule) -> f64 { if rule.access is .Change && s.over is .Some(x) { x } else { value ?? 0.0 } }
+
+/// How much of the star `star`, from 0, a score fills: from 0 to 1. The score can be an average.
+pub fn rating_fill(score: f64, star: u64) -> f64 { std.f64.clamp(round_to(score - star.to_f64(), 4), 0.0, 1.0) }
+
+/// The score with the focus of the keyboard. The ring of the focus goes on its star.
+pub fn Rating.at(s: Rating, value: Option<f64>, rule: RatingRule) -> Option<f64> { if s.radio.at(rule.entries(), rule.place(value), rule.radio()) is .Some(i) { .Some(rule.score(i)) } else { .None } }
+
+/// The score that the stars have at this value, or nothing: 4.5 is not one of whole stars.
+pub fn RatingRule.snap(r: RatingRule, value: f64) -> Option<f64> {
+    let score = round_to(std.f64.round(value * r.each().to_f64()) / r.each().to_f64(), 4)
+    if std.f64.abs(score - value) < 0.0001 && score >= 0.0 && score <= r.stars.to_f64() { .Some(score) } else { .None }
+}
+
+/// Puts the behavior on the node just closed, which has the stars and is one stop of `Tab`. `along`
+/// says how many stars are before a place of the node, with a fraction: 2.4 is in the third star.
+/// `said` is the text of the score. A rating that nobody can change is an image.
+pub fn on_rating<Msg>(mut v: ui.View<Msg>, s: Rating, value: Option<f64>, rule: RatingRule, name: str, said: str, along: |f32, f32| -> Option<f32>, send: |RatingEvent| -> Msg) {
+    if rule.access is .Read {
+        v.describe_image(name)
+        v.describe(0, said)
+        return
+    }
+    let entries = rule.entries()
+    let place = rule.place(value)
+    let stop = s.radio.at(entries, place, rule.radio())
+    if rule.access is .Change {
+        v.on_input({ move e =>
+            let at: Option<u64> = if along(e.x, e.y) is .Some(x) { rule.under(x) } else { .None }
+            match e.kind {
+                .Down { button: .Left, .. } => if at is .Some(i) { .Send(send(.Pick(.Focus(i)))) } else { .Pass }
+                .Up { button: .Left } => if at is .Some(i) && s.radio.stop.at == .Some(i) { .Send(send(.Pick(.Press(i)))) } else { .Pass }
+                .Move => {
+                    // Between two stars the last score stays.
+                    let to: Option<f64> = if at is .Some(i) { .Some(rule.score(i)) } else { s.over }
+                    if rule.preview && to != s.over { .Send(send(.Over(at))) } else { .Pass }
+                }
+                .Leave | .Cancel => .Send(send(.Over(.None)))
+                .Key { key, repeat } => {
+                    let does = radio_key(key, e.mods, repeat, stop, rule.rtl)
+                    if does.event is .Some(event) { .Send(send(.Pick(event))) } else if does.takes { .Take } else { .Pass }
+                }
+                .Blur => .Send(send(.Pick(.Leave)))
+                _ => .Pass
+            }
+        })
+    }
+    v.describe_radio(stop is .Some(_) && stop == place)
+    v.describe_label(name)
+    v.describe(if rule.access is .Off { ui.DISABLED } else { 0 }, said)
+}
+
+priv fn RatingRule.each(r: RatingRule) -> u64 { std.num.max(r.parts, 1) }
+
+priv fn RatingRule.entries(r: RatingRule) -> Vec<Entry> { [Entry {} for _ in 0..r.stars * r.each()] }
+
+priv fn RatingRule.radio(r: RatingRule) -> RadioRule { RadioRule { loops: r.loops, rtl: r.rtl, access: r.access } }
+
+priv fn RatingRule.score(r: RatingRule, at: u64) -> f64 { round_to((at + 1).to_f64() / r.each().to_f64(), 4) }
+
+/// The option of a score, if there is one.
+priv fn RatingRule.place(r: RatingRule, value: Option<f64>) -> Option<u64> {
+    let .Some(x) = value else { return .None }
+    let .Some(score) = r.snap(x) else { return .None }
+    let count = std.f64.round(score * r.each().to_f64()).to_u64()
+    if count > 0 { .Some(count - 1) } else { .None }
+}
+
+priv fn RatingRule.under(r: RatingRule, along: f32) -> Option<u64> { if along >= 0.0 && along < r.stars.to_f32() { .Some((along * r.each().to_f32()).to_u64()) } else { .None } }

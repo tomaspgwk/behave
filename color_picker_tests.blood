@@ -1,0 +1,252 @@
+namespace behave
+
+priv const HSV: ColorRule = ColorRule {}
+priv const LCH: ColorRule = ColorRule { edit: .Oklch }
+
+priv fn css(text: str, rule: ColorRule) -> Color { rule.put(parse_color(text) ?? Color.of(.Srgb, 0.0, 0.0, 0.0)) }
+
+/// The application of a picker: it takes each color.
+@derive(Eq, std.Show)
+priv struct Paints { picker: ColorPicker = ColorPicker {}, color: Color, rule: ColorRule = ColorRule {}, kept: Vec<str> = [] }
+
+priv fn paints(text: str, rule: ColorRule) -> Paints { Paints { color: css(text, rule), rule } }
+
+priv fn Paints.does(mut a: Paints, event: ColorEvent) {
+    match a.picker.hear(event, a.color, a.rule) {
+        .Nothing => {}
+        .Set(color) => a.color = color
+        .Keep(color) => {
+            a.color = color
+            a.kept.push(color.hex())
+        }
+    }
+}
+
+priv fn Paints.area(mut a: Paints, event: PadEvent) {
+    let (x, y, _) = a.rule.edit.usual()
+    a.does(.Area { x, y, event })
+}
+
+test "a hue stays when the color goes to grey and comes back" {
+    // Arrange
+    let a = paints("#bf8040", HSV)
+    // Act
+    a.area(.End(false))
+    let grey = a.color.hex()
+    a.area(.End(true))
+    a.does(.Rest)
+    // Assert
+    assert grey == "#bfbfbf" && a.color.hex() == "#bf6000" && a.kept == ["#bf6000"]
+}
+
+test "keys on a line go one step, ten with Shift, and a tenth of the line with Page, and the value is kept one time" {
+    // Arrange
+    let a = paints("#ff0000", HSV)
+    // Act
+    a.does(.Line { channel: .Hue, event: .Step(.Step { up: true, size: .Step }) })
+    a.does(.Line { channel: .Hue, event: .Step(.Step { up: true, size: .Large }) })
+    let steps = a.color.channels()[0]
+    a.does(.Line { channel: .Hue, event: .Page(true) })
+    let quiet = a.kept.is_empty()
+    a.does(.Line { channel: .Hue, event: .Rest })
+    // Assert
+    assert steps == 11.0 && a.color.channels()[0] == 47.0 && quiet && a.kept.len() == 1
+}
+
+test "the line keeps its color when the hue comes back but the color is a different one, and Escape brings back the first one" {
+    // Arrange
+    let a = paints("oklch(0.7 0.1 150)", LCH)
+    let b = paints("#ff0000", HSV)
+    // Act
+    a.does(.Line { channel: .Hue, event: .Step(.Step { up: true, size: .Step }) })
+    a.area(.Press(Spot { x: 0.9, y: 0.7 }))
+    a.area(.Drop)
+    a.does(.Line { channel: .Hue, event: .Step(.Step { up: true, size: .Step }) })
+    a.does(.Line { channel: .Hue, event: .Step(.Step { up: true, size: .Step }) })
+    let hue = a.color.channels()[2]
+    a.does(.Line { channel: .Hue, event: .Rest })
+    b.does(.Line { channel: .Hue, event: .Press { at: 90.0, thumb: .None } })
+    let moved = b.color.channels()[0]
+    b.does(.Line { channel: .Hue, event: .Cancel })
+    // Assert
+    assert hue == 150.0 && a.kept.len() == 2 && moved == 90.0 && b.color == css("#ff0000", HSV) && b.kept.is_empty() && b.picker.from is .None
+}
+
+test "a color of Oklch goes out of the gamut only during the movement" {
+    // Arrange
+    let a = paints("oklch(0.7 0.1 150)", LCH)
+    let free = paints("oklch(0.7 0.1 150)", ColorRule { gamut: .None, ..LCH })
+    // Act
+    a.area(.End(true))
+    let during = (a.color.is_in(.Srgb), a.rule.shown(a.color).is_in(.Srgb))
+    a.does(.Rest)
+    free.area(.End(true))
+    free.does(.Rest)
+    // Assert
+    assert during == (false, true) && a.color.is_in(.Srgb) && a.color.channels()[1] < 0.25 && free.color.channels()[1] == 0.4
+}
+
+test "a text is a color when the person ends it, and a text that is not a color goes away" {
+    // Arrange
+    let a = paints("#000000", HSV)
+    // Act
+    a.does(.Type("rebeccapurple"))
+    let typed = a.picker.text.clone()
+    a.does(.Commit)
+    a.does(.Type("purple-ish"))
+    a.does(.Commit)
+    a.does(.Type("red"))
+    a.does(.Revert)
+    a.does(.Commit)
+    // Assert
+    assert typed == .Some("rebeccapurple") && a.kept == ["#663399"] && a.color.hex() == "#663399" && a.picker.text is .None
+}
+
+test "a number changes one channel, on its step" {
+    // Arrange
+    let a = paints("rgb(10 20 30)", ColorRule { edit: .Srgb })
+    // Act
+    a.does(.Number { channel: .Red, value: 255.4 })
+    a.does(.Number { channel: .Green, value: std.f64.NAN })
+    a.does(.Number { channel: .Blue, value: 30.0 })
+    // Assert
+    assert a.kept == ["#ff141e"]
+}
+
+test "a sample is the present one by its look, also when it is out of the gamut" {
+    // Arrange
+    let blue = css("#0000ff", HSV)
+    let vivid = parse_color("oklch(0.7 0.3 150)") ?? blue
+    let a = paints("#000000", LCH)
+    let samples = [parse_color("#ff0000") ?? blue, parse_color("rgb(0 0 255)") ?? blue]
+    // Act
+    let at = HSV.sample(samples, blue)
+    a.does(.Choose(vivid))
+    let chosen = a.rule.sample([vivid], a.color)
+    // Assert
+    assert at == .Some(1) && chosen == .Some(0) && a.color.is_in(.Srgb)
+}
+
+test "a picker that nobody can change does not change, and a drag stops when it becomes one" {
+    // Arrange
+    let a = paints("#ff0000", HSV)
+    // Act
+    a.area(.Press(Spot { x: 0.5, y: 0.5 }))
+    let held = a.color
+    a.rule = ColorRule { access: .Read }
+    a.area(.Pull(Spot { x: 0.1, y: 0.1 }))
+    a.area(.Pull(Spot { x: 0.2, y: 0.1 }))
+    a.does(.Choose(css("#00ff00", HSV)))
+    a.does(.Number { channel: .Hue, value: 10.0 })
+    a.does(.Line { channel: .Hue, event: .Step(.Most) })
+    // Assert
+    assert held == Color.of(.Hsv, 0.0, 50.0, 50.0) && a.color == held && a.kept.len() == 1 && !a.picker.pad.held
+}
+
+impl ui.App<ColorEvent> for Paints {
+    fn draw(a: Self, mut v: ui.View<ColorEvent>) {
+        v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.row("area", ui.Box { w: .Fixed(100.0), h: .Fixed(100.0) }) { _ => {} }
+            on_color_area(mut v, a.picker, a.color, a.rule, .Saturation, .Brightness, "Tone", "half") { move e => move e }
+            v.row("hue", ui.Box { w: .Fixed(360.0), h: .Fixed(20.0) }) { _ => {} }
+            on_color_line(mut v, a.picker, a.color, a.rule, .Hue, false, 0.0, 10.0, "Hue", "0") { move e => move e }
+        }
+    }
+
+    fn on(mut a: Self, e: ColorEvent, mut _cmds: ui.Cmds<ColorEvent>) { a.does(e) }
+}
+
+test "in the scene, the hand and the keys change the area and the line, and each one keeps its color one time" {
+    // Arrange
+    let d = hand_stage<Paints, ColorEvent>(paints("#ff0000", HSV))
+    // Act
+    d.down(20.0, 60.0)
+    d.pull(50.0, 50.0)
+    d.up(50.0, 50.0)
+    let tone = d.app.color
+    d.key(.Right)
+    d.key(.Right)
+    let quiet = d.app.kept.len()
+    d.key(.Tab)
+    let left = d.app.kept.len()
+    d.key(.PageUp)
+    d.down(120.0, 110.0)
+    d.up(120.0, 110.0)
+    // Assert
+    assert tone == Color.of(.Hsv, 0.0, 50.0, 50.0) && quiet == 1 && left == 2 && d.app.color == Color.of(.Hsv, 120.0, 52.0, 50.0) && d.app.kept.len() >= 3
+}
+
+// Every order of the events of a picker
+
+@derive(Eq, std.Show)
+priv struct PaintsWorld { app: Paints, saved: Color, down: bool, turns: u64 }
+
+impl std.Hash for PaintsWorld { fn hash(w: Self) -> u64 { shown_hash(w) } }
+
+@derive(Eq, std.Show, Copy)
+priv enum PaintsAct { Press, Pull, Drop, Key, Rest, Line, LineRest, Lock }
+
+priv struct PaintsModel { no_settle: bool = false }
+
+impl verify.Named<PaintsAct> for PaintsModel { fn action_name(_m: Self, a: PaintsAct) -> str { std.text.show(a) } }
+
+impl verify.Model<PaintsWorld, PaintsAct> for PaintsModel {
+    fn init(_m: Self, mut out: Vec<PaintsWorld>) {
+        let app = paints("oklch(0.7 0.1 150)", LCH)
+        out.push(PaintsWorld { saved: app.color, app, down: false, turns: 6 })
+    }
+
+    fn actions(_m: Self, w: PaintsWorld, mut out: Vec<PaintsAct>) {
+        if w.turns == 0 { return }
+        if w.down { for a in [PaintsAct.Pull, .Drop] { out.push(a) } } else { for a in [PaintsAct.Press, .Line, .LineRest] { out.push(a) } }
+        for a in [PaintsAct.Key, .Rest, .Lock] { out.push(a) }
+    }
+
+    fn step(m: Self, old: PaintsWorld, a: PaintsAct) -> Option<PaintsWorld> {
+        let w = old.clone()
+        w.turns -= 1
+        let kept = w.app.kept.len()
+        match a {
+            .Press => {
+                w.down = w.app.rule.access is .Change
+                w.app.area(.Press(Spot { x: 0.9, y: 0.7 }))
+            }
+            .Pull => w.app.area(.Pull(Spot { x: 0.1, y: 0.7 }))
+            .Drop => {
+                w.down = false
+                w.app.area(.Drop)
+            }
+            .Key => w.app.area(.End(true))
+            .Rest => if !m.no_settle { w.app.does(.Rest) } else { w.app.picker.from = .None }
+            .Line => w.app.does(.Line { channel: .Hue, event: .Step(.Step { up: true, size: .Step }) })
+            .LineRest => w.app.does(.Line { channel: .Hue, event: .Rest })
+            .Lock => {
+                w.app.rule = ColorRule { access: .Read, ..LCH }
+                w.app.area(.Pull(Spot {}))
+                w.app.does(.Line { channel: .Hue, event: .Rest })
+                w.down = false
+            }
+        }
+        if w.app.kept.len() > kept { w.saved = w.app.color }
+        w.app.kept = []
+        .Some(w)
+    }
+
+    fn check(_m: Self, w: PaintsWorld, mut out: Vec<verify.FailureId>) {
+        let s = w.app.picker
+        let moves = s.from is .Some(_)
+        must(s.pad.held == w.down, "the_area_is_held_only_while_the_button_is_down", mut out)
+        must(moves || w.app.color == w.saved, "a_change_that_ends_is_kept", mut out)
+        must(moves || w.app.color.is_in(.Srgb), "a_color_at_rest_is_in_the_gamut", mut out)
+    }
+}
+
+test "model: a color at rest is kept and in the gamut" {
+    let space = verify.spec<PaintsModel, PaintsWorld, PaintsAct>(PaintsModel {}).explore(.{ name: "color", deadlock: false })
+    assert space.states_len() > 60
+}
+
+test "model: the check finds a picker that forgets the end of a key" {
+    let proof = verify.spec<PaintsModel, PaintsWorld, PaintsAct>(PaintsModel { no_settle: true }).try_explore(.{ name: "color", deadlock: false }).verdict
+    verify.breaks("no_settle", proof, op: .Some("state")).assert_caught()
+}

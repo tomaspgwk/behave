@@ -1,0 +1,7 @@
+/// A control that is on or off.
+namespace behave
+
+/// Makes the node just closed a switch.
+pub fn on_switch<Msg>(mut v: ui.View<Msg>, on: bool, access: ControlUse, label: str, send: |CheckKey| -> Msg) {
+    on_checkbox(mut v, if on { .On } else { .Off }, access, label, "", send)
+}

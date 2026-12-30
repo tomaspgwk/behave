@@ -1,0 +1,232 @@
+namespace behave
+
+priv const PICTURE: CropRule = CropRule { w: 400.0, h: 300.0 }
+
+/// The application of a cropper: the image has two points for each pixel at 800 by 600.
+@derive(Eq, std.Show)
+priv struct Cutter { cropper: ImageCropper = ImageCropper {}, crop: Crop, rule: CropRule, kept: u64 = 0, now: u64 = 0 }
+
+priv fn cutter(rule: CropRule) -> Cutter { Cutter { crop: Crop { area: Area { x: 100.0, y: 100.0, w: 100.0, h: 100.0 } }, rule } }
+
+priv fn Cutter.does(mut a: Cutter, event: CropEvent) {
+    match a.cropper.hear(event, a.crop, a.rule, a.now) {
+        .Nothing => {}
+        .Set(crop) => a.crop = crop
+        .Keep(crop) => {
+            a.crop = crop
+            a.kept += 1
+        }
+    }
+}
+
+test "a wheel keeps its region after it rests" {
+    // Arrange
+    let a = cutter(CropRule { mode: .Frame, ..PICTURE })
+    // Act
+    a.does(.Wheel { by: 1.5, at: Spot { x: 150.0, y: 150.0 } })
+    a.now = 200
+    a.does(.Wheel { by: 1.5, at: Spot { x: 150.0, y: 150.0 } })
+    let wakes = a.cropper.wakes_at()
+    a.now = 499
+    a.does(.Tick)
+    let early = a.kept
+    a.now = 500
+    a.does(.Tick)
+    a.does(.Tick)
+    // Assert
+    assert wakes == .Some(500) && early == 0 && a.kept == 1 && a.crop.area.w < 60.0
+}
+
+test "Escape during a drag brings back the region, and does not keep it again" {
+    // Arrange
+    let a = cutter(PICTURE)
+    // Act
+    a.does(.Press { handle: .Some(.Body), at: Spot {}, scale: 1.0 })
+    a.does(.Pull { at: Spot { x: 20.0, y: 0.0 }, keep: false })
+    let moved = a.crop.area.x
+    a.does(.Cancel)
+    // Assert
+    assert moved == 120.0 && a.crop.area.x == 100.0 && a.kept == 0
+}
+
+test "Escape during a drag does not take back the wheel before it" {
+    // Arrange
+    let a = cutter(CropRule { mode: .Frame, ..PICTURE })
+    // Act
+    a.does(.Wheel { by: 2.0, at: Spot { x: 150.0, y: 150.0 } })
+    let zoomed = a.crop
+    a.does(.Press { handle: .None, at: Spot {}, scale: 1.0 })
+    a.does(.Pull { at: Spot { x: 20.0, y: 0.0 }, keep: false })
+    a.does(.Cancel)
+    // Assert
+    assert a.crop == zoomed && a.kept == 1
+}
+
+test "the line of the zoom keeps its region one time" {
+    // Arrange
+    let a = cutter(CropRule { ratio: 1.0, ..PICTURE })
+    // Act
+    a.does(.ZoomTo(4.0))
+    a.does(.ZoomTo(5.0))
+    let during = a.kept
+    a.does(.Rest)
+    a.does(.Rest)
+    // Assert
+    assert during == 0 && a.kept == 1 && a.rule.zoom_of(a.crop) == 5.0
+}
+
+test "a cropper that goes off stops the drag where it is" {
+    // Arrange
+    let a = cutter(PICTURE)
+    // Act
+    a.does(.Press { handle: .Some(.Se), at: Spot {}, scale: 1.0 })
+    a.does(.Pull { at: Spot { x: 20.0, y: 10.0 }, keep: false })
+    a.rule = CropRule { off: true, ..PICTURE }
+    a.does(.Pull { at: Spot { x: 90.0, y: 90.0 }, keep: false })
+    a.does(.Turn(true))
+    // Assert
+    assert a.crop.area.w == 120.0 && a.crop.area.h == 110.0 && a.kept == 1 && a.crop.turn is .None
+}
+
+impl ui.App<CropEvent> for Cutter {
+    fn draw(a: Self, mut v: ui.View<CropEvent>) {
+        let frame = a.rule.mode is .Frame
+        let place = a.rule.layout(a.crop, Area { w: 800.0, h: 600.0 })
+        v.stack("root", ui.Box { w: .Fixed(800.0), h: .Fixed(600.0) }) { mut v =>
+            if frame {
+                v.rect("view", ui.Box { w: .Fill, h: .Fill })
+                on_crop(mut v, a.cropper, a.crop, a.rule, .None, place, "Photo", "") { e => e }
+            } else {
+                float_at(mut v, "body", place.cut) { mut v =>
+                    v.rect("in", ui.Box { w: .Fill, h: .Fill })
+                    on_crop(mut v, a.cropper, a.crop, a.rule, .Some(.Body), place, "Crop", "") { e => e }
+                }
+                float_at(mut v, "corner", Area { x: place.cut.right() - 5.0, y: place.cut.bottom() - 5.0, w: 10.0, h: 10.0 }) { mut v =>
+                    v.rect("in", ui.Box { w: .Fill, h: .Fill })
+                    on_crop(mut v, a.cropper, a.crop, a.rule, .Some(.Se), place, "Corner", "") { e => e }
+                }
+            }
+        }
+    }
+
+    fn on(mut a: Self, e: CropEvent, mut _cmds: ui.Cmds<CropEvent>) { a.does(e) }
+}
+
+test "in the scene, the hand moves the region and its corner, and Shift keeps the shape" {
+    // Arrange
+    let d = hand_stage<Cutter, CropEvent>(cutter(PICTURE))
+    // Act
+    d.down(300.0, 300.0)
+    d.pull(320.0, 280.0)
+    d.up(320.0, 280.0)
+    let moved = d.app.crop.area
+    d.down(420.0, 380.0)
+    d.host(ui.engine.EV_MOVE, WITH_SHIFT, 460 * 16, 380 * 16)
+    let kept = d.app.kept
+    d.up(460.0, 380.0)
+    // Assert
+    assert moved == Area { x: 110.0, y: 90.0, w: 100.0, h: 100.0 } && kept == 1 && d.app.crop.area == Area { x: 110.0, y: 90.0, w: 120.0, h: 120.0 } && d.app.kept == 2
+}
+
+test "in the scene, the keys move the region, change the zoom and turn the image" {
+    // Arrange
+    let d = hand_stage<Cutter, CropEvent>(cutter(PICTURE))
+    // Act
+    d.key(.Tab)
+    d.key(.Right)
+    d.key(.Down, ui.Mods { shift: true })
+    let moved = d.app.crop.area
+    d.put(.Commit { text: "+" })
+    let smaller = d.app.crop.area.w
+    d.put(.Commit { text: "r" })
+    let turned = d.app.crop.turn
+    d.put(.Commit { text: "R" })
+    // Assert
+    assert moved == Area { x: 101.0, y: 110.0, w: 100.0, h: 100.0 } && smaller == 80.0 && turned is .Right && d.app.crop.turn is .None && d.app.kept == 5
+}
+
+test "in the scene, a frame moves the image below it, and the wheel changes the zoom" {
+    // Arrange
+    let d = hand_stage<Cutter, CropEvent>(cutter(CropRule { mode: .Frame, ..PICTURE }))
+    // Act
+    d.down(400.0, 300.0)
+    d.pull(460.0, 300.0)
+    d.up(460.0, 300.0)
+    let panned = d.app.crop.area.x
+    d.put(.Wheel { x: 400.0, y: 300.0, dx: 0.0, dy: -50.0 })
+    // Assert
+    assert panned == 90.0 && d.app.kept == 1 && d.app.crop.area.w < 70.0 && d.app.cropper.wakes_at() is .Some(_)
+}
+
+// Every order of the events of a cropper
+
+@derive(Eq, std.Show)
+priv struct CutterWorld { app: Cutter, saved: Crop, down: bool, turns: u64 }
+
+impl std.Hash for CutterWorld { fn hash(w: Self) -> u64 { shown_hash(w) } }
+
+@derive(Eq, std.Show, Copy)
+priv enum CutterAct { Does { event: CropEvent }, Wait }
+
+priv struct CutterModel { mode: CropMode, lose_rest: bool = false }
+
+impl verify.Named<CutterAct> for CutterModel { fn action_name(_m: Self, a: CutterAct) -> str { std.text.show(a) } }
+
+impl verify.Model<CutterWorld, CutterAct> for CutterModel {
+    fn init(m: Self, mut out: Vec<CutterWorld>) {
+        let app = cutter(CropRule { mode: m.mode, min_w: 40.0, min_h: 40.0, ..PICTURE })
+        out.push(CutterWorld { saved: app.crop, app, down: false, turns: 5 })
+    }
+
+    fn actions(m: Self, w: CutterWorld, mut out: Vec<CutterAct>) {
+        if w.turns == 0 { return }
+        let handle: Option<ResizeHandle> = if m.mode is .Frame { .None } else { .Some(.Nw) }
+        if w.down {
+            for at in [Spot { x: -900.0, y: 30.0 }, Spot { x: 50.0, y: 900.0 }] { out.push(.Does(.Pull { at, keep: false })) }
+            for e in [CropEvent.Drop, .Cancel] { out.push(.Does(e)) }
+        } else { out.push(.Does(.Press { handle, at: Spot {}, scale: 1.0 })) }
+        for e in [CropEvent.Wheel { by: 2.0, at: Spot { x: 90.0, y: 120.0 } }, .ZoomTo(1.0), .Rest, .Turn(true), .Step { handle: .Body, by: Spot { x: 500.0 } }] { out.push(.Does(e)) }
+        out.push(.Wait)
+    }
+
+    fn step(m: Self, old: CutterWorld, a: CutterAct) -> Option<CutterWorld> {
+        let w = old.clone()
+        w.turns -= 1
+        w.app.kept = 0
+        match a {
+            .Does(event) => {
+                if event is .Press { .. } { w.down = true }
+                if event is .Drop | .Cancel { w.down = false }
+                w.app.does(event)
+            }
+            .Wait => {
+                w.app.now += 300
+                if m.lose_rest { w.app.cropper.from = .None }
+                w.app.does(.Tick)
+            }
+        }
+        if w.app.kept > 0 { w.saved = w.app.crop }
+        .Some(w)
+    }
+
+    fn check(_m: Self, w: CutterWorld, mut out: Vec<verify.FailureId>) {
+        let (s, a) = (w.app.cropper, w.app.crop.area)
+        let shown = w.app.rule.shown(w.app.crop)
+        must(a.x >= 0.0 && a.y >= 0.0 && a.right() <= shown.x && a.bottom() <= shown.y, "the_region_is_in_the_image", mut out)
+        must(a.w >= 40.0 && a.h >= 40.0, "the_region_is_not_too_small", mut out)
+        must(s.held is .Some(_) == w.down, "a_region_is_held_only_while_the_button_is_down", mut out)
+        must(w.down || s.from is .Some(_) || w.app.crop == w.saved, "a_change_that_ends_is_kept", mut out)
+    }
+}
+
+test "model: a region stays in its image, and a change that ends is kept" {
+    for mode in [CropMode.Box, .Frame] {
+        let space = verify.spec<CutterModel, CutterWorld, CutterAct>(CutterModel { mode }).explore(.{ name: "cropper", deadlock: false })
+        assert space.states_len() > 100
+    }
+}
+
+test "model: the check finds a cropper that forgets the wheel" {
+    let proof = verify.spec<CutterModel, CutterWorld, CutterAct>(CutterModel { mode: .Frame, lose_rest: true }).try_explore(.{ name: "cropper", deadlock: false }).verdict
+    verify.breaks("wheel_is_lost", proof, op: .Some("state")).assert_caught()
+}

@@ -1,0 +1,112 @@
+/// The files that a person gives to a form: with the dialog of the system, a drop or a paste. The
+/// application opens the dialog, hears the drop and reads the files. For the button that opens the
+/// dialog, use `on_button`.
+namespace behave
+
+@derive(Eq, std.Show, Copy)
+pub struct FileInput {
+    /// The file with the focus.
+    pub list: Roving = Roving {}
+    /// Files are over the control, and if it can take them.
+    pub drag: Option<bool> = .None
+}
+
+@derive(Eq, std.Show)
+pub struct FileInputRule {
+    /// `most` counts the files that the control has.
+    pub files: FileRules = FileRules {}
+    /// New files join the ones that are there. Without it, a new file takes the place of the old one.
+    pub many: bool = false
+    pub off: bool = false
+    pub rtl: bool = false
+}
+
+@derive(Eq, std.Show)
+pub enum FileInputEvent {
+    /// Files come over the control. `kinds` is the one of `FileRules.takes_drag`.
+    Over { kinds: Vec<str> }
+    /// The files went out, or the hand left them.
+    Out
+    /// A key or the pointer on the list.
+    List { event: RovingEvent }
+    /// The button of a file, or Delete on the file with the focus.
+    Remove { at: u64 }
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum FileInputDone {
+    Nothing
+    /// Take out this file. After the last one, give the focus to the button that opens the dialog.
+    Remove { at: u64, last: bool }
+}
+
+/// What new files do to the ones that are there.
+@derive(Eq, std.Show)
+pub struct FileInputAdd {
+    /// The new files replace the old ones.
+    pub replaces: bool
+    /// The places in the choice of the files that the control takes.
+    pub takes: Vec<u64>
+    pub refused: Vec<FileRefusal>
+}
+
+/// Applies an event. `held` has the names of the files that are there.
+pub fn FileInput.hear(mut s: FileInput, event: FileInputEvent, held: [Entry], rule: FileInputRule) -> FileInputDone {
+    match event {
+        .Over(kinds) => s.drag = if rule.off { .None } else { .Some(rule.room(held.len()).takes_drag(kinds)) }
+        .Out => s.drag = .None
+        .List(event) => { let _ = s.list.hear(event, held, .None, FILE_LIST) }
+        .Remove(at) => {
+            if rule.off || at >= held.len() { return .Nothing }
+            let left = held.len() - 1
+            // The next file takes the focus, or the one before.
+            s.list.relist({ i => if left == 0 { .None } else { .Some(std.num.min(if i > at { i - 1 } else { i }, left - 1)) } })
+            return .Remove { at, last: left == 0 }
+        }
+    }
+    .Nothing
+}
+
+/// The file that has the stop of `Tab`.
+pub fn FileInput.at(s: FileInput, held: [Entry]) -> Option<u64> { s.list.stop(held, .None, FILE_LIST) }
+
+/// Divides new files. `held` is how many are there, and `check` is the one of `FileRules.choose`.
+@inline
+pub fn FileInputRule.add(r: FileInputRule, files: [FileInfo], held: u64, check: |FileInfo, Vec<FileInfo>| -> Option<str>) -> FileInputAdd {
+    if r.off { return FileInputAdd { replaces: false, takes: [], refused: [] } }
+    let choice = r.room(held).choose(files, check)
+    FileInputAdd { replaces: !r.many && !choice.places.is_empty(), takes: choice.places.clone(), refused: choice.refused.clone() }
+}
+
+pub fn FileInputRule.problem(r: FileInputRule, held: u64, required: bool) -> Option<FormProblem> { if required && held == 0 && !r.off { .Some(.Missing) } else { .None } }
+
+/// Puts the behavior on the node just closed, which is the list of the files and one stop of `Tab`.
+/// `at` is the file at a place of that node, and `said` the name of the file `s.at`. The arrows go
+/// between the files, and Delete and Backspace take one out. A button in an entry sends `Remove`.
+pub fn on_file_list<Msg: std.Storable>(mut v: ui.View<Msg>, s: FileInput, held: [Entry], rule: FileInputRule, name: str, said: str, at: |f32, f32| -> Option<u64>, send: |move FileInputEvent| -> Msg) {
+    let stop = s.at(held)
+    if stop is .Some(now) {
+        v.on_input({ move e =>
+            match e.kind {
+                .Down { button: .Left, .. } => if at(e.x, e.y) is .Some(i) { .Send(send(.List(.Focus(i)))) } else { .Pass }
+                .Key { key, .. } => {
+                    if has_command(e.mods) { return .Pass }
+                    if key is .Backspace | .Delete { return if rule.off { .Take } else { .Send(send(.Remove(now))) } }
+                    let Option.Some(step) = roving_key(key, e.mods, RovingRule { rtl: rule.rtl, ..FILE_LIST }) else { return .Pass }
+                    .Send(send(.List(.Go(step))))
+                }
+                _ => .Pass
+            }
+        })
+    }
+    v.describe_label(name)
+    v.describe(0, said)
+}
+
+priv const FILE_LIST: RovingRule = RovingRule { axis: .Both }
+
+/// The rules for the next files.
+fn FileInputRule.room(r: FileInputRule, held: u64) -> FileRules {
+    let most: Option<u64> = if !r.many { .Some(1) } else if r.files.most is .Some(most) { .Some(if most > held { most - held } else { 0 }) } else { .None }
+    FileRules { most, ..r.files.clone() }
+}

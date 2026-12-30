@@ -1,0 +1,199 @@
+/// A time line of spans in a tree, with a row for each one: the requests of a page, the parts of a
+/// job. The rows and their cells are one stop of `Tab`. `waterfall_time.blood` has the axis.
+namespace behave
+
+@derive(Eq, std.Hash, std.Show)
+pub struct Waterfall {
+    /// The row with the focus, as its place in the nodes of the tree.
+    pub row: Option<u64> = .None
+    /// The cell of the row with the focus, from 1. Zero: the row.
+    pub cell: u64 = 0
+    pub typeahead: Typeahead = Typeahead {}
+}
+
+@derive(Eq, std.Show, Copy)
+pub struct WaterfallRule {
+    /// The cells that a row has.
+    pub cells: u64
+    /// How many rows Page Up and Page Down go: the ones that show, less one.
+    pub page: u64 = 10
+    pub rtl: bool = false
+}
+
+/// What is at a place of the time line.
+@derive(Eq, std.Show, Copy)
+pub struct WaterfallSpot {
+    pub row: u64
+    /// Zero: the row, and not a cell.
+    pub cell: u64 = 0
+    /// The arrow that shows and hides the spans below.
+    pub arrow: bool = false
+}
+
+@derive(Eq, std.Show)
+pub enum WaterfallEvent {
+    Go { step: GridStep }
+    Focus { spot: WaterfallSpot }
+    /// The hand left the same row where it pressed.
+    Press { spot: WaterfallSpot }
+    Enter
+    /// It presses the row, or it is a letter of a search.
+    Space
+    Type { text: str }
+    /// The application shows a row: the spans above it open, and it gets the focus.
+    Reveal { row: u64 }
+}
+
+/// What the application must do. More than one is possible.
+@derive(Eq, std.Show)
+pub struct WaterfallDone {
+    /// Put this row in view.
+    pub show: Option<u64> = .None
+    /// The new selected span.
+    pub value: Option<u64> = .None
+    /// The new open spans.
+    pub open: Option<Vec<u64>> = .None
+}
+
+/// Applies an event. `open` has the spans that show the ones below them, and `value` is the
+/// selected one.
+pub fn Waterfall.hear(mut s: Waterfall, event: WaterfallEvent, tree: TreeData, open: [u64], value: Option<u64>, rule: WaterfallRule, now_ms: u64) -> WaterfallDone {
+    if event is .Reveal(row) {
+        if row >= tree.nodes.len() { return WaterfallDone {} }
+        let closed = [i for i in tree.ancestors(row) if !waterfall_has(open, i)]
+        s.row = .Some(row)
+        s.cell = 0
+        if closed.is_empty() { return WaterfallDone { show: .Some(row) } }
+        let next = open.to_vec()
+        next.append_copy(closed)
+        return WaterfallDone { show: .Some(row), open: .Some(move next) }
+    }
+    let shown = tree.visible(open)
+    let Option.Some(row) = s.stop(tree, open, value) else { return WaterfallDone {} }
+    if s.row != .Some(row) {
+        s.row = .Some(row)
+        s.cell = 0
+    }
+    match event {
+        .Go(step) => s.go(step, row, tree, shown, open, rule)
+        .Focus(spot) => {
+            if !waterfall_has(shown, spot.row) { return WaterfallDone {} }
+            s.row = .Some(spot.row)
+            s.cell = if spot.arrow { 0 } else { std.num.min(spot.cell, rule.cells) }
+            WaterfallDone {}
+        }
+        .Press(spot) => {
+            if !waterfall_has(shown, spot.row) { return WaterfallDone {} }
+            if spot.arrow { waterfall_toggle(tree, open, spot.row) } else { waterfall_pick(spot.row, value) }
+        }
+        .Enter => waterfall_pick(row, value)
+        .Space => if s.typeahead.active(now_ms) { s.typed(" ", row, tree, shown, now_ms) } else { waterfall_pick(row, value) }
+        .Type(text) => s.typed(text, row, tree, shown, now_ms)
+        .Reveal(_) => WaterfallDone {}
+    }
+}
+
+/// The row that has the stop of `Tab`. When a span above it closes, the stop goes to that span.
+pub fn Waterfall.stop(s: Waterfall, tree: TreeData, open: [u64], value: Option<u64>) -> Option<u64> {
+    if s.row is .Some(row) && row < tree.nodes.len() {
+        for i in tree.ancestors(row) { if !waterfall_has(open, i) { return .Some(i) } }
+        return .Some(row)
+    }
+    if value is .Some(row) && row < tree.nodes.len() {
+        let hidden = false
+        for i in tree.ancestors(row) { hidden = hidden || !waterfall_has(open, i) }
+        if !hidden { return .Some(row) }
+    }
+    let tops = tree.children(.None)
+    if tops.is_empty() { .None } else { .Some(tops[0]) }
+}
+
+/// Follows the rows after the data changes. `place` says where a span is now.
+pub fn Waterfall.relist(mut s: Waterfall, place: |u64| -> Option<u64>) {
+    if s.row is .Some(row) { s.row = place(row) }
+    if s.row is .None { s.cell = 0 }
+}
+
+/// Puts the behavior on the node just closed, which has the rows. `at` says what is at a place of
+/// that node. `said` is the text of the row or the cell with the focus: for a bar, when its span
+/// starts and how long it is. The rows MUST NOT have a click of their own.
+pub fn on_waterfall<Msg: std.Storable>(mut v: ui.View<Msg>, s: Waterfall, name: str, said: str, at: |f32, f32| -> Option<WaterfallSpot>, send: |move WaterfallEvent| -> Msg) {
+    v.on_input({ move e =>
+        match e.kind {
+            .Down { button: .Left, .. } => if at(e.x, e.y) is .Some(spot) { .Send(send(.Focus(spot))) } else { .Pass }
+            .Up { button: .Left } => {
+                let spot = at(e.x, e.y)
+                if spot is .Some(spot) && s.row == .Some(spot.row) { .Send(send(.Press(spot))) } else { .Pass }
+            }
+            .Key { key, .. } => {
+                if !has_command(e.mods) && key is .Enter { return .Send(send(.Enter)) }
+                if !has_command(e.mods) && key is .Space { return .Send(send(.Space)) }
+                if grid_key(key, e.mods) is .Some(step) { .Send(send(.Go(step))) } else { .Pass }
+            }
+            .Text { text } => .Send(send(.Type(text.clone())))
+            _ => .Pass
+        }
+    })
+    v.describe_label(name)
+    v.describe(0, said)
+}
+
+priv fn Waterfall.go(mut s: Waterfall, step: GridStep, row: u64, tree: TreeData, shown: [u64], open: [u64], rule: WaterfallRule) -> WaterfallDone {
+    let at: u64 = 0
+    for i in 0..shown.len() { if shown[i] == row { at = i } }
+    let last = shown.len() - 1
+    let to = match step {
+        .Down => std.num.min(at + 1, last)
+        .Up => at.saturating_sub(1)
+        .PageDown => std.num.min(at + rule.page, last)
+        .PageUp => at.saturating_sub(rule.page)
+        .First => 0u64
+        .Last => last
+        .RowStart | .RowEnd => {
+            if s.cell > 0 {
+                s.cell = if step is .RowStart { 1 } else { rule.cells }
+                return WaterfallDone {}
+            }
+            if step is .RowStart { 0u64 } else { last }
+        }
+        .Left | .Right => return if (step is .Right) != rule.rtl { s.enter(row, tree, open, rule) } else { s.leave(row, tree, open) }
+    }
+    s.row = .Some(shown[to])
+    WaterfallDone { show: .Some(shown[to]) }
+}
+
+/// Forward: opens the row, or goes to its next cell.
+priv fn Waterfall.enter(mut s: Waterfall, row: u64, tree: TreeData, open: [u64], rule: WaterfallRule) -> WaterfallDone {
+    if s.cell == 0 && tree.is_branch(row) && !waterfall_has(open, row) { return waterfall_toggle(tree, open, row) }
+    s.cell = std.num.min(s.cell + 1, rule.cells)
+    WaterfallDone {}
+}
+
+/// Back: goes to the cell before, to the row, closes it, or goes to the row that has it.
+priv fn Waterfall.leave(mut s: Waterfall, row: u64, tree: TreeData, open: [u64]) -> WaterfallDone {
+    if s.cell > 0 {
+        s.cell -= 1
+        return WaterfallDone {}
+    }
+    if waterfall_has(open, row) { return waterfall_toggle(tree, open, row) }
+    let Option.Some(up) = tree.parent(row) else { return WaterfallDone {} }
+    s.row = .Some(up)
+    WaterfallDone { show: .Some(up) }
+}
+
+priv fn Waterfall.typed(mut s: Waterfall, text: str, row: u64, tree: TreeData, shown: [u64], now_ms: u64) -> WaterfallDone {
+    let found = s.typeahead.hear_in(text, [n.entry.clone() for n in tree.nodes], shown, .Some(row), now_ms)
+    let Option.Some(to) = found else { return WaterfallDone {} }
+    s.row = .Some(to)
+    s.cell = 0
+    WaterfallDone { show: .Some(to) }
+}
+
+priv fn waterfall_pick(row: u64, value: Option<u64>) -> WaterfallDone { if value == .Some(row) { WaterfallDone {} } else { WaterfallDone { value: .Some(row) } } }
+
+priv fn waterfall_toggle(tree: TreeData, open: [u64], row: u64) -> WaterfallDone { if tree.is_branch(row) { WaterfallDone { open: .Some(selection_toggle(open, row)) } } else { WaterfallDone {} } }
+
+priv fn waterfall_has(all: [u64], i: u64) -> bool {
+    for x in all { if x == i { return true } }
+    false
+}

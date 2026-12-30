@@ -1,0 +1,8 @@
+namespace behave
+
+test "a task is unknown, going or done" {
+    // Act
+    let seen = [progress_status(.None, 10.0), progress_status(.Some(0.0), 10.0), progress_status(.Some(9.9), 10.0), progress_status(.Some(12.0), 10.0)]
+    // Assert
+    assert seen == [ProgressStatus.Unknown, .Going, .Going, .Done]
+}

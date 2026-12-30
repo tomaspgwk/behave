@@ -1,0 +1,78 @@
+/// A button whose action takes time: the presses during it do nothing, and the focus stays.
+namespace behave
+
+/// A shorter action ends before a screen reader needs to hear of it.
+priv const BUTTON_SAY_MS: u64 = 1000
+
+@derive(Eq, std.Hash, std.Show, Copy)
+pub struct Button {
+    /// When the action that runs now started.
+    pub since_ms: Option<u64> = .None
+    pub said: bool = false
+    /// The last action failed. The application keeps the error.
+    pub failed: bool = false
+}
+
+@derive(Eq, std.Hash, std.Show, Copy)
+pub enum ButtonOff {
+    On
+    Off
+    /// It does nothing, but gets the focus: it can lose its use with the focus in it, or say why it is off.
+    WithFocus
+}
+
+@derive(Eq, std.Hash, std.Show, Copy)
+pub enum ButtonEvent {
+    Press
+    /// The action that `Run` started continues.
+    Wait
+    /// The action ended.
+    Settle { failed: bool }
+    Tick
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum ButtonDone {
+    Nothing
+    /// Run the action. If it does not end at once, send `Wait`, and `Settle` when it ends.
+    Run
+    /// Tell a screen reader that the action still runs.
+    Say
+}
+
+pub fn Button.hear(mut s: Button, event: ButtonEvent, off: ButtonOff, now_ms: u64) -> ButtonDone {
+    match event {
+        .Press => {
+            if !(off is .On) || s.is_busy() { return .Nothing }
+            s.failed = false
+            .Run
+        }
+        .Wait => {
+            if !s.is_busy() { s = Button { since_ms: .Some(now_ms) } }
+            .Nothing
+        }
+        .Settle(failed) => {
+            s = Button { failed }
+            .Nothing
+        }
+        .Tick => {
+            let .Some(at) = s.wakes_at() else { return .Nothing }
+            if now_ms < at { return .Nothing }
+            s.said = true
+            .Say
+        }
+    }
+}
+
+pub fn Button.is_busy(s: Button) -> bool { s.since_ms is .Some(_) }
+
+/// When the state needs a `Tick`.
+pub fn Button.wakes_at(s: Button) -> Option<u64> { if s.since_ms is .Some(at) && !s.said { .Some(at + BUTTON_SAY_MS) } else { .None } }
+
+/// Makes the open container, or the node just closed, the button. `said` is why it does nothing now,
+/// for a screen reader, or an empty text.
+pub fn on_button<Msg>(mut v: ui.View<Msg>, off: ButtonOff, label: str, said: str, send: |ButtonEvent| -> Msg) {
+    if !(off is .Off) { v.on_click(send(.Press)) }
+    v.describe_label(label)
+    v.describe(if off is .Off { ui.DISABLED } else { 0 }, said)
+}

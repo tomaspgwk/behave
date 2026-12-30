@@ -1,0 +1,161 @@
+/// Where a region can be on an image, and where the image and the region are on the screen.
+namespace behave
+
+@derive(Eq, std.Hash, std.Show, Copy)
+pub enum CropMode {
+    /// The region moves over the image, which shows complete.
+    Box
+    /// The region stays still, and the image moves and grows below it, as for the photo of a person.
+    Frame
+}
+
+@derive(Eq, std.Show, Copy)
+pub struct CropRule {
+    /// The size of the image in pixels, before a turn.
+    pub w: f32
+    pub h: f32
+    pub mode: CropMode = .Box
+    /// The width for each pixel of height. Zero: free, and Shift keeps the shape that the region has.
+    pub ratio: f32 = 0.0
+    pub min_w: f32 = 1.0
+    pub min_h: f32 = 1.0
+    /// The largest zoom. With 1, the region is as large as the image permits.
+    pub zoom: f32 = 10.0
+    pub off: bool = false
+}
+
+/// In the points of the node that has the image. `scale` is how many points a pixel has.
+@derive(Eq, std.Show, Copy)
+pub struct CropLayout { pub scale: f32, pub image: Area, pub cut: Area }
+
+/// The first region, in the middle: the largest in a frame, and less in a box, to show its edges.
+pub fn CropRule.start(r: CropRule) -> Crop {
+    let shown = Spot { x: r.w, y: r.h }
+    let (full, min) = (largest_crop(shown, r.ratio), r.least(shown, r.ratio))
+    let part = if r.mode is .Frame { 1.0 } else { std.f32.min(1.0, std.f32.max(0.8, std.f32.max(min.x / full.x, min.y / full.y))) }
+    r.pixels(Crop { area: centered_crop(full.times(part), shown.times(0.5), shown) })
+}
+
+/// How many times the largest region is larger than this one.
+pub fn CropRule.zoom_of(r: CropRule, c: Crop) -> f32 {
+    let shown = r.shown(c)
+    std.f32.min(shown.x / c.area.w, shown.y / c.area.h)
+}
+
+/// The region at a zoom. The pixel `at` stays where it is on the screen, or the middle.
+pub fn CropRule.zoomed(r: CropRule, c: Crop, zoom: f32, at: Option<Spot>) -> Crop {
+    let shown = r.shown(c)
+    let ratio = if r.ratio > 0.0 { r.ratio } else { c.area.w / c.area.h }
+    let (full, least) = (largest_crop(shown, ratio), r.least(shown, ratio))
+    let most = std.f32.max(1.0, std.f32.min(full.x / least.x, full.y / least.y))
+    let size = full.times(1.0 / std.f32.clamp(zoom, 1.0, most))
+    let p = at ?? c.area.middle()
+    r.pixels(Crop { area: Area { x: p.x - (p.x - c.area.x) * size.x / c.area.w, y: p.y - (p.y - c.area.y) * size.y / c.area.h, w: size.x, h: size.y }, ..c })
+}
+
+/// The region after a quarter of a turn of the image. The region turns too, but with a ratio it
+/// keeps its shape and its zoom.
+pub fn CropRule.turned(r: CropRule, c: Crop, right: bool) -> Crop {
+    let (shown, a) = (r.shown(c), c.area)
+    let area = if right { Area { x: shown.y - a.y - a.h, y: a.x, w: a.h, h: a.w } } else { Area { x: a.y, y: shown.x - a.x - a.w, w: a.h, h: a.w } }
+    // The mirror of one axis is on the other one after the turn.
+    let next = Crop { area, turn: c.turn.next(right), flip_x: c.flip_y, flip_y: c.flip_x }
+    if r.ratio > 0.0 { r.about_middle(next, r.zoom_of(c)) } else { r.pixels(next) }
+}
+
+/// The region after a mirror of the image from left to right, or from top to bottom.
+pub fn CropRule.flipped(r: CropRule, c: Crop, across: bool) -> Crop {
+    let shown = r.shown(c)
+    if across { Crop { area: Area { x: shown.x - c.area.x - c.area.w, ..c.area }, flip_x: !c.flip_x, ..c } } else { Crop { area: Area { y: shown.y - c.area.y - c.area.h, ..c.area }, flip_y: !c.flip_y, ..c } }
+}
+
+/// The region after the ratio of the rule changes: the same zoom, on the same middle.
+pub fn CropRule.fitted(r: CropRule, c: Crop) -> Crop { if r.has_shape(c.area) { c } else { r.about_middle(c, r.zoom_of(c)) } }
+
+/// A region from another place, in the limits of the rule.
+pub fn CropRule.limited(r: CropRule, c: Crop) -> Crop {
+    let shown = r.shown(c)
+    let (least, most) = (r.least(shown, r.ratio), largest_crop(shown, r.ratio))
+    let good = r.has_shape(c.area)
+    let w = std.f32.max(least.x, std.f32.min(if good { c.area.w } else { std.f32.min(c.area.w, c.area.h * r.ratio) }, most.x))
+    let h = if r.ratio > 0.0 && !(good && w == c.area.w) { w / r.ratio } else { std.f32.max(least.y, std.f32.min(c.area.h, most.y)) }
+    r.pixels(Crop { area: Area { w, h, ..c.area }, ..c })
+}
+
+/// The region after a handle moves `by` pixels, or all of it with `Body`. `keep` holds its shape.
+pub fn CropRule.pulled(r: CropRule, c: Crop, handle: ResizeHandle, by: Spot, keep: bool) -> Crop {
+    let shown = r.shown(c)
+    let ratio = if r.ratio > 0.0 || !keep { r.ratio } else { c.area.w / c.area.h }
+    let least = r.least(shown, ratio)
+    let rules = ResizeRules { min_w: least.x, min_h: least.y, ratio, bounds: .Some(Area { w: shown.x, h: shown.y }) }
+    r.pixels(Crop { area: resized(c.area, handle, by, rules), ..c })
+}
+
+/// The places on the screen. A box shows all the image in `space`, and a frame shows the region as
+/// large as it can be there.
+pub fn CropRule.layout(r: CropRule, c: Crop, space: Area) -> CropLayout {
+    let shown = r.shown(c)
+    let middle = space.middle()
+    if r.mode is .Frame {
+        let size = largest_crop(Spot { x: space.w, y: space.h }, if r.ratio > 0.0 { r.ratio } else { c.area.w / c.area.h })
+        let scale = size.x / c.area.w
+        let cut = Area { x: middle.x - size.x / 2.0, y: middle.y - size.y / 2.0, w: size.x, h: size.y }
+        return CropLayout { scale, cut, image: Area { x: cut.x - c.area.x * scale, y: cut.y - c.area.y * scale, w: shown.x * scale, h: shown.y * scale } }
+    }
+    let scale = std.f32.min(space.w / shown.x, space.h / shown.y)
+    let size = shown.times(scale)
+    let image = Area { x: middle.x - size.x / 2.0, y: middle.y - size.y / 2.0, w: size.x, h: size.y }
+    CropLayout { scale, image, cut: Area { x: image.x + c.area.x * scale, y: image.y + c.area.y * scale, w: c.area.w * scale, h: c.area.h * scale } }
+}
+
+/// The size of the image after the turn of the region.
+fn CropRule.shown(r: CropRule, c: Crop) -> Spot {
+    let (x, y) = c.turn.size(r.w, r.h)
+    Spot { x, y }
+}
+
+/// The smallest region, for its least size and for the largest zoom.
+fn CropRule.least(r: CropRule, shown: Spot, ratio: f32) -> Spot {
+    let most = std.f32.max(1.0, r.zoom)
+    let (w, h) = (std.f32.max(1.0, r.min_w), std.f32.max(1.0, r.min_h))
+    if ratio <= 0.0 { return Spot { x: std.f32.max(w, shown.x / most), y: std.f32.max(h, shown.y / most) } }
+    let wide = std.f32.max(std.f32.max(w, h * ratio), largest_crop(shown, ratio).x / most)
+    Spot { x: wide, y: wide / ratio }
+}
+
+priv fn CropTurn.next(t: CropTurn, right: bool) -> CropTurn {
+    match t {
+        .None => if right { .Right } else { .Left }
+        .Right => if right { .Half } else { .None }
+        .Half => if right { .Left } else { .Right }
+        .Left => if right { .None } else { .Half }
+    }
+}
+
+/// A region on whole pixels has the ratio with an error of one pixel.
+priv fn CropRule.has_shape(r: CropRule, a: Area) -> bool { r.ratio <= 0.0 || std.f32.abs(a.w / r.ratio - a.h) <= 1.0 }
+
+priv fn CropRule.about_middle(r: CropRule, c: Crop, zoom: f32) -> Crop {
+    let shown = r.shown(c)
+    let full = largest_crop(shown, r.ratio)
+    let size = full.times(1.0 / std.f32.max(1.0, std.f32.min(zoom, full.x / r.least(shown, r.ratio).x)))
+    r.pixels(Crop { area: centered_crop(size, c.area.middle(), shown), ..c })
+}
+
+/// The region on whole pixels, in the image.
+priv fn CropRule.pixels(r: CropRule, c: Crop) -> Crop {
+    let shown = r.shown(c)
+    let (w, h) = (std.f32.max(1.0, std.f32.round(c.area.w)), std.f32.max(1.0, std.f32.round(c.area.h)))
+    Crop { area: Area { x: crop_place(std.f32.round(c.area.x), shown.x - w), y: crop_place(std.f32.round(c.area.y), shown.y - h), w, h }, ..c }
+}
+
+/// The largest region of a shape in the image.
+priv fn largest_crop(shown: Spot, ratio: f32) -> Spot {
+    if ratio <= 0.0 { return shown }
+    let w = std.f32.min(shown.x, shown.y * ratio)
+    Spot { x: w, y: w / ratio }
+}
+
+priv fn centered_crop(size: Spot, middle: Spot, shown: Spot) -> Area { Area { x: crop_place(middle.x - size.x / 2.0, shown.x - size.x), y: crop_place(middle.y - size.y / 2.0, shown.y - size.y), w: size.x, h: size.y } }
+
+priv fn crop_place(at: f32, most: f32) -> f32 { std.f32.max(0.0, std.f32.min(at, most)) }

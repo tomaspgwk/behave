@@ -34,7 +34,12 @@ pub enum FileReason {
 pub struct FileRefusal { pub file: FileInfo, pub reasons: Vec<FileReason> }
 
 @derive(Eq, std.Show)
-pub struct FileChoice { pub accepted: Vec<FileInfo> = [], pub refused: Vec<FileRefusal> = [] }
+pub struct FileChoice {
+    pub accepted: Vec<FileInfo> = []
+    /// The place of each accepted file in the choice, thus the application finds its own data.
+    pub places: Vec<u64> = []
+    pub refused: Vec<FileRefusal> = []
+}
 
 /// The entries of a list as "image/*, .PDF".
 pub fn accept_list(text: str) -> Vec<str> { [std.text.lower(t.trim()) for t in text.split(",") if t.trim().len() > 0] }
@@ -45,11 +50,15 @@ pub fn accept_list(text: str) -> Vec<str> { [std.text.lower(t.trim()) for t in t
 @inline
 pub fn FileRules.choose(r: FileRules, files: [FileInfo], check: |FileInfo, Vec<FileInfo>| -> Option<str>) -> FileChoice {
     let out = FileChoice {}
-    for file in files {
+    for i in 0..files.len() {
+        let file = files[i]
         let reasons = r.reasons(file)
         if reasons.len() == 0 { if check(file, out.accepted) is .Some(text) { reasons.push(.Other { text: text.clone() }) } }
         if reasons.len() == 0 && r.most is .Some(most) && out.accepted.len() >= most { reasons.push(.TooMany) }
-        if reasons.len() == 0 { out.accepted.push(file.clone()) } else { out.refused.push(FileRefusal { file: file.clone(), reasons: move reasons }) }
+        if reasons.len() == 0 {
+            out.accepted.push(file.clone())
+            out.places.push(i)
+        } else { out.refused.push(FileRefusal { file: file.clone(), reasons: move reasons }) }
     }
     out
 }

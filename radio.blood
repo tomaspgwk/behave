@@ -1,0 +1,100 @@
+/// A group of options of which a person checks one. An arrow goes to an option and checks it.
+namespace behave
+
+@derive(Eq, std.Show, Copy)
+pub struct Radio {
+    /// The option with the focus.
+    pub stop: Roving = Roving {}
+}
+
+@derive(Eq, std.Show, Copy)
+pub struct RadioRule {
+    /// An arrow after the last option goes to the first one.
+    pub loops: bool = true
+    pub rtl: bool = false
+    pub access: ControlUse = .Change
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum RadioEvent {
+    Step { next: bool }
+    Focus { at: u64 }
+    Press { at: u64 }
+    /// Enter sends the form of the group.
+    Submit
+    /// The focus goes out of the group.
+    Leave
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum RadioDone { Nothing, Check { at: u64 }, Submit }
+
+/// Applies an event. `value` is the option that is checked.
+pub fn Radio.hear(mut s: Radio, event: RadioEvent, entries: [Entry], value: Option<u64>, rule: RadioRule) -> RadioDone {
+    let to: Option<u64> = match event {
+        .Step(next) => {
+            let from = s.at(entries, value, rule)
+            s.rove(.Go(if next { .Next } else { .Back }), entries, value, rule)
+            if s.stop.at == from { Option.None } else { s.stop.at }
+        }
+        .Focus(at) => {
+            s.rove(.Focus(at), entries, value, rule)
+            .None
+        }
+        .Press(at) => if s.stop.hear(.Press(at), entries, value, rule.roving()) is .Press(at) { .Some(at) } else { .None }
+        .Submit => return .Submit
+        .Leave => {
+            s.rove(.Leave, entries, value, rule)
+            .None
+        }
+    }
+    if to is .Some(at) && rule.access is .Change && to != value { .Check(at) } else { .Nothing }
+}
+
+/// The option where `Tab` goes: the one with the focus, then the checked one, then the first one
+/// that is on.
+pub fn Radio.at(s: Radio, entries: [Entry], value: Option<u64>, rule: RadioRule) -> Option<u64> { s.stop.stop(entries, value, rule.roving()) }
+
+/// Puts the group on the node just closed, which is one stop of `Tab`. `at` is the option at a place
+/// of that node. `said` is the text of `Radio.at`. Draw the ring of the focus on that option.
+pub fn on_radio<Msg>(mut v: ui.View<Msg>, s: Radio, entries: [Entry], value: Option<u64>, rule: RadioRule, name: str, said: str, at: |f32, f32| -> Option<u64>, send: |RadioEvent| -> Msg) {
+    let stop = s.at(entries, value, rule)
+    if !(rule.access is .Off) && stop is .Some(_) {
+        v.on_input({ move e =>
+            match e.kind {
+                .Down { button: .Left, .. } => if at(e.x, e.y) is .Some(i) { .Send(send(.Focus(i))) } else { .Pass }
+                .Up { button: .Left } => if at(e.x, e.y) is .Some(i) && s.stop.at == .Some(i) { .Send(send(.Press(i))) } else { .Pass }
+                .Key { key, repeat } => radio_reply(radio_key(key, e.mods, repeat, stop, rule.rtl), send)
+                .Blur => .Send(send(.Leave))
+                _ => .Pass
+            }
+        })
+    }
+    v.describe_radio(stop is .Some(_) && stop == value)
+    v.describe_label(name)
+    v.describe(match rule.access { .Change => 0, .Read => ui.READ_ONLY, .Off => ui.DISABLED }, said)
+}
+
+/// What a key asks of a group. Without an event it can still be a key that the group keeps.
+@derive(Copy)
+struct RadioKey { event: Option<RadioEvent> = .None, takes: bool = false }
+
+priv fn radio_key(key: ui.KeyIn, mods: ui.Mods, repeat: bool, stop: Option<u64>, rtl: bool) -> RadioKey {
+    if has_command(mods) { return RadioKey {} }
+    if check_key(key, false) is .Some(does) {
+        if repeat { return RadioKey { takes: true } }
+        return RadioKey { event: match does { .Submit => .Some(.Submit), .Press => if stop is .Some(at) { .Some(.Press(at)) } else { .None } }, takes: true }
+    }
+    if mods.shift { return RadioKey {} }
+    match roving_key(key, mods, RovingRule { axis: .Both, rtl }) {
+        .Some(.Next) => RadioKey { event: .Some(.Step(true)) }
+        .Some(.Back) => RadioKey { event: .Some(.Step(false)) }
+        _ => RadioKey {}
+    }
+}
+
+priv fn radio_reply<Msg>(key: RadioKey, send: |RadioEvent| -> Msg) -> ui.Reply<Msg> { if key.event is .Some(event) { .Send(send(event)) } else if key.takes { .Take } else { .Pass } }
+
+priv fn RadioRule.roving(r: RadioRule) -> RovingRule { RovingRule { axis: .Both, loops: r.loops, remember: false, rtl: r.rtl } }
+
+priv fn Radio.rove(mut s: Radio, event: RovingEvent, entries: [Entry], value: Option<u64>, rule: RadioRule) { let _ = s.stop.hear(event, entries, value, rule.roving()) }

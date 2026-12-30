@@ -1,0 +1,156 @@
+namespace behave
+
+priv fn plans(off: [bool]) -> Vec<Entry> { [Entry { off: o } for o in off] }
+
+test "an arrow checks the next option that is on, and goes around the ends" {
+    // Arrange
+    let (s, end) = (Radio {}, Radio {})
+    let all = plans([false, true, false])
+    // Act
+    let first = s.hear(.Step(true), all, .Some(0), RadioRule {})
+    let around = s.hear(.Step(true), all, .Some(2), RadioRule {})
+    let stays = end.hear(.Step(true), all, .Some(2), RadioRule { loops: false })
+    // Assert
+    assert first == .Check(2) && around == .Check(0) && stays is .Nothing
+}
+
+test "a press checks an option that is on, and a second press does nothing" {
+    // Arrange
+    let s = Radio {}
+    let all = plans([false, true, false])
+    // Act
+    let seen = [s.hear(.Press(2), all, .None, RadioRule {}), s.hear(.Press(2), all, .Some(2), RadioRule {}), s.hear(.Press(1), all, .Some(2), RadioRule {})]
+    // Assert
+    assert seen == [.Check(2), .Nothing, .Nothing]
+}
+
+test "in a group that a person can only read, the focus goes and the value stays, until the focus leaves" {
+    // Arrange
+    let s = Radio {}
+    let all = plans([false, false, false])
+    let rule = RadioRule { access: .Read }
+    // Act
+    let step = s.hear(.Step(false), all, .Some(1), rule)
+    let press = s.hear(.Press(0), all, .Some(1), rule)
+    let at = s.at(all, .Some(1), rule)
+    let _ = s.hear(.Leave, all, .Some(1), rule)
+    // Assert
+    assert step is .Nothing && press is .Nothing && at == .Some(0) && s.at(all, .Some(1), rule) == .Some(1)
+}
+
+priv struct RadioApp { radio: Radio = Radio {}, entries: Vec<Entry>, value: Option<u64> = .None, rule: RadioRule = RadioRule {}, checks: u64 = 0, sent: u64 = 0 }
+
+impl ui.App<RadioEvent> for RadioApp {
+    fn draw(a: Self, mut v: ui.View<RadioEvent>) {
+        v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.row("plans", ui.Box { w: .Fixed(120.0), h: .Fixed(20.0) }) { _ => {} }
+            let n = a.entries.len()
+            on_radio(mut v, a.radio, a.entries, a.value, a.rule, "Plan", "Free", { x, _y => if x >= 0.0 && x < 40.0 * n.to_f32() { .Some((x / 40.0).to_u64()) } else { .None } }) { e => e }
+            v.button("after", "After", .Submit)
+        }
+    }
+
+    fn on(mut a: Self, e: RadioEvent, mut _cmds: ui.Cmds<RadioEvent>) {
+        match a.radio.hear(e, a.entries, a.value, a.rule) {
+            .Nothing => {}
+            .Check(at) => {
+                a.value = .Some(at)
+                a.checks += 1
+            }
+            .Submit => a.sent += 1
+        }
+    }
+}
+
+test "in the scene, a press and the arrows check, Space checks the first one, and Enter sends the form" {
+    // Arrange
+    let d = hand_stage<RadioApp, RadioEvent>(RadioApp { entries: plans([false, false, true]) })
+    // Act
+    d.key(.Tab)
+    d.key(.Space)
+    let first = d.app.value
+    d.key(.Right)
+    let second = d.app.value
+    d.key(.Down)
+    let around = d.app.value
+    d.key(.Right, ui.Mods { shift: true })
+    d.key(.Enter)
+    d.down(50.0, 10.0)
+    let held = d.app.value
+    d.up(50.0, 10.0)
+    d.down(90.0, 10.0)
+    d.up(90.0, 10.0)
+    // Assert
+    assert first == .Some(0) && second == .Some(1) && around == .Some(0) && d.app.sent == 1 && held == .Some(0) && d.app.value == .Some(1) && d.app.checks == 4
+}
+
+test "in the scene, from right to left the left arrow goes forward, and a group that is off has no focus" {
+    // Arrange
+    let d = hand_stage<RadioApp, RadioEvent>(RadioApp { entries: plans([false, false, false]), value: .Some(1), rule: RadioRule { rtl: true } })
+    let off = hand_stage<RadioApp, RadioEvent>(RadioApp { entries: plans([false, false]), rule: RadioRule { access: .Off } })
+    // Act
+    d.key(.Tab)
+    d.key(.Left)
+    off.key(.Tab)
+    off.key(.Enter)
+    off.down(10.0, 10.0)
+    off.up(10.0, 10.0)
+    // Assert
+    assert d.app.value == .Some(2) && off.app.sent == 1 && off.app.value is .None
+}
+
+// Every order of the events of a group
+
+@derive(Eq, std.Show)
+priv struct RadioWorld { radio: Radio, value: Option<u64>, focus: bool, before: Option<u64>, turns: u64 }
+
+impl std.Hash for RadioWorld { fn hash(w: Self) -> u64 { shown_hash(w) } }
+
+priv struct RadioModel { rule: RadioRule = RadioRule {}, check_off: bool = false }
+
+impl verify.Named<RadioEvent> for RadioModel { fn action_name(_m: Self, e: RadioEvent) -> str { std.text.show(e) } }
+
+impl verify.Model<RadioWorld, RadioEvent> for RadioModel {
+    fn init(_m: Self, mut out: Vec<RadioWorld>) { out.push(RadioWorld { radio: Radio {}, value: .None, focus: false, before: .None, turns: 5 }) }
+
+    fn actions(_m: Self, w: RadioWorld, mut out: Vec<RadioEvent>) {
+        if w.turns == 0 { return }
+        for i in 0..4u64 {
+            out.push(.Focus(i))
+            out.push(.Press(i))
+        }
+        for next in [true, false] { out.push(.Step(next)) }
+        out.push(.Leave)
+    }
+
+    fn step(m: Self, old: RadioWorld, e: RadioEvent) -> Option<RadioWorld> {
+        let w = old.clone()
+        w.turns -= 1
+        w.before = w.value
+        w.focus = !(e is .Leave)
+        let all = plans([true, false, true, false])
+        if e is .Press(at) && m.check_off { w.value = .Some(at) }
+        if w.radio.hear(e, all, w.value, m.rule) is .Check(at) { w.value = .Some(at) }
+        .Some(w)
+    }
+
+    fn check(m: Self, w: RadioWorld, mut out: Vec<verify.FailureId>) {
+        let all = plans([true, false, true, false])
+        must(w.value is .None || w.value == .Some(1) || w.value == .Some(3), "an_option_that_is_off_is_never_checked", mut out)
+        must(w.before is .None || w.value is .Some(_), "a_group_does_not_lose_its_value", mut out)
+        must(m.rule.access is .Change || w.value is .None, "reading_changes_nothing", mut out)
+        if !w.focus { must(w.value is .None || w.radio.at(all, w.value, m.rule) == w.value, "tab_goes_to_the_checked_option", mut out) }
+    }
+}
+
+test "model: only options that are on get checked, and Tab goes to the checked one" {
+    for access in [ControlUse.Change, .Read] {
+        let space = verify.spec<RadioModel, RadioWorld, RadioEvent>(RadioModel { rule: RadioRule { access } }).explore(.{ name: "radio", deadlock: false })
+        assert space.states_len() > 10
+    }
+}
+
+test "model: the check finds a group that checks an option that is off" {
+    let proof = verify.spec<RadioModel, RadioWorld, RadioEvent>(RadioModel { check_off: true }).try_explore(.{ name: "radio", deadlock: false }).verdict
+    verify.breaks("off_is_ignored", proof, op: .Some("state")).assert_caught()
+}

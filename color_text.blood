@@ -65,22 +65,22 @@ pub fn Color.hex(c: Color) -> str {
 
 /// What a channel takes: how much are the number 1 and 100%, and its limits.
 @derive(Copy)
-priv enum ColorChannel { Hue, Value { number: f64, percent: f64, min: f64, max: f64 } }
+priv enum ColorTerm { Hue, Value { number: f64, percent: f64, min: f64, max: f64 } }
 
-priv const COLOR_FREE: ColorChannel = ColorChannel.Value { number: 1.0, percent: 1.0, min: std.f64.NEG_INFINITY, max: std.f64.INFINITY }
-priv const COLOR_UNIT: ColorChannel = ColorChannel.Value { number: 1.0, percent: 1.0, min: 0.0, max: 1.0 }
-priv const COLOR_BYTE: ColorChannel = ColorChannel.Value { number: 1.0 / 255.0, percent: 1.0, min: 0.0, max: 1.0 }
+priv const COLOR_FREE: ColorTerm = ColorTerm.Value { number: 1.0, percent: 1.0, min: std.f64.NEG_INFINITY, max: std.f64.INFINITY }
+priv const COLOR_UNIT: ColorTerm = ColorTerm.Value { number: 1.0, percent: 1.0, min: 0.0, max: 1.0 }
+priv const COLOR_BYTE: ColorTerm = ColorTerm.Value { number: 1.0 / 255.0, percent: 1.0, min: 0.0, max: 1.0 }
 
-priv fn color_function(name: str) -> Option<(ColorSpace, [ColorChannel; 3])> {
+priv fn color_function(name: str) -> Option<(ColorSpace, [ColorTerm; 3])> {
     let (none, top) = (std.f64.NEG_INFINITY, std.f64.INFINITY)
-    let cent = ColorChannel.Value { number: 1.0, percent: 100.0, min: none, max: top }
-    let light = ColorChannel.Value { number: 1.0, percent: 100.0, min: 0.0, max: 100.0 }
-    let axis = ColorChannel.Value { number: 1.0, percent: 125.0, min: none, max: top }
-    let small_axis = ColorChannel.Value { number: 1.0, percent: 0.4, min: none, max: top }
+    let cent = ColorTerm.Value { number: 1.0, percent: 100.0, min: none, max: top }
+    let light = ColorTerm.Value { number: 1.0, percent: 100.0, min: 0.0, max: 100.0 }
+    let axis = ColorTerm.Value { number: 1.0, percent: 125.0, min: none, max: top }
+    let small_axis = ColorTerm.Value { number: 1.0, percent: 0.4, min: none, max: top }
     match name {
         "rgb" | "rgba" => .Some((.Srgb, [COLOR_BYTE, COLOR_BYTE, COLOR_BYTE]))
-        "hsl" | "hsla" => .Some((.Hsl, [ColorChannel.Hue, .Value { number: 1.0, percent: 100.0, min: 0.0, max: top }, cent]))
-        "hwb" => .Some((.Hwb, [ColorChannel.Hue, cent, cent]))
+        "hsl" | "hsla" => .Some((.Hsl, [ColorTerm.Hue, .Value { number: 1.0, percent: 100.0, min: 0.0, max: top }, cent]))
+        "hwb" => .Some((.Hwb, [ColorTerm.Hue, cent, cent]))
         "lab" => .Some((.Lab, [light, axis, axis]))
         "lch" => .Some((.Lch, [light, .Value { number: 1.0, percent: 150.0, min: 0.0, max: top }, .Hue]))
         "oklab" => .Some((.Oklab, [COLOR_UNIT, small_axis, small_axis]))
@@ -110,7 +110,7 @@ priv fn split_alpha(body: str) -> Option<(Vec<str>, str)> {
     .Some((std.text.split_whitespace(sides[0]), if sides.len() == 2 { sides[1].trim() } else { "1" }))
 }
 
-priv fn read_channels(space: ColorSpace, kinds: [ColorChannel; 3], texts: Vec<str>, alpha: str) -> Option<Color> {
+priv fn read_channels(space: ColorSpace, kinds: [ColorTerm; 3], texts: Vec<str>, alpha: str) -> Option<Color> {
     if texts.len() != 3 { return .None }
     let c = Color { space, coords: [.None, .None, .None] }
     for i in 0..3u64 { if texts[i] != "none" { c.coords[i] = .Some(kinds[i].read(texts[i])?) } }
@@ -118,7 +118,7 @@ priv fn read_channels(space: ColorSpace, kinds: [ColorChannel; 3], texts: Vec<st
     .Some(c)
 }
 
-priv fn ColorChannel.read(kind: ColorChannel, text: str) -> Option<f64> {
+priv fn ColorTerm.read(kind: ColorTerm, text: str) -> Option<f64> {
     let end = number_end(text)
     if end == 0 { return .None }
     let plus: u64 = if text.starts_with("+") { 1 } else { 0 }
