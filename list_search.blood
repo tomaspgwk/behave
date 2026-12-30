@@ -81,10 +81,17 @@ fn ListNav.hear_lines(mut s: ListNav, event: ListEvent, l: ListSource, shown: [u
 }
 
 /// Keeps the highlight on its line when the number of entries changes. `count` is the old number.
-fn ListNav.move_lines(mut s: ListNav, mut count: u64, l: ListSource) {
+fn ListNav.move_lines(mut s: ListNav, mut placed: ListPlaced, mut count: u64, l: ListSource) {
     let n = l.entries.len()
     if s.at is .Some(at) && at >= count { s.at = .Some(at - count + n) }
+    if placed.at is .Some(.Some(at)) && at >= count { placed.at = .Some(.Some(at - count + n)) }
     count = n
+}
+
+/// Follows the entries after the list changes. The lines go with the next event.
+fn ListNav.relist_lines(mut s: ListNav, mut placed: ListPlaced, count: u64, place: |u64| -> Option<u64>) {
+    s.relist { i => if i < count { place(i) } else { .Some(i) } }
+    if placed.at is .Some(.Some(i)) && i < count { placed.at = .Some(place(i)) }
 }
 
 /// Puts the highlight where it goes after the list changed. `target` is where the list wants it, and

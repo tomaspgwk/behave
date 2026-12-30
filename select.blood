@@ -93,7 +93,7 @@ priv const SELECT_DRAG_PX: f32 = 4.0
 /// Applies an event. `value` is the present one.
 pub fn Select.hear(mut s: Select, event: SelectEvent, l: ListSource, value: [u64], rule: SelectRule, now_ms: u64) -> SelectDone {
     if rule.off { return SelectDone {} }
-    s.nav.move_lines(mut s.count, l)
+    s.nav.move_lines(mut s.placed, mut s.count, l)
     match event {
         .Down { spot, area } => {
             let _ = s.popup.hear(.Focus { from: LIST_CONTROL, area }, PopupKind.List.rules(), now_ms)
@@ -179,8 +179,7 @@ pub fn Select.all(s: Select, l: ListSource, value: [u64], rule: SelectRule) -> S
 
 /// Follows the entries after the list changes. `place` says where an entry is now.
 pub fn Select.relist(mut s: Select, place: |u64| -> Option<u64>) {
-    let count = s.count
-    s.nav.relist { i => if i < count { place(i) } else { .Some(i) } }
+    s.nav.relist_lines(mut s.placed, s.count, place)
 }
 
 /// The place of the window when the selected entry goes over the control, as in the lists of macOS.
