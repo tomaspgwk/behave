@@ -1,0 +1,263 @@
+/// A long list that draws only the lines in view. The height of a line is a guess until it is drawn,
+/// and what the user sees stays in its place when the real one comes.
+namespace behave
+
+/// A list that scrolls to the side is the same, with the widths in the place of the heights. In a
+/// text from right to left, its scroll is the distance from the right.
+pub struct Virtual {
+    pub scroll: f32 = 0.0
+    /// The height of the window of the list.
+    pub view: f32 = 0.0
+    /// The height of all the lines.
+    pub total: f32 = 0.0
+    priv keys: Vec<u64> = []
+    priv sizes: Vec<f32> = []
+    priv tops: Vec<f32> = []
+    priv lanes: Vec<u64> = []
+    /// The line before each one in its lane.
+    priv before: Vec<Option<u64>> = []
+    /// The lowest end of the lines up to each one, and the highest top from each one on.
+    priv reach: Vec<f32> = []
+    priv least: Vec<f32> = []
+    /// The real heights, also of the lines that a filter took out.
+    priv real: std.Map<u64, f32> = std.Map.new<u64, f32>()
+    /// The line of the last jump, which stays in its place until the user scrolls.
+    priv jump: Option<VirtualJump> = .None
+    /// The user went to a place where no line has a real height, as with the thumb.
+    priv landed: bool = false
+}
+
+@derive(Eq, std.Show, Copy)
+pub struct VirtualRule {
+    /// How many columns the lines fill. Each line goes to the one that ends first, and stays there.
+    pub lanes: u64 = 1
+    /// How many lines to draw before and after the ones in view.
+    pub over: u64 = 4
+    /// The height of what is in the list before its first line, as a head that stays in view.
+    pub head: f32 = 0.0
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum VirtualAlign {
+    /// Scrolls only as far as necessary.
+    Near
+    Start
+    Center
+    End
+}
+
+@derive(Eq, std.Show, Copy)
+pub struct VirtualJump { pub at: u64, pub align: VirtualAlign }
+
+/// The place of a line, from the top of the first one.
+@derive(Eq, std.Show, Copy)
+pub struct VirtualLine { pub top: f32, pub size: f32, pub lane: u64 }
+
+@derive(Eq, std.Show, Copy)
+pub enum VirtualEvent {
+    /// The user scrolls to a place.
+    Scroll { to: f32 }
+    /// The window of the list has another height.
+    View { size: f32 }
+    /// A line that was drawn has this height.
+    Measure { at: u64, size: f32 }
+    /// Puts a line in view.
+    Jump { at: u64, align: VirtualAlign }
+}
+
+/// Changes the lines. `keys` has the identity of each one, thus its height goes with it when the list
+/// has another order, and `guess` is its height before it is drawn. `hold` keeps the lines in view in
+/// their place when others come above them, as a log does.
+pub fn Virtual.fill(mut s: Virtual, move keys: Vec<u64>, rule: VirtualRule, hold: bool, guess: |u64| -> f32) {
+    let old = std.mem.replace(mut s.keys, move keys)
+    let old_tops = std.mem.replace(mut s.tops, [])
+    let old_lanes = std.Map.new<u64, u64>()
+    if s.lanes.len() == old.len() { for i in 0..old.len() { old_lanes.insert(old[i], s.lanes[i]) } }
+    let from = virtual_first(s.reach, s.scroll - rule.head)
+    let n = s.keys.len()
+    s.sizes = [s.real.lookup(s.keys[i]) ?? guess(i) for i in 0..n]
+    s.lanes = []
+    s.before = []
+    let count = std.num.max(rule.lanes, 1)
+    let ends: Vec<f32> = [0.0f32 for _ in 0..count]
+    let last: Vec<Option<u64>> = [Option<u64>.None for _ in 0..count]
+    for i in 0..n {
+        let lane: u64 = 0
+        for l in 1..count { if ends[l] < ends[lane] { lane = l } }
+        if old_lanes.lookup(s.keys[i]) is .Some(l) { if l < count { lane = l } }
+        s.lanes.push(lane)
+        s.before.push(last[lane])
+        last[lane] = .Some(i)
+        ends[lane] += s.sizes[i]
+    }
+    s.place()
+    let index = std.Map.new<u64, u64>()
+    for i in 0..n { index.insert(s.keys[i], i) }
+    if s.jump is .Some(j) {
+        s.jump = .None
+        if j.at < old.len() { if index.lookup(old[j.at]) is .Some(at) { s.jump = .Some(VirtualJump { at, align: j.align }) } }
+    } else if hold {
+        // The first line in view that is still there.
+        for i in from..old.len() {
+            if old_tops[i] >= s.scroll - rule.head + s.view { break }
+            if index.lookup(old[i]) is .Some(at) {
+                s.scroll += s.tops[at] - old_tops[i]
+                break
+            }
+        }
+    }
+    s.settle(rule)
+}
+
+/// Applies an event. Answers true when the scroll is another one.
+pub fn Virtual.hear(mut s: Virtual, event: VirtualEvent, rule: VirtualRule) -> bool {
+    let old = s.scroll
+    match event {
+        .Scroll(to) => {
+            s.jump = .None
+            s.scroll = scrolled(to, s.most(rule))
+            if s.scroll != old {
+                let (first, end) = s.seen(rule)
+                s.landed = true
+                for i in first..end { if s.real.contains(s.keys[i]) { s.landed = false } }
+            }
+        }
+        .View(size) => {
+            s.view = size
+            s.settle(rule)
+        }
+        .Measure { at, size } => {
+            if at >= s.keys.len() || size <= 0.0 { return false }
+            let known = s.real.contains(s.keys[at])
+            s.real.insert(s.keys[at], size)
+            if size == s.sizes[at] { return false }
+            let y = s.scroll - rule.head
+            // A line on the top edge that the user saw grows at its end. A new one was a guess, and
+            // the lines below it were already in view.
+            let above = if known { s.tops[at] + s.sizes[at] <= y } else { s.tops[at] < y && !s.landed }
+            let top = s.top_line(rule)
+            let was = if top is .Some(t) { s.tops[t] } else { 0.0 }
+            let grown = size - s.sizes[at]
+            s.sizes[at] = size
+            s.place()
+            if above && s.jump is .None {
+                // With more lanes, only the ones of its lane move.
+                if rule.lanes <= 1 { s.scroll += grown } else if top is .Some(t) { s.scroll += s.tops[t] - was }
+            }
+            s.settle(rule)
+        }
+        .Jump { at, align } => {
+            if at >= s.keys.len() { return false }
+            let (top, y) = (s.tops[at], s.scroll - rule.head)
+            let edge: VirtualAlign = if align is .Near {
+                if top < s.scroll { .Start } else if top + s.sizes[at] > y + s.view { .End } else { .Near }
+            } else { align }
+            if edge is .Near {
+                if s.jump is .Some(j) { if j.at != at { s.jump = .None } }
+                return false
+            }
+            s.jump = .Some(VirtualJump { at, align: edge })
+            s.landed = false
+            s.settle(rule)
+        }
+    }
+    s.scroll != old
+}
+
+/// The lines to draw, as `[first, end)`.
+pub fn Virtual.window(s: Virtual, rule: VirtualRule) -> (u64, u64) {
+    let (first, end) = s.seen(rule)
+    (first.saturating_sub(rule.over), std.num.min(end + rule.over, s.keys.len()))
+}
+
+pub fn Virtual.line(s: Virtual, i: u64) -> VirtualLine { VirtualLine { top: s.tops[i], size: s.sizes[i], lane: s.lanes[i] } }
+
+pub fn Virtual.count(s: Virtual) -> u64 { s.keys.len() }
+
+/// How far the list can scroll.
+pub fn Virtual.most(s: Virtual, rule: VirtualRule) -> f32 { std.num.max(rule.head + s.total - s.view, 0.0) }
+
+/// The window for `ui.View.list`, with one lane.
+pub fn Virtual.list_at(s: Virtual, rule: VirtualRule) -> ui.ListAt {
+    let (first, end) = s.window(rule)
+    let top = if first < end { s.tops[first] + rule.head - s.scroll } else { 0.0 }
+    ui.ListAt { first, end, anchor: first, top, sticky: .None, count: s.keys.len() }
+}
+
+/// Whether the end is near, thus it is time to load more lines.
+pub fn Virtual.near_end(s: Virtual, rule: VirtualRule) -> bool { s.seen(rule).1 + VIRTUAL_NEAR >= s.keys.len() }
+
+/// Forgets the real heights, as when all the lines change their width.
+pub fn Virtual.forget(mut s: Virtual) { s.real.clear() }
+
+/// How many lines before the last one are near the end.
+priv const VIRTUAL_NEAR: u64 = 10
+
+/// The lines that cross the window of the list.
+priv fn Virtual.seen(s: Virtual, rule: VirtualRule) -> (u64, u64) {
+    let n = s.keys.len()
+    if n == 0 { return (0, 0) }
+    let y = s.scroll - rule.head
+    let first = std.num.min(virtual_first(s.reach, std.num.max(y, 0.0)), n - 1)
+    let end = first + 1
+    while end < n && s.least[end] < y + s.view { end += 1 }
+    (first, end)
+}
+
+/// The line that starts nearest to the top of the window, which must not move. A line that is on the
+/// top edge is not it, because it can be the one that changes.
+priv fn Virtual.top_line(s: Virtual, rule: VirtualRule) -> Option<u64> {
+    let (first, end) = s.seen(rule)
+    let y = s.scroll - rule.head
+    let found: Option<u64> = .None
+    for i in first..end {
+        if s.tops[i] < y { continue }
+        if found is .Some(f) { if s.tops[f] <= s.tops[i] { continue } }
+        found = .Some(i)
+    }
+    found
+}
+
+/// Puts each line below the one before it in its lane.
+priv fn Virtual.place(mut s: Virtual) {
+    let n = s.keys.len()
+    s.tops = Vec.with_capacity<f32>(n)
+    s.reach = Vec.with_capacity<f32>(n)
+    let far: f32 = 0.0
+    for i in 0..n {
+        let top = if s.before[i] is .Some(b) { s.tops[b] + s.sizes[b] } else { 0.0 }
+        far = std.num.max(far, top + s.sizes[i])
+        s.tops.push(top)
+        s.reach.push(far)
+    }
+    s.total = far
+    s.least = s.tops.clone()
+    for k in 1..n {
+        let i = n - 1 - k
+        s.least[i] = std.num.min(s.least[i], s.least[i + 1])
+    }
+}
+
+/// Puts the line of the last jump where it must be, and the scroll in the list.
+priv fn Virtual.settle(mut s: Virtual, rule: VirtualRule) {
+    if s.jump is .Some(j) {
+        let (top, size) = (s.tops[j.at], s.sizes[j.at])
+        s.scroll = match j.align {
+            .Start | .Near => top
+            .End => rule.head + top + size - s.view
+            .Center => rule.head + top + size / 2.0 - (s.view + rule.head) / 2.0
+        }
+    }
+    s.scroll = scrolled(s.scroll, s.most(rule))
+}
+
+/// The first line whose lane goes below `y`.
+priv fn virtual_first(reach: [f32], y: f32) -> u64 {
+    let lo: u64 = 0
+    let hi = reach.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if reach[mid] <= y { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}

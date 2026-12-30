@@ -1,0 +1,328 @@
+namespace behave
+
+priv const VIRTUAL_ONE: VirtualRule = VirtualRule { over: 0 }
+
+/// A list of `n` lines of 20 points in a window of 100.
+priv fn virtual_of(n: u64, rule: VirtualRule) -> Virtual {
+    let s = Virtual {}
+    s.fill([i for i in 0..n], rule, false, { _ => 20.0 })
+    let _ = s.hear(.View(100.0), rule)
+    s
+}
+
+/// The place of a line in the window.
+fn Virtual.on_screen(s: Virtual, i: u64) -> f32 { s.line(i).top - s.scroll }
+
+/// The first line that starts in the window.
+fn Virtual.first_whole(s: Virtual) -> Option<u64> {
+    for i in 0..s.count() { if s.on_screen(i) >= 0.0 && s.on_screen(i) < s.view { return .Some(i) } }
+    .None
+}
+
+test "only the lines in view are drawn, and some around them" {
+    // Arrange
+    let s = virtual_of(1000, VirtualRule {})
+    // Act
+    let start = s.window(VirtualRule {})
+    let _ = s.hear(.Scroll(1000.0), VirtualRule {})
+    let middle = s.window(VirtualRule {})
+    let at = s.list_at(VirtualRule {})
+    let empty = virtual_of(0, VirtualRule {})
+    // Assert
+    assert s.total == 20000.0 && start == (0u64, 9u64) && middle == (46u64, 59u64) && at.first == 46 && at.top == -80.0
+    assert empty.window(VirtualRule {}) == (0u64, 0u64) && empty.total == 0.0 && empty.most(VirtualRule {}) == 0.0
+}
+
+test "a line with its real height moves the ones after it, and keeps it when the list has another order" {
+    // Arrange
+    let s = virtual_of(10, VIRTUAL_ONE)
+    // Act
+    let moved = s.hear(.Measure { at: 1, size: 50.0 }, VIRTUAL_ONE)
+    let below = s.line(2).top
+    s.fill([9, 1, 0], VIRTUAL_ONE, false) { _ => 20.0 }
+    let sorted = s.line(1).size
+    s.fill([0], VIRTUAL_ONE, false) { _ => 20.0 }
+    s.fill([0, 1], VIRTUAL_ONE, false) { _ => 20.0 }
+    // Assert
+    assert !moved && below == 70.0 && sorted == 50.0 && s.line(1).size == 50.0
+}
+
+test "a line above the window that gets its real height does not move what is in view" {
+    // Arrange
+    let s = virtual_of(100, VIRTUAL_ONE)
+    for i in 0..6 { let _ = s.hear(.Measure { at: i, size: 20.0 }, VIRTUAL_ONE) }
+    let _ = s.hear(.Scroll(110.0), VIRTUAL_ONE)
+    let was = s.on_screen(7)
+    // Act
+    let above = s.hear(.Measure { at: 0, size: 60.0 }, VIRTUAL_ONE)
+    let edge = s.hear(.Measure { at: 5, size: 90.0 }, VIRTUAL_ONE)
+    // Assert
+    assert above && s.scroll == 150.0 && !edge && s.on_screen(6) == was - 20.0 + 70.0
+}
+
+test "after the thumb goes to a new place, the first heights do not move it" {
+    // Arrange
+    let s = virtual_of(1000, VIRTUAL_ONE)
+    // Act
+    let _ = s.hear(.Scroll(5010.0), VIRTUAL_ONE)
+    let landed = s.hear(.Measure { at: 250, size: 80.0 }, VIRTUAL_ONE)
+    let _ = s.hear(.Scroll(5000.0), VIRTUAL_ONE)
+    let back = s.hear(.Measure { at: 249, size: 50.0 }, VIRTUAL_ONE)
+    // Assert
+    assert !landed && back && s.scroll == 5030.0
+}
+
+test "a jump keeps its line in its place while the others get their real heights" {
+    // Arrange
+    let rule = VirtualRule { over: 0, head: 30.0 }
+    let (start, center, end) = (virtual_of(100, rule), virtual_of(100, rule), virtual_of(100, rule))
+    // Act
+    let _ = start.hear(.Jump { at: 50, align: .Start }, rule)
+    let _ = center.hear(.Jump { at: 50, align: .Center }, rule)
+    let _ = end.hear(.Jump { at: 99, align: .End }, rule)
+    for i in 40..100 {
+        let _ = start.hear(.Measure { at: i, size: 33.0 }, rule)
+        let _ = center.hear(.Measure { at: i, size: 33.0 }, rule)
+        let _ = end.hear(.Measure { at: i, size: 33.0 }, rule)
+    }
+    // Assert
+    assert start.on_screen(50) == 0.0 && center.on_screen(50) + 30.0 + 16.5 == 65.0 && end.scroll == end.most(rule) && end.on_screen(99) + 30.0 == 67.0
+}
+
+test "a jump follows its line when the list has another order, and ends when the user scrolls" {
+    // Arrange
+    let s = virtual_of(100, VIRTUAL_ONE)
+    let _ = s.hear(.Jump { at: 50, align: .Start }, VIRTUAL_ONE)
+    // Act
+    s.fill([99 - i for i in 0..100u64], VIRTUAL_ONE, false) { _ => 20.0 }
+    let sorted = s.scroll
+    let _ = s.hear(.Scroll(sorted + 5.0), VIRTUAL_ONE)
+    let _ = s.hear(.Measure { at: 60, size: 90.0 }, VIRTUAL_ONE)
+    // Assert
+    assert sorted == 980.0 && s.scroll == 985.0
+}
+
+test "the nearest jump scrolls only as far as necessary" {
+    // Arrange
+    let s = virtual_of(100, VIRTUAL_ONE)
+    let _ = s.hear(.Scroll(200.0), VIRTUAL_ONE)
+    // Act
+    let inside = s.hear(.Jump { at: 12, align: .Near }, VIRTUAL_ONE)
+    let _ = s.hear(.Jump { at: 20, align: .Near }, VIRTUAL_ONE)
+    let below = s.scroll
+    let _ = s.hear(.Jump { at: 5, align: .Near }, VIRTUAL_ONE)
+    // Assert
+    assert !inside && below == 320.0 && s.scroll == 100.0
+}
+
+test "lines that come above the window do not move the ones in view, if the list holds them" {
+    // Arrange
+    let (log, plain) = (virtual_of(20, VIRTUAL_ONE), virtual_of(20, VIRTUAL_ONE))
+    let _ = log.hear(.Scroll(110.0), VIRTUAL_ONE)
+    let _ = plain.hear(.Scroll(110.0), VIRTUAL_ONE)
+    let more: Vec<u64> = [100, 101, 102]
+    more.append_move([i for i in 0..20u64 if i != 5])
+    // Act
+    log.fill(more.clone(), VIRTUAL_ONE, true) { _ => 20.0 }
+    plain.fill(move more, VIRTUAL_ONE, false) { _ => 20.0 }
+    // Assert
+    assert log.scroll == 150.0 && plain.scroll == 110.0
+}
+
+test "each line goes to the lane that ends first, and stays there" {
+    // Arrange
+    let two = VirtualRule { lanes: 2, over: 0 }
+    let s = Virtual {}
+    s.fill([0, 1, 2, 3], two, false) { i => [30.0f32, 10.0, 10.0, 20.0][i] }
+    let _ = s.hear(.View(100.0), two)
+    // Act
+    let before = [s.line(i) for i in 0..4]
+    let _ = s.hear(.Measure { at: 1, size: 50.0 }, two)
+    let after = [s.line(i) for i in 0..4]
+    // Assert
+    assert before == [VirtualLine { top: 0.0, size: 30.0, lane: 0 }, VirtualLine { top: 0.0, size: 10.0, lane: 1 }, VirtualLine { top: 10.0, size: 10.0, lane: 1 }, VirtualLine { top: 20.0, size: 20.0, lane: 1 }]
+    assert after[2] == (VirtualLine { top: 50.0, size: 10.0, lane: 1 }) && after[3].lane == 1 && s.total == 80.0
+}
+
+test "with lanes, all the lines in view are drawn, and a line above does not move them" {
+    // Arrange
+    let two = VirtualRule { lanes: 2, over: 0 }
+    let s = virtual_of(100, two)
+    for i in 0..30 { let _ = s.hear(.Measure { at: i, size: 20.0 }, two) }
+    let _ = s.hear(.Scroll(110.0), two)
+    // Act
+    let (first, end) = s.window(two)
+    let was = s.on_screen(12)
+    let moved = s.hear(.Measure { at: 0, size: 60.0 }, two)
+    // Assert
+    assert (first, end) == (10u64, 22u64) && moved && s.on_screen(12) == was
+}
+
+test "the end is near ten lines before the last one" {
+    // Arrange
+    let s = virtual_of(100, VIRTUAL_ONE)
+    // Act
+    let far = s.near_end(VIRTUAL_ONE)
+    let _ = s.hear(.Scroll(1700.0), VIRTUAL_ONE)
+    // Assert
+    assert !far && s.near_end(VIRTUAL_ONE)
+}
+
+test "the lines of a window are the ones that cross it, with any heights and lanes" {
+    verify.property(seed: 7, trials: 300) { mut t =>
+        // Arrange
+        let rule = VirtualRule { lanes: t.uint_span(1, 3), over: 0 }
+        let n = t.uint_span(1, 30)
+        let sizes = [t.uint_span(1, 50).to_f32() for _ in 0..n]
+        let s = Virtual {}
+        s.fill([i for i in 0..n], rule, false, { i => sizes[i] })
+        let _ = s.hear(.View(t.uint_span(1, 120).to_f32()), rule)
+        // Act
+        for _ in 0..3 { let _ = s.hear(.Measure { at: t.pick(n), size: t.uint_span(1, 50).to_f32() }, rule) }
+        let _ = s.hear(.Scroll(t.uint_span(0, 600).to_f32()), rule)
+        let (first, end) = s.window(rule)
+        // Assert
+        let good = s.scroll >= 0.0 && s.scroll <= s.most(rule)
+        for i in 0..n {
+            let l = s.line(i)
+            if l.top < s.scroll + s.view && l.top + l.size > s.scroll { good = good && i >= first && i < end }
+        }
+        good
+    }
+}
+
+// Every order of the events of a list
+
+@derive(Eq, std.Hash, std.Show)
+priv struct VirtualState { sizes: Vec<u64>, real: Vec<bool>, scroll: u64, jump: Option<(u64, bool)>, landed: bool, moves: u64, slipped: bool = false }
+
+@derive(Eq, std.Show, Copy)
+priv enum VirtualAct { Scroll { to: u64 }, Measure { at: u64, size: u64 }, Start { at: u64 }, End { at: u64 }, Sort }
+
+/// `lose_jump` forgets the last jump before each event.
+priv struct VirtualModel { lose_jump: bool = false }
+
+impl verify.Named<VirtualAct> for VirtualModel {
+    fn action_name(_m: Self, a: VirtualAct) -> str { match a { .Scroll(_) => "scroll", .Measure { .. } => "measure", .Start(_) => "start", .End(_) => "end", .Sort => "sort" } }
+}
+
+/// The lines have the places 0 to 4 as their identity. The window has 30 points.
+priv fn virtual_from(s: VirtualState) -> Virtual {
+    let v = Virtual { view: 30.0, scroll: s.scroll.to_f32(), landed: s.landed }
+    for i in 0..5 { if s.real[i] { v.real.insert(i, s.sizes[i].to_f32()) } }
+    let scroll = v.scroll
+    v.fill([0, 1, 2, 3, 4], VIRTUAL_ONE, false) { i => s.sizes[i].to_f32() }
+    v.scroll = scroll
+    if s.jump is .Some(j) { v.jump = .Some(VirtualJump { at: j.0, align: if j.1 { .End } else { .Start } }) }
+    v
+}
+
+impl verify.Model<VirtualState, VirtualAct> for VirtualModel {
+    fn init(_m: Self, mut out: Vec<VirtualState>) { out.push(VirtualState { sizes: [20, 20, 20, 20, 20], real: [false, false, false, false, false], scroll: 0, jump: .None, landed: false, moves: 4 }) }
+
+    fn actions(_m: Self, s: VirtualState, mut out: Vec<VirtualAct>) {
+        if s.moves == 0 { return }
+        for to in [0u64, 30, 70] { out.push(.Scroll(to)) }
+        for at in 0..5u64 {
+            for size in [10u64, 40] { out.push(.Measure { at, size }) }
+            out.push(.Start(at))
+            out.push(.End(at))
+        }
+        out.push(.Sort)
+    }
+
+    fn step(m: Self, old: VirtualState, act: VirtualAct) -> Option<VirtualState> {
+        let s = old.clone()
+        s.moves -= 1
+        let v = virtual_from(s)
+        if m.lose_jump { v.jump = .None }
+        let still = v.first_whole()
+        let was = if still is .Some(i) { v.on_screen(i) } else { 0.0 }
+        let above = if act is .Measure { at, .. } { v.on_screen(at) + v.line(at).size <= 0.0 } else { false }
+        match act {
+            .Scroll(to) => { let _ = v.hear(.Scroll(to.to_f32()), VIRTUAL_ONE) }
+            .Measure { at, size } => {
+                let _ = v.hear(.Measure { at, size: size.to_f32() }, VIRTUAL_ONE)
+                s.sizes[at] = size
+                s.real[at] = true
+            }
+            .Start(at) => { let _ = v.hear(.Jump { at, align: .Start }, VIRTUAL_ONE) }
+            .End(at) => { let _ = v.hear(.Jump { at, align: .End }, VIRTUAL_ONE) }
+            .Sort => {
+                v.fill([4, 3, 2, 1, 0], VIRTUAL_ONE, false) { i => s.sizes[4 - i].to_f32() }
+                v.fill([0, 1, 2, 3, 4], VIRTUAL_ONE, false) { i => s.sizes[i].to_f32() }
+            }
+        }
+        s.slipped = false
+        // After the thumb, the first heights can move it, and the end of the list always can.
+        if above && old.jump is .None && !old.landed && v.scroll < v.most(VIRTUAL_ONE) && v.scroll > 0.0 { if still is .Some(i) { s.slipped = v.on_screen(i) != was } }
+        s.scroll = v.scroll.to_u64()
+        s.landed = v.landed
+        s.jump = if old.jump is .Some(j) && act is .Measure { .. } | .Sort { .Some(j) } else { match act { .Start(at) => .Some((at, false)), .End(at) => .Some((at, true)), _ => .None } }
+        if act is .Sort && v.jump is .Some(j) { s.jump = .Some((j.at, j.align is .End)) }
+        .Some(s)
+    }
+
+    fn check(_m: Self, s: VirtualState, mut out: Vec<verify.FailureId>) {
+        let v = virtual_from(s)
+        if s.scroll.to_f32() > v.most(VIRTUAL_ONE) { out.push(verify.FailureId.invariant("state", .Custom("the_scroll_is_in_the_list"))) }
+        if s.slipped { out.push(verify.FailureId.invariant("state", .Custom("what_is_in_view_does_not_move"))) }
+        if s.jump is .Some(j) {
+            let l = v.line(j.0)
+            let want = scrolled(if j.1 { l.top + l.size - 30.0 } else { l.top }, v.most(VIRTUAL_ONE))
+            if v.scroll != want { out.push(verify.FailureId.invariant("state", .Custom("the_line_of_a_jump_stays"))) }
+        }
+    }
+}
+
+test "model: a jump keeps its line, and without one the lines in view do not move" {
+    let spec = verify.spec<VirtualModel, VirtualState, VirtualAct>(VirtualModel {})
+    let space = spec.explore(.{ name: "virtual", deadlock: false })
+    assert space.states_len() > 1000
+}
+
+test "model: the check finds a jump that is forgotten" {
+    let broken = verify.spec<VirtualModel, VirtualState, VirtualAct>(VirtualModel { lose_jump: true })
+    let proof = broken.try_explore(.{ name: "virtual", deadlock: false }).verdict
+    verify.breaks("the_jump_is_forgotten", proof, op: .Some("state")).assert_caught()
+}
+
+// The list in a window
+
+@derive(Eq, Copy)
+priv enum VirtualMsg { Wheel { dy: f32 } }
+priv struct VirtualApp { s: Virtual, sizes: Vec<f32> }
+
+impl ui.App<VirtualMsg> for VirtualApp {
+    fn draw(a: Self, mut v: ui.View<VirtualMsg>) {
+        v.col("frame", ui.Box { w: .Fixed(100.0), h: .Fixed(100.0) }) { mut v =>
+            let at = a.s.list_at(VirtualRule {})
+            v.list("lines", ui.Box { w: .Fill, h: .Fill }, at) { mut v =>
+                for i in at.first..at.end { v.col_ix(i, ui.Box { w: .Fill, h: .Fixed(a.sizes[i]) }) { mut v => v.rect("in", ui.Box { h: .Fixed(5.0) }) } }
+            }
+        }
+        on_wheel(mut v) { dy => .Wheel(dy) }
+    }
+    fn on(mut a: Self, msg: VirtualMsg, mut _cmds: ui.Cmds<VirtualMsg>) {
+        let .Wheel(dy) = msg
+        let _ = a.s.hear(.Scroll(a.s.scroll + dy), VirtualRule {})
+    }
+}
+
+test "the lines are on the screen where the list says, also after their real heights come" {
+    // Arrange
+    let t = lists_stage_of<VirtualApp, VirtualMsg>(VirtualApp { s: virtual_of(50, VirtualRule {}), sizes: [(10 + (i * 7) % 40).to_f32() for i in 0..50u64] })
+    let lines = ui.key("frame").child("lines")
+    let good = true
+    // Act
+    for dy in [0.0f32, 35.0, 120.0, -60.0] {
+        t.put(.Wheel { x: 50.0, y: 50.0, dy })
+        let (first, end) = t.app.s.window(VirtualRule {})
+        for i in first..end { let _ = t.app.s.hear(.Measure { at: i, size: t.rect(lines.index(i)).h }, VirtualRule {}) }
+        t.paint()
+        let (from, to) = t.app.s.window(VirtualRule {})
+        for i in from..to { good = good && t.rect(lines.index(i)).y == t.app.s.on_screen(i) }
+    }
+    // Assert
+    assert good && t.app.s.scroll > 0.0
+}
