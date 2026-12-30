@@ -1,0 +1,186 @@
+/// Numbers as a person writes and reads them in a language.
+namespace behave
+
+@derive(Eq, std.Show)
+pub struct NumberStyle {
+    /// The decimals that always show, and the most that show.
+    pub least: u64 = 0
+    pub most: u64 = 3
+    pub grouped: bool = true
+    /// The value 0.5 reads as 50. Put the sign in `after`.
+    pub percent: bool = false
+    /// A currency or a unit, with its space.
+    pub before: str = ""
+    pub after: str = ""
+    /// A number below zero goes in parentheses.
+    pub accounting: bool = false
+}
+
+pub const PLAIN_NUMBER: NumberStyle = NumberStyle {}
+pub const PERCENT_NUMBER: NumberStyle = NumberStyle { most: 0, percent: true, after: "%" }
+
+@derive(Eq, std.Show, Copy)
+pub enum NumberPartKind { Sign, Unit, Integer, Group, Decimal, Fraction }
+
+@derive(Eq, std.Show)
+pub struct NumberPart { pub kind: NumberPartKind, pub text: str }
+
+/// The style with enough decimals to show each step.
+pub fn NumberStyle.for_step(s: NumberStyle, step: f64) -> NumberStyle {
+    let need = decimals_of(step)
+    NumberStyle { most: std.num.max(std.num.max(s.most, s.least), if s.percent { need - std.num.min(need, 2) } else { need }), ..s.clone() }
+}
+
+/// Empty for a value that is not finite.
+pub fn format_number(value: f64, locale: Locale, style: NumberStyle) -> str {
+    let out = ""
+    for p in number_parts(value, locale, style) { out.push(p.text) }
+    out
+}
+
+/// The parts of a number, to draw them apart.
+pub fn number_parts(value: f64, locale: Locale, style: NumberStyle) -> Vec<NumberPart> {
+    let out: Vec<NumberPart> = []
+    if !std.f64.is_finite(value) { return out }
+    let d = Digits.of(value)
+    if style.percent { d.shift(2) }
+    d.round(std.num.max(style.most, style.least))
+    if d.minus { out.push(NumberPart { kind: .Sign, text: if style.accounting { "(" } else { "-" } }) }
+    if style.before.len() > 0 { out.push(NumberPart { kind: .Unit, text: style.before.clone() }) }
+    let whole = std.num.max(d.point, 1).to_u64()
+    let run = ""
+    for i in 0..whole {
+        if i > 0 && style.grouped && locale.breaks_before(whole - i) {
+            out.push(NumberPart { kind: .Integer, text: std.mem.take(mut run) })
+            out.push(NumberPart { kind: .Group, text: locale.group.clone() })
+        }
+        std.text.push_byte(mut run, d.at(i.to_i64() - whole.to_i64() + d.point) + 48)
+    }
+    out.push(NumberPart { kind: .Integer, text: move run })
+    let decimals = std.num.max(style.least, std.num.max(d.digits.len().to_i64() - d.point, 0).to_u64())
+    if decimals > 0 {
+        let rest = ""
+        for i in 0..decimals { std.text.push_byte(mut rest, d.at(d.point + i.to_i64()) + 48) }
+        out.push(NumberPart { kind: .Decimal, text: locale.decimal.clone() })
+        out.push(NumberPart { kind: .Fraction, text: move rest })
+    }
+    if style.after.len() > 0 { out.push(NumberPart { kind: .Unit, text: style.after.clone() }) }
+    if d.minus && style.accounting { out.push(NumberPart { kind: .Sign, text: ")" }) }
+    out
+}
+
+/// Two numbers as one phrase. A unit after both is there one time: "5-10%".
+pub fn format_number_range(first: f64, last: f64, locale: Locale, style: NumberStyle) -> str {
+    let a = format_number(first, locale, style)
+    let b = format_number(last, locale, style)
+    if a == "" || b == "" { return "" }
+    if a == b { return a }
+    if first < 0.0 || last < 0.0 || style.before.len() > 0 { return "$a${locale.range}$b" }
+    "${a[0..a.len() - style.after.len()]}${locale.number_range}$b"
+}
+
+/// The number in a text that a person wrote, with or without its unit.
+pub fn parse_number(text: str, locale: Locale, style: NumberStyle) -> Option<f64> {
+    let .Some(plain) = plain_number(text, locale, style, false) else { return .None }
+    let body = if plain.starts_with("-") { plain[1..].clone() } else { plain.clone() }
+    let digits: u64 = 0
+    let points: u64 = 0
+    for i in 0..body.len() {
+        let b = body.byte(i)
+        if is_plain_digit(b.to_u32()) { digits += 1 } else if b == '.' { points += 1 } else { return .None }
+    }
+    if digits == 0 || points > 1 { return .None }
+    if style.percent { plain.push("e-2") }
+    let value = std.num.parse_f64(plain) ?? std.f64.NAN
+    if std.f64.is_finite(value) { .Some(value) } else { .None }
+}
+
+/// Whether a text can become a number when the person writes more, as "-", "1." or "$1,2".
+pub fn is_partial_number(text: str, locale: Locale, style: NumberStyle, negative: bool) -> bool {
+    let .Some(plain) = plain_number(text, locale, style, true) else { return false }
+    let points: u64 = 0
+    for i in 0..plain.len() {
+        let b = plain.byte(i)
+        if b == '-' { if i > 0 || !negative { return false } }
+        else if b == '.' { points += 1 }
+        else if !is_plain_digit(b.to_u32()) { return false }
+    }
+    points <= 1
+}
+
+/// The text with ASCII digits, "-" at its start and "." as its decimal point.
+priv fn plain_number(text: str, locale: Locale, style: NumberStyle, open: bool) -> Option<str> {
+    let s = ""
+    for c in plain_digits(text).chars() {
+        if is_direction_mark(c) { continue }
+        if c == 0x2212 || c == 0x2012 || c == 0x2013 || c == 0xFE63 { s.push("-") }
+        else if c == 0xFE62 { s.push("+") }
+        else { std.text.push_scalar(mut s, c) }
+    }
+    let trimmed = s.trim()
+    let below = trimmed.starts_with("(") && (trimmed.ends_with(")") || open)
+    if below { s = trimmed.replace("(", "").replace(")", "") }
+    let units = [plain_spaces(style.before), plain_spaces(style.after)]
+    let long: u64 = if units[0].len() >= units[1].len() { 0 } else { 1 }
+    for i in [long, 1 - long] { if units[i].len() > 0 { s = s.replace(units[i], "") } }
+    s = without_spaces(s, locale.group)
+    if is_apostrophe(locale.group) { s = s.replace("'", locale.group).replace("\u{2019}", locale.group) }
+    let point = s.find(locale.decimal) ?? s.len()
+    if locale.group.len() > 0 && point < s.len() && s[point + locale.decimal.len()..].contains(locale.group) { return .None }
+    if !locale.groups_well(s[0..point], open && point == s.len()) { return .None }
+    if locale.group.len() > 0 { s = s.replace(locale.group, "") }
+    if locale.decimal != "." { s = s.replace(locale.decimal, ".") }
+    if s.len() > 1 && s.ends_with("-") && !s.starts_with("-") { s = "-${s[0..s.len() - 1]}" }
+    if s.starts_with("+") { s = s[1..].clone() }
+    if below { s = "-$s" }
+    .Some(move s)
+}
+
+priv fn plain_spaces(unit: str) -> str { unit.replace("\u{A0}", " ").replace("\u{202F}", " ").trim() }
+
+/// A space stays only between two digits of a language that makes groups with it.
+priv fn without_spaces(s: str, group: str) -> str {
+    let spaced = group.len() > 0
+    for c in group.chars() { spaced = spaced && std.text.is_whitespace(c) }
+    let out = ""
+    let gap = false
+    let digit = false
+    for c in s.chars() {
+        if std.text.is_whitespace(c) { gap = true; continue }
+        let now = is_plain_digit(c)
+        if spaced && gap && digit && now { out.push(group) }
+        std.text.push_scalar(mut out, c)
+        gap = false
+        digit = now
+    }
+    out
+}
+
+priv fn is_apostrophe(s: str) -> bool { s == "'" || s == "\u{2019}" }
+
+/// Whether a group ends where `left` digits stay.
+priv fn Locale.breaks_before(l: Locale, left: u64) -> bool {
+    left == l.group_last || (left > l.group_last && l.group_rest > 0 && (left - l.group_last) % l.group_rest == 0)
+}
+
+/// Whether the groups of an integer have the sizes of the language. While the person writes, the
+/// last group can be short.
+priv fn Locale.groups_well(l: Locale, integer: str, open: bool) -> bool {
+    if l.group.len() == 0 { return true }
+    let groups = integer.split(l.group)
+    let n = groups.len()
+    if n == 1 { return true }
+    let first = groups[0].len() - digits_from_end(groups[0])
+    if first == 0 || first > l.group_rest { return false }
+    for i in 1..n - 1 { if groups[i].len() != l.group_rest || digits_from_start(groups[i]) != l.group_rest { return false } }
+    let last = digits_from_start(groups[n - 1])
+    if open { last <= l.group_last } else { last == l.group_last }
+}
+
+priv fn digits_from_start(s: str) -> u64 { std.text.skip_bytes(s, 0, |b| b >= '0' && b <= '9') }
+
+/// Where the digits at the end start.
+priv fn digits_from_end(s: str) -> u64 { std.text.rskip_bytes(s, s.len(), |b| b >= '0' && b <= '9') }
+
+/// The digit at a place, or 0 out of them.
+priv fn Digits.at(d: Digits, i: i64) -> u8 { if i >= 0 && i < d.digits.len().to_i64() { d.digits[i.to_u64()] } else { 0 } }

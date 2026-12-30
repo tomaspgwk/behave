@@ -1,0 +1,182 @@
+namespace behave
+
+priv const CENTS: NumberRange = NumberRange { step: 0.01 }
+priv const TIMELINE: NumberRange = NumberRange { min: 0.0, max: 60.0, step: 0.1, large: .Some(5.0) }
+priv const CHAPTERS: [f64; 5] = [0.0, 9.5, 24.0, 38.5, 52.0]
+priv const NEAR: f64 = 1.5
+priv const UP: NumberMove = NumberMove.Step { up: true, size: .Step }
+priv const DOWN: NumberMove = NumberMove.Step { up: false, size: .Step }
+
+priv fn jump(value: f64) -> NumberScrub { TIMELINE.scrub(value, CHAPTERS, NEAR, |_c| 1.0) }
+
+priv fn go_by_chapters(value: f64, by: NumberMove) -> f64 { TIMELINE.move_by_points(value, by, CHAPTERS, NEAR) }
+
+priv fn asks(up: bool, size: NumberSize) -> Option<NumberMove> { .Some(.Step { up, size }) }
+
+priv fn close(a: f64, b: f64) -> bool { std.f64.abs(a - b) < 1e-9 * std.f64.max(1.0, std.f64.abs(b)) }
+
+test "the decimals of a number are the ones that a person writes" {
+    // Arrange
+    let values = [1.0f64, 0.25, 1e-7, 1.5e-7, 1200.0, 0.0, 98765432101.23]
+    // Act
+    let seen = [decimals_of(v) for v in values]
+    // Assert
+    assert seen == [0, 2, 7, 8, 0, 0, 2] && decimals_of(std.f64.INFINITY) == 0
+}
+
+test "a rounded number has no error of the binary fractions" {
+    // Arrange
+    let sum = 0.1f64 + 0.2
+    // Act
+    let seen = [round_to(sum, 1), round_to(1.005, 2), round_to(-2.5, 0), round_to(9.996, 2), round_to(0.004, 2), round_to(0.6, 0), round_to(1234.5, 3)]
+    // Assert
+    assert seen == [0.3, 1.01, -3.0, 10.0, 0.0, 1.0, 1234.5]
+}
+
+test "a value goes to the grid that starts at the minimum" {
+    // Arrange
+    let tenths = NumberRange { min: 0.0, max: 1.0, step: 0.1 }
+    let fives = NumberRange { min: 1.0, max: 100.0, step: 5.0 }
+    let halves = NumberRange { min: -10.0, max: 10.0, step: 0.5 }
+    // Act
+    let seen = [tenths.snap(0.30000000000000004), fives.snap(7.0), halves.snap(-3.4), NumberRange {}.snap(12.37), NumberRange { step: 0.25 }.snap(12.37)]
+    // Assert
+    assert seen == [0.3, 6.0, -3.5, 12.0, 12.25]
+}
+
+test "the top is the last step that fits the maximum" {
+    // Arrange
+    let threes = NumberRange { min: 0.0, max: 100.0, step: 3.0 }
+    let far = NumberRange { min: 77496.0, max: 2017983360.7879956, step: 0.001 }
+    let fever = NumberRange { min: 88.0, max: 90.6, step: 0.1 }
+    // Act
+    let seen = [threes.top(), threes.snap(100.0), far.top(), far.snap(far.max), fever.top(), fever.snap(90.6), fever.move_from(88.0, .Most)]
+    // Assert
+    assert seen == [99.0, 99.0, 2017983360.787, 2017983360.787, 90.6, 90.6, 90.6]
+}
+
+test "a value that is not on the grid goes to the grid before it steps" {
+    // Arrange
+    let r = NumberRange { min: 0.0, max: 10.0 }
+    // Act
+    let seen = [r.step_from(1.5, 1.0), r.step_from(1.5, -1.0), r.step_from(2.0, 1.0), r.step_from(10.0, 1.0)]
+    // Assert
+    assert seen == [2.0, 1.0, 3.0, 10.0]
+}
+
+test "many small steps keep the number that a person reads" {
+    // Arrange
+    let tenths = NumberRange { min: 0.0, max: 1.0, step: 0.1 }
+    let fever = NumberRange { min: 36.0, max: 40.0, step: 0.1 }
+    let sum = 0.0
+    let up = 36.0
+    let down = 37.0
+    // Act
+    for _ in 0..3u64 { sum = tenths.step_from(sum, 1.0) }
+    for _ in 0..4u64 {
+        up = fever.move_from(up, UP)
+        down = fever.move_from(down, DOWN)
+    }
+    // Assert
+    assert sum == 0.3 && up == 36.4 && down == 36.6
+    assert CENTS.snap(98765432101.23) == 98765432101.23 && CENTS.step_from(98765432101.23, 1.0) == 98765432101.24
+    assert NumberRange { min: 0.0, max: 1.0, step: 1e-7 }.step_from(0.0, 1.0) == 1e-7
+}
+
+test "a move goes by the step, by the large and the small one, and to the limits" {
+    // Arrange
+    let r = NumberRange { min: 0.0, max: 10.0, step: 0.5, large: .Some(2.0), small: .Some(0.1) }
+    let bare = NumberRange { min: 0.0, max: 100.0 }
+    let large = NumberMove.Step { up: true, size: .Large }
+    let small = NumberMove.Step { up: true, size: .Small }
+    // Act
+    let seen = [r.move_from(1.0, UP), r.move_from(1.0, .Step { up: false, size: .Large }), r.move_from(1.0, small), r.move_from(9.5, large), r.move_from(4.0, .Least), NumberRange { min: 0.0, max: 10.0, step: 3.0 }.move_from(4.0, .Most), bare.move_from(0.0, large), bare.move_from(0.0, small)]
+    // Assert
+    assert seen == [1.5, 0.0, 1.1, 10.0, 0.0, 9.0, 10.0, 1.0]
+}
+
+test "a number in a loop starts again after its end" {
+    // Arrange
+    // Act
+    let seen = [wrap_number(370.0, 0.0, 360.0), wrap_number(-10.0, 0.0, 360.0), wrap_number(360.0, 0.0, 360.0), wrap_number(7.0, 0.0, 5.0), wrap_number(3.0, 2.0, 2.0)]
+    // Assert
+    assert seen == [10.0, 350.0, 0.0, 2.0, 2.0]
+}
+
+test "a value has a place in its line, also in a line of factors" {
+    // Arrange
+    let (low, high) = (20.0f64, 20000.0f64)
+    // Act
+    let seen = [fraction_of(50.0, 0.0, 200.0, .Linear), value_at(0.25, 0.0, 200.0, .Linear), fraction_of(-5.0, 0.0, 10.0, .Linear), fraction_of(15.0, 0.0, 10.0, .Linear), fraction_of(5.0, 3.0, 3.0, .Linear)]
+    // Assert
+    assert seen == [0.25, 50.0, 0.0, 1.0, 0.0]
+    assert close(fraction_of(200.0, 2.0, 2000.0, .Log), 2.0 / 3.0) && close(value_at(0.5, low, high, .Log), std.f64.sqrt(low * high))
+}
+
+test "a hand lands on a near point, or else on the grid" {
+    // Arrange
+    let exact = NumberRange { step: 0.0, ..TIMELINE }
+    // Act
+    let seen = [jump(23.0).value, jump(25.4).value, jump(25.6).value, jump(30.04).value, TIMELINE.snap(23.456), exact.snap(23.456), exact.snap(70.0)]
+    let low = NumberRange { min: 0.0, max: 10.0 }.scrub(1.0, [-1.0], 3.0, |_c| 1.0)
+    // Assert
+    assert seen == [24.0, 24.0, 25.6, 30.0, 23.5, 23.456, 60.0] && low.value == 0.0
+    assert jump(23.0).point == .Some(24.0) && jump(30.0).point is .None
+    assert TIMELINE.scrub(23.0, [22.0, 23.5], 2.0, |_c| 1.0).value == 23.5
+}
+
+test "a soft point pulls more when the hand is nearer" {
+    // Arrange
+    let wide = NumberRange { min: 0.0, max: 160.0 }
+    // Act
+    let far = TIMELINE.scrub(22.5, CHAPTERS, NEAR, |c| c)
+    let half = TIMELINE.scrub(23.25, CHAPTERS, NEAR, |c| c)
+    let curve = TIMELINE.scrub(23.25, CHAPTERS, NEAR, |c| c * c)
+    let on = TIMELINE.scrub(24.0, CHAPTERS, NEAR, |c| c)
+    let before = wide.scrub(79.9, [0.0, 160.0], 80.0, |c| c).value
+    let after = wide.scrub(80.1, [0.0, 160.0], 80.0, |c| c).value
+    // Assert
+    assert far.value == 22.5 && far.point == .Some(24.0) && half.value == 23.625 && curve.value == 23.4375 && on.value == 24.0
+    assert std.f64.abs(after - before) < 0.5 && wide.scrub(5.0, [0.0], 0.0, |c| c).point is .None
+}
+
+test "a step stops at the first point in its way, and leaves the one where it is" {
+    // Arrange
+    let large = NumberMove.Step { up: true, size: .Large }
+    // Act
+    let seen = [go_by_chapters(22.4, UP), go_by_chapters(22.3, UP), go_by_chapters(24.0, UP), go_by_chapters(24.1, DOWN), go_by_chapters(5.0, large), go_by_chapters(24.0, large), go_by_chapters(30.0, .Most)]
+    // Assert
+    assert seen == [24.0, 22.4, 24.1, 24.0, 9.5, 29.0, 60.0]
+}
+
+test "each key asks one move, and the ones of a different control ask nothing" {
+    // Arrange
+    let none = ui.Mods {}
+    // Act
+    // Assert
+    assert number_key(.Up, none, .All, false) == asks(true, .Step) && number_key(.Right, none, .All, false) == asks(true, .Step)
+    assert number_key(.Left, ui.Mods { shift: true }, .All, false) == asks(false, .Large) && number_key(.Down, ui.Mods { opt: true }, .All, false) == asks(false, .Small)
+    assert number_key(.PageUp, none, .Upright, false) == asks(true, .Large) && number_key(.PageDown, none, .Across, false) == asks(false, .Large)
+    assert number_key(.Home, none, .All, false) == .Some(.Least) && number_key(.End, none, .All, false) == .Some(.Most)
+    assert number_key(.Char { ch: 'a' }, none, .All, false) is .None && number_key(.Up, ui.Mods { cmd: true }, .All, false) is .None
+    assert number_key(.Right, none, .All, true) == asks(false, .Step) && number_key(.Left, none, .All, true) == asks(true, .Step) && number_key(.Up, none, .All, true) == asks(true, .Step)
+    assert number_key(.Left, none, .Upright, false) is .None && number_key(.Up, none, .Upright, false) == asks(true, .Step)
+    assert number_key(.Up, none, .Across, false) is .None && number_key(.Right, none, .Across, true) == asks(false, .Step)
+}
+
+test "property: a step stays on the grid and in the limits, and the opposite step comes back" {
+    verify.property(seed: 11, trials: 1500) { mut t =>
+        // Arrange
+        let steps = [0.1f64, 0.25, 0.01, 1.0, 3.0, 0.001, 0.7, 1e-6]
+        let step = steps[t.pick(8)]
+        let min = round_to(t.int_span(-5000, 5000).to_f64() / 10.0, 1)
+        let r = NumberRange { min, max: min + step * t.uint_span(3, 900).to_f64(), step }
+        let value = r.snap(min + step * t.uint_span(0, 900).to_f64())
+        // Act
+        let up = r.move_from(value, UP)
+        let back = r.move_from(up, DOWN)
+        // Assert
+        let places = std.num.max(decimals_of(step), decimals_of(min))
+        r.snap(value) == value && r.snap(up) == up && up >= r.min && up <= r.max && decimals_of(up) <= places && (up == value || back == value) && (up == value) == (value == r.top())
+    }
+}

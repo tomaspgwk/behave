@@ -1,0 +1,272 @@
+/// Steps, limits and positions of a number that a person changes.
+namespace behave
+
+/// The limits and the grid of a number. The grid starts at `min`, or at 0 when there is no minimum.
+@derive(Eq, std.Show, Copy)
+pub struct NumberRange {
+    pub min: f64 = std.f64.NEG_INFINITY
+    pub max: f64 = std.f64.INFINITY
+    /// Zero: every value is good.
+    pub step: f64 = 1.0
+    /// What a large move goes. Without it, ten steps.
+    pub large: Option<f64> = .None
+    /// What a small move goes, on its own grid. Without it, one step.
+    pub small: Option<f64> = .None
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum NumberSize { Step, Large, Small }
+
+/// What a key or a hand asks of a number.
+@derive(Eq, std.Show, Copy)
+pub enum NumberMove {
+    Step { up: bool, size: NumberSize }
+    Least
+    Most
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum NumberArrows {
+    All
+    /// Up and Down go to the page.
+    Across
+    /// Left and Right go to the caret of a text.
+    Upright
+}
+
+/// Where a hand lands.
+@derive(Eq, std.Show, Copy)
+pub struct NumberScrub {
+    pub value: f64
+    /// The point that pulls the value, thus the one to keep when the hand leaves.
+    pub point: Option<f64> = .None
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum NumberScale {
+    Linear
+    /// The same distance for each factor. The minimum must be more than 0.
+    Log
+}
+
+/// How many decimals a number has.
+pub fn decimals_of(value: f64) -> u64 {
+    if !std.f64.is_finite(value) { return 0 }
+    let d = Digits.of(value)
+    std.num.max(d.digits.len().to_i64() - d.point, 0).to_u64()
+}
+
+/// Rounds to `decimals`, half away from zero, as a person reads the number: 1.005 gives 1.01.
+pub fn round_to(value: f64, decimals: u64) -> f64 {
+    if !std.f64.is_finite(value) { return value }
+    let d = Digits.of(value)
+    d.round(decimals)
+    d.number()
+}
+
+/// The largest value of the grid.
+pub fn NumberRange.top(r: NumberRange) -> f64 {
+    if !std.f64.is_finite(r.max) || !(r.step > 0.0) { return r.max }
+    let steps = std.f64.floor(step_count(r.max, r.base(), r.step))
+    let top = r.at(steps)
+    if top > r.max { r.at(steps - 1.0) } else { top }
+}
+
+/// The nearest value of the grid between the limits.
+pub fn NumberRange.snap(r: NumberRange, value: f64) -> f64 {
+    if !(r.step > 0.0) { return std.f64.clamp(value, r.min, std.f64.max(r.max, r.min)) }
+    let near = r.at(nearest(step_count(value, r.base(), r.step)))
+    round_to(limit(near, r.min, r.top()), r.decimals())
+}
+
+/// The value `steps` steps away. A value that is not on the grid goes to the grid first.
+pub fn NumberRange.step_from(r: NumberRange, value: f64, steps: f64) -> f64 {
+    if !(r.step > 0.0) { return limit(value + steps, r.min, r.max) }
+    let place = step_count(value, r.base(), r.step)
+    let from = if steps > 0.0 { std.f64.floor(place) } else { std.f64.ceil(place) }
+    round_to(limit(r.at(from + steps), r.min, r.top()), r.decimals())
+}
+
+/// The value after a move.
+pub fn NumberRange.move_from(r: NumberRange, value: f64, by: NumberMove) -> f64 {
+    let .Step { up, size } = by else { return if by is .Least { r.min } else { r.top() } }
+    let sign = if up { 1.0 } else { -1.0 }
+    match size {
+        .Step => r.step_from(value, sign)
+        .Small => if r.small is .Some(small) { NumberRange { step: small, ..r }.step_from(value, sign) } else { r.step_from(value, sign) }
+        .Large => r.snap(limit(value + sign * (r.large ?? r.step * 10.0), r.min, r.max))
+    }
+}
+
+/// The value after a move that stops at the first of `points` in its way, or at one that is `near`
+/// its end. It leaves freely the point where it is.
+pub fn NumberRange.move_by_points(r: NumberRange, value: f64, by: NumberMove, points: [f64], near: f64) -> f64 {
+    let next = r.move_from(value, by)
+    let .Step { up, .. } = by else { return next }
+    let sign = if up { 1.0 } else { -1.0 }
+    let stop: Option<f64> = .None
+    for p in points {
+        let closer = if stop is .Some(old) { (p - old) * sign < 0.0 } else { true }
+        if (p - value) * sign > 0.0 && (next + sign * near - p) * sign >= 0.0 && closer { stop = .Some(p) }
+    }
+    if stop is .Some(p) { limit(p, r.min, r.max) } else { next }
+}
+
+/// Where a hand at `value` lands: at the nearest of `points` that is at most `near`, or on the grid.
+/// `pull` gets how close the point is, from 0 to 1, and answers how much it pulls: always 1.0 jumps
+/// to the point, and the same number goes to it slowly.
+@inline
+pub fn NumberRange.scrub(r: NumberRange, value: f64, points: [f64], near: f64, pull: |f64| -> f64) -> NumberScrub {
+    let best: Option<f64> = .None
+    for p in points {
+        let far = std.f64.abs(p - value)
+        if far <= near && (if best is .Some(b) { far < std.f64.abs(b - value) } else { true }) { best = .Some(p) }
+    }
+    let .Some(found) = best else { return NumberScrub { value: r.snap(value) } }
+    let point = std.f64.max(std.f64.min(found, r.max), r.min)
+    if near <= 0.0 { return NumberScrub { value: point, point: .Some(point) } }
+    let part = pull(1.0 - std.f64.abs(point - value) / near)
+    NumberScrub { value: std.f64.max(std.f64.min(value + (point - value) * part, r.max), r.min), point: .Some(point) }
+}
+
+/// Puts a value in the loop from `min` up to `max`: 370 in 0 to 360 is 10.
+pub fn wrap_number(value: f64, min: f64, max: f64) -> f64 {
+    if !(max > min) { return min }
+    let at = std.f64.rem_euclid(value - min, max - min)
+    if at >= max - min { min } else { at + min }
+}
+
+/// Where a value is between two limits, from 0 to 1.
+pub fn fraction_of(value: f64, min: f64, max: f64, scale: NumberScale) -> f64 {
+    let low = scale.even(min)
+    let part = (scale.even(limit(value, min, max)) - low) / (scale.even(max) - low)
+    if std.f64.is_finite(part) { std.f64.clamp(part, 0.0, 1.0) } else { 0.0 }
+}
+
+/// The value at a part of the line between two limits. `NumberRange.snap` puts it on the grid.
+pub fn value_at(part: f64, min: f64, max: f64, scale: NumberScale) -> f64 {
+    let low = scale.even(min)
+    let at = low + std.f64.clamp(part, 0.0, 1.0) * (scale.even(max) - low)
+    limit(if scale is .Log { std.f64.exp(at) } else { at }, min, max)
+}
+
+/// The move that a key asks. Shift goes far, Alt goes near, and `rtl` turns Left and Right.
+/// A slider that goes up gives `rtl: false`, because its Left and Right do not turn.
+pub fn number_key(key: ui.KeyIn, mods: ui.Mods, arrows: NumberArrows, rtl: bool) -> Option<NumberMove> {
+    if mods.cmd || mods.ctrl { return .None }
+    let size: NumberSize = if mods.shift { .Large } else if mods.opt { .Small } else { .Step }
+    match key {
+        .Home => .Some(.Least)
+        .End => .Some(.Most)
+        .PageUp => .Some(.Step { up: true, size: .Large })
+        .PageDown => .Some(.Step { up: false, size: .Large })
+        .Up => if arrows is .Across { .None } else { .Some(.Step { up: true, size }) }
+        .Down => if arrows is .Across { .None } else { .Some(.Step { up: false, size }) }
+        .Right => if arrows is .Upright { .None } else { .Some(.Step { up: !rtl, size }) }
+        .Left => if arrows is .Upright { .None } else { .Some(.Step { up: rtl, size }) }
+        _ => .None
+    }
+}
+
+/// The decimal digits of a number, with the point after the first `point` of them.
+struct Digits { minus: bool, digits: Vec<u8>, point: i64 }
+
+fn Digits.of(value: f64) -> Digits {
+    let text = ""
+    std.text.push_f64_shortest(mut text, std.f64.abs(value))
+    let d = Digits { minus: value < 0.0, digits: [], point: 0 }
+    let after = false
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == 'e' {
+            let shift = std.num.parse_i64(text[i + 1..]) ?? 0
+            d.point += shift
+            break
+        }
+        if b == '.' { after = true } else {
+            if b != '0' || d.digits.len() > 0 {
+                d.digits.push(b - 48)
+                if !after { d.point += 1 }
+            } else if after { d.point -= 1 }
+        }
+        i += 1
+    }
+    d.trim()
+    d
+}
+
+/// Moves the point to the right.
+fn Digits.shift(mut d: Digits, by: i64) { if d.digits.len() > 0 { d.point += by } }
+
+fn Digits.round(mut d: Digits, decimals: u64) { d.keep(d.point + decimals.to_i64()) }
+
+/// Keeps the first `count` digits, half away from zero.
+fn Digits.keep(mut d: Digits, count: i64) {
+    if count >= d.digits.len().to_i64() { return }
+    if count < 0 {
+        d.digits.clear()
+        d.trim()
+        return
+    }
+    let n = count.to_u64()
+    let up = d.digits[n] >= 5
+    d.digits = d.digits.slice(0, n)
+    if up {
+        let i = n
+        while i > 0 && d.digits[i - 1] == 9 {
+            d.digits[i - 1] = 0
+            i -= 1
+        }
+        if i > 0 { d.digits[i - 1] += 1 } else {
+            let more: Vec<u8> = [1]
+            for x in d.digits { more.push(x) }
+            d.digits = more
+            d.point += 1
+        }
+    }
+    d.trim()
+}
+
+fn Digits.number(d: Digits) -> f64 {
+    if d.digits.len() == 0 { return 0.0 }
+    let text = if d.minus { "-" } else { "" }
+    for x in d.digits { std.text.push_byte(mut text, x + 48) }
+    text.push("e")
+    std.text.push_i64(mut text, d.point - d.digits.len().to_i64())
+    std.num.parse_f64(text) ?? 0.0
+}
+
+priv fn Digits.trim(mut d: Digits) {
+    while d.digits.len() > 0 && d.digits[d.digits.len() - 1] == 0 { let _ = d.digits.pop() ?? 0 }
+    if d.digits.len() == 0 {
+        d.minus = false
+        d.point = 0
+    }
+}
+
+priv fn NumberRange.base(r: NumberRange) -> f64 { if std.f64.is_finite(r.min) { r.min } else { 0.0 } }
+
+priv fn NumberRange.decimals(r: NumberRange) -> u64 { std.num.max(decimals_of(r.step), decimals_of(r.base())) }
+
+priv fn NumberRange.at(r: NumberRange, steps: f64) -> f64 { round_to(r.base() + steps * r.step, r.decimals()) }
+
+/// The value in a line where equal distances are equal steps.
+priv fn NumberScale.even(s: NumberScale, value: f64) -> f64 { if s is .Log { std.f64.ln(value) } else { value } }
+
+/// The minimum wins when the limits are not in order.
+priv fn limit(value: f64, min: f64, max: f64) -> f64 { std.f64.max(std.f64.min(value, max), min) }
+
+priv fn nearest(x: f64) -> f64 { std.f64.floor(x + 0.5) }
+
+/// The steps from `base` to a value, without the error of the binary fractions: the numbers add an
+/// error in proportion to their size, and the division adds one after the digit 15.
+priv fn step_count(value: f64, base: f64, step: f64) -> f64 {
+    let count = (value - base) / step
+    let whole = nearest(count)
+    let error = 2.0 * std.f64.EPSILON * (std.f64.abs(value) + std.f64.abs(base)) / step
+    if std.f64.abs(count - whole) <= error || !std.f64.is_finite(count) { return whole }
+    let d = Digits.of(count)
+    d.keep(15)
+    d.number()
+}
