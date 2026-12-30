@@ -72,7 +72,8 @@ pub fn Repeat.rest(mut s: Repeat) { if s.press is .Some(p) { s.press = .Some(Rep
 /// When to send `Tick`.
 pub fn Repeat.wakes_at(s: Repeat) -> Option<u64> { if s.press is .Some(p) { p.next_ms } else { .None } }
 
-/// Puts the behavior on the node just closed, which is a button. Space and Enter press it too.
+/// Puts the behavior on the node just closed, which is a button. Space and Enter press it too. `ui`
+/// does not say that the button went away: send `Cancel` when it does during a press.
 pub fn on_repeat<Msg>(mut v: ui.View<Msg>, s: Repeat, name: str, send: |RepeatEvent| -> Msg) { on_repeat_with(mut v, s, name) { (event: RepeatEvent, _mods: ui.Mods) -> Msg => send(event) } }
 
 /// The same, with the modifiers that the person has down, as Shift for a large step.
