@@ -1,0 +1,173 @@
+namespace behave
+
+priv const STRIP_ENTRY_PT: f32 = 100.0
+priv fn toggle_entries() -> Vec<Entry> { [Entry { text: "Bold" }, Entry { text: "Italic" }, Entry { text: "Strike", off: true }, Entry { text: "Code" }] }
+
+/// The entry at a place of a line of entries of 100 points.
+fn strip_at(n: u64, x: f32, y: f32) -> Option<u64> {
+    if x < 0.0 || y < 0.0 || y >= 30.0 { return .None }
+    let i = (x / STRIP_ENTRY_PT).to_u64()
+    if i < n { .Some(i) } else { .None }
+}
+
+test "a press on a toggle leaves only it, and the next press leaves none" {
+    // Arrange
+    let s = ToggleGroup {}
+    let rule = ToggleRule {}
+    // Act
+    let one = s.hear(.Press(1), toggle_entries(), [0u64], rule)
+    let none = s.hear(.Press(1), toggle_entries(), [1u64], rule)
+    let kept = s.hear(.Press(1), toggle_entries(), [1u64], ToggleRule { keeps_one: true })
+    // Assert
+    assert one == .Value([1u64]) && none == .Value([]) && kept is .Nothing
+}
+
+test "with many toggles the value is in the order of the entries" {
+    // Arrange
+    let s = ToggleGroup {}
+    let rule = ToggleRule { many: true, keeps_one: true }
+    // Act
+    let two = s.hear(.Press(0), toggle_entries(), [3u64], rule)
+    let one = s.hear(.Press(3), toggle_entries(), [0u64, 3u64], rule)
+    let none = s.hear(.Press(0), toggle_entries(), [0u64], rule)
+    // Assert
+    assert two == .Value([0u64, 3u64]) && one == .Value([0u64]) && none == .Value([])
+}
+
+test "a toggle that is off gets the focus, but not a press" {
+    // Arrange
+    let s = ToggleGroup {}
+    let _ = s.hear(.Focus(1), toggle_entries(), [], ToggleRule {})
+    // Act
+    let to = s.hear(.Go(.Next), toggle_entries(), [], ToggleRule {})
+    // Assert
+    assert to == .Focus(2) && s.hear(.Press(2), toggle_entries(), [], ToggleRule {}) is .Nothing
+}
+
+test "Tab gets to the first pressed toggle that is on, and then to the last one with the focus" {
+    // Arrange
+    let s = ToggleGroup {}
+    let rule = ToggleRule { many: true }
+    // Act
+    let first = s.stop(toggle_entries(), [2u64, 3u64], rule)
+    let _ = s.hear(.Go(.First), toggle_entries(), [2u64, 3u64], rule)
+    let _ = s.hear(.Leave, toggle_entries(), [2u64, 3u64], rule)
+    // Assert
+    assert first == .Some(3) && s.stop(toggle_entries(), [2u64, 3u64], rule) == .Some(0) && ToggleGroup {}.stop(toggle_entries(), [], rule) == .Some(0)
+}
+
+test "a group with all its toggles off keeps its stop" {
+    // Arrange
+    let entries = [Entry { text: e.text.clone(), off: true } for e in toggle_entries()]
+    // Act
+    let stop = ToggleGroup {}.stop(entries, [], ToggleRule {})
+    // Assert
+    assert stop == .Some(0)
+}
+
+// The scene
+
+@derive(Eq)
+priv enum ToggleMsg { Group(RovingEvent), Alone }
+priv struct ToggleApp { s: ToggleGroup = ToggleGroup {}, value: Vec<u64> = [], alone: Checked = .Part, rule: ToggleRule = ToggleRule { many: true } }
+
+impl ui.App<ToggleMsg> for ToggleApp {
+    fn draw(a: Self, mut v: ui.View<ToggleMsg>) {
+        let entries = toggle_entries()
+        v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.row("alone", ui.Box { w: .Fixed(100.0), h: .Fixed(30.0) }) { mut v => on_toggle(mut v, "Bold", a.alone, "mixed", false, .Alone) }
+            v.row("group", ui.Box { w: .Fixed(400.0), h: .Fixed(30.0) }) { mut v =>
+                for i in 0..entries.len() {
+                    v.rect("t$i", ui.Box { w: .Fixed(100.0), h: .Fixed(30.0) })
+                    describe_toggle(mut v, entries[i], if a.value.contains(i) { .On } else { .Off }, "mixed")
+                }
+            }
+            on_toggle_group(mut v, a.s, entries, a.value, a.rule, { x, y => strip_at(4, x, y) }) { e => .Group(e) }
+        }
+    }
+    fn on(mut a: Self, msg: ToggleMsg, mut _cmds: ui.Cmds<ToggleMsg>) {
+        match msg {
+            .Group(e) => if a.s.hear(e, toggle_entries(), a.value, a.rule) is .Value(v) { a.value = v.clone() }
+            .Alone => a.alone = a.alone.pressed()
+        }
+    }
+}
+
+test "in the scene the pointer and the keys press toggles, and the arrows press none" {
+    // Arrange
+    let d = hand_stage<ToggleApp, ToggleMsg>(ToggleApp {})
+    // Act
+    d.down(310.0, 45.0)
+    d.up(310.0, 45.0)
+    let pointer = d.app.value.clone()
+    d.key(.Right)
+    let moved = d.app.value.clone()
+    d.key(.Space)
+    d.key(.Right)
+    d.key(.Right)
+    d.key(.Enter)
+    // Assert
+    assert pointer == [3u64] && moved == [3u64] && d.app.value == [0u64, 3u64] && d.app.s.roving.at == .Some(2)
+}
+
+test "in the scene a toggle that is pressed in part says it, and a press presses all of it" {
+    // Arrange
+    let d = hand_stage<ToggleApp, ToggleMsg>(ToggleApp {})
+    let id = ui.key("root").child("alone")
+    // Act
+    let before = d.scene.a11y.speak(id)
+    d.down(10.0, 10.0)
+    d.up(10.0, 10.0)
+    let after = d.scene.a11y.speak(id)
+    // Assert
+    assert before.contains("Bold") && before.contains("mixed") && !after.contains("mixed") && d.app.alone is .On
+}
+
+// Every order of the keys and of the presses
+
+@derive(Eq, std.Hash, std.Show)
+priv struct ToggleWorld { at: Option<u64>, value: Vec<u64>, turns: u64 }
+
+priv struct ToggleModel { rule: ToggleRule, turns: u64 = 5, no_guard: bool = false }
+
+impl verify.Named<RovingEvent> for ToggleModel { fn action_name(_m: Self, a: RovingEvent) -> str { std.text.show(a) } }
+
+impl verify.Model<ToggleWorld, RovingEvent> for ToggleModel {
+    fn init(m: Self, mut out: Vec<ToggleWorld>) { out.push(ToggleWorld { at: .None, value: [1], turns: m.turns }) }
+
+    fn actions(_m: Self, w: ToggleWorld, mut out: Vec<RovingEvent>) {
+        if w.turns == 0 { return }
+        for a in [RovingEvent.Go(.Next), .Go(.Back), .Go(.Last), .Leave] { out.push(a) }
+        for at in 0..4u64 {
+            out.push(.Focus(at))
+            out.push(.Press(at))
+        }
+    }
+
+    fn step(m: Self, w: ToggleWorld, a: RovingEvent) -> Option<ToggleWorld> {
+        let s = ToggleGroup { roving: Roving { at: w.at } }
+        let done = s.hear(a, toggle_entries(), w.value, m.rule)
+        let value = if done is .Value(v) { v.clone() } else { w.value.clone() }
+        if m.no_guard && a is .Press(at) { value = toggled(w.value, at, m.rule) ?? w.value.clone() }
+        .Some(ToggleWorld { at: s.roving.at, value: move value, turns: w.turns - 1 })
+    }
+
+    fn check(m: Self, w: ToggleWorld, mut out: Vec<verify.FailureId>) {
+        must(!w.value.contains(2), "a_toggle_that_is_off_is_never_pressed", mut out)
+        must(m.rule.many || w.value.len() <= 1, "only_one_is_pressed", mut out)
+        must(!m.rule.keeps_one || m.rule.many || w.value.len() == 1, "one_stays_pressed", mut out)
+        for i in 1..w.value.len() { must(w.value[i - 1] < w.value[i], "the_value_is_in_order", mut out) }
+    }
+}
+
+test "model: no order of events breaks the rule of a group" {
+    for rule in [ToggleRule {}, ToggleRule { keeps_one: true }, ToggleRule { many: true }] {
+        let space = verify.spec<ToggleModel, ToggleWorld, RovingEvent>(ToggleModel { rule }).explore(.{ name: "toggles", deadlock: false })
+        assert space.states_len() > 20
+    }
+}
+
+test "model: the check finds a press on a toggle that is off" {
+    let proof = verify.spec<ToggleModel, ToggleWorld, RovingEvent>(ToggleModel { rule: ToggleRule {}, no_guard: true }).try_explore(.{ name: "toggles", deadlock: false }).verdict
+    verify.breaks("off_is_pressed", proof, op: .Some("state")).assert_caught()
+}
