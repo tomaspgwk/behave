@@ -10,7 +10,18 @@ pub struct Floating {
     pub instant: bool = false
     /// See `PlaceWant.inside`.
     pub inside: bool = false
+    /// The controls that lost the focus to a window that opened. It comes back to them.
+    pub lent: Vec<FloatLent> = []
+    /// The order of the top layer when a control got the focus.
+    under: u64 = 0
 }
+
+/// A control, and the `order` of the layer that took the focus from it.
+@derive(Eq, std.Show)
+pub struct FloatLent { pub from: str, pub order: u64, pub at_ms: u64 }
+
+/// The focus gets to a window that opens in this time. After it, the user moved the focus.
+priv const FLOAT_TAKES_MS: u64 = 300
 
 /// Make it with `FloatingRules.of`, in each event and in each view, from the size of the window.
 @derive(Eq, std.Show)
@@ -50,6 +61,8 @@ pub fn Floating.hear(mut s: Floating, event: PopupEvent, r: FloatingRules, mut l
     if event is .Tick && s.motion.tick(now_ms) is .Gone { layers.gone(r.id) }
     let warm = r.popup.warm && s.popup.closed_ms is .Some(at) && now_ms < at + POPUP_WARM_MS
     let was = s.popup.control
+    if event is .Unfocus(from) { s.lend(from, layers, now_ms) }
+    let event = if event is .Focus { from, area, by_key } { PopupEvent.Focus { from: from.clone(), area, by_key: !s.is_given(from, layers, now_ms) && by_key } } else { event.clone() }
     let done = s.popup.hear(event, r.popup, now_ms)
     match done {
         .Opened(_) => {
@@ -132,6 +145,34 @@ fn Floating.put(s: Floating, r: FloatingRules, mut layers: Layers) {
     let l = r.kind.layer(r.id, r.parent)
     let modal = r.modal ?? l.modal
     layers.push(Layer { modal, area: s.place(r).area, control: s.popup.control, ..l })
+}
+
+/// A control lost the focus. A layer that opened while it had the focus took it.
+priv fn Floating.lend(mut s: Floating, from: str, layers: Layers, now_ms: u64) {
+    let order = top_order(layers)
+    if order > s.under { s.lent.push(FloatLent { from: from.clone(), order, at_ms: now_ms }) }
+}
+
+/// Whether the application gave the focus to a control, and not the user: a window that closed gives
+/// it back, or one that opened takes it.
+priv fn Floating.is_given(mut s: Floating, from: str, layers: Layers, now_ms: u64) -> bool {
+    let given = false
+    for l in s.lent { if if l.from == from { !has_order(layers, l.order) } else { now_ms < l.at_ms + FLOAT_TAKES_MS } { given = true } }
+    s.lent.retain({ (l: FloatLent) -> bool => l.from != from && has_order(layers, l.order) })
+    s.under = top_order(layers)
+    given
+}
+
+/// The number of the last window that opened. A tooltip and a toast do not take the focus.
+priv fn top_order(layers: Layers) -> u64 {
+    let order = 0u64
+    for l in layers.open { if l.leaving is .None && !l.passive && !l.persistent { order = std.num.max(order, l.order) } }
+    order
+}
+
+priv fn has_order(layers: Layers, order: u64) -> bool {
+    for l in layers.open { if l.order == order { return l.leaving is .None } }
+    false
 }
 
 priv fn Floating.moves(mut s: Floating, open: bool, r: FloatingRules, mut layers: Layers, now_ms: u64) {

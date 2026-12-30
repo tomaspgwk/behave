@@ -336,6 +336,23 @@ test "a name that the focus opened comes back when the pointer leaves another co
     assert back is .Moved && s.shows("a") && s.by is .Focus && gone == .Closed { why: .Leave, focus: false }
 }
 
+test "the focus that the application moves to a control does not open its window, one time" {
+    // Arrange
+    let s = Popup {}
+    let rules = PopupKind.Tooltip.rules()
+    s.returns = "a"
+    // Act
+    let _ = s.hear(.Unfocus("ok"), rules, 0)
+    let moved = s.hear(focused("a", A_AT), rules, 0)
+    let _ = s.hear(.Unfocus("a"), rules, 10)
+    let by_key = s.hear(focused("a", A_AT), rules, 20)
+    let _ = s.hear(.Unfocus("a"), rules, 30)
+    let _ = s.hear(.Tick, rules, 100)
+    let by_press = s.hear(.Focus { from: "a", area: A_AT, by_key: false }, rules, 200)
+    // Assert
+    assert moved is .Nothing && by_key == .Opened(false) && by_press is .Nothing
+}
+
 test "the list of a field keeps the focus in the field, and the one of a select takes it" {
     // Arrange
     let (field, select) = (Popup {}, Popup {})

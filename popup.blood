@@ -91,8 +91,9 @@ pub struct Popup {
     /// The controls below the pointer, the inner one last.
     pub over: Vec<PopupSpot> = []
     pub over_body: bool = false
-    /// The control with the focus, and the one to which the focus goes back.
     pub focus: Option<PopupSpot> = .None
+    /// The control to which the focus goes back. The next focus on it does not open its window: an
+    /// application that moves the focus to a control writes its name here.
     pub returns: str = ""
     /// The control that the focus opened, while the pointer shows another.
     pub covered: Option<PopupSpot> = .None
@@ -114,7 +115,8 @@ pub enum PopupEvent {
     LeaveBody { crosses: bool }
     /// The pointer is between the control and the window, on the way or out of it.
     Cross { on: bool }
-    Focus { from: str, area: Area }
+    /// `by_key`: the user moved it there with the keyboard. A press or the application did not.
+    Focus { from: str, area: Area, by_key: bool = true }
     Unfocus { from: str }
     /// The focus went in the window, or out of it.
     Hold { on: bool }
@@ -216,14 +218,14 @@ pub fn Popup.hear(mut s: Popup, event: PopupEvent, rules: PopupRules, now_ms: u6
             if on { s.keep() } else { s.leave(rules, now_ms) }
             .Nothing
         }
-        .Focus { from, area } => {
+        .Focus { from, area, by_key } => {
             s.put(from, area)
             let spot = PopupSpot { from: from.clone(), area }
             s.focus = .Some(spot.clone())
             let back = s.returns == from
             s.returns = ""
             // With the pointer on it, a press gave it the focus.
-            let over = s.is_over(from)
+            let over = s.is_over(from) || !by_key
             // The focus did not leave. A window of the pointer needs one that opens it.
             if s.wait is .Some(.Close { why, .. }) && why is .FocusOut && (s.from == from || rules.focus_ms is .Some(_)) && (over || !(s.by is .Hover)) { s.wait = .None }
             if back || over || rules.off { return .Nothing }
@@ -234,7 +236,7 @@ pub fn Popup.hear(mut s: Popup, event: PopupEvent, rules: PopupRules, now_ms: u6
         }
         .Unfocus(from) => {
             if s.focus is .Some(f) && f.from == from { s.focus = .None }
-            s.returns = ""
+            if s.returns == from { s.returns = "" }
             if s.covered is .Some(c) && c.from == from { s.covered = .None }
             if s.wait is .Some(.Open { spot, by, .. }) && spot.from == from && by is .Focus { s.wait = .None }
             if rules.focus_ms is .Some(_) && s.open && !(s.by is .Hover) && s.from == from { s.wait = .Some(.Close { at_ms: now_ms + POPUP_HOP_MS, why: .FocusOut }) }
@@ -313,6 +315,8 @@ pub fn Popup.is_over(s: Popup, from: str) -> bool {
 pub fn on_popup<Msg: std.Storable>(mut v: ui.View<Msg>, s: Popup, from: str, rules: PopupRules, window: Area, send: |move PopupEvent| -> Msg) {
     let over = s.is_over(from)
     let known = s.place_of(from)
+    // After the wheel, a press can come to a control on which the pointer did not move.
+    let hovered = rules.focus_ms is .Some(_) && v.is_hovered(v.last_id())
     if rules.press {
         v.on_click(send(.Press(from.clone())))
         v.describe(if s.shows(from) { ui.EXPANDED } else { 0 }, "")
@@ -322,7 +326,7 @@ pub fn on_popup<Msg: std.Storable>(mut v: ui.View<Msg>, s: Popup, from: str, rul
         match e.kind {
             .Move => if over && known == area { .Pass } else { .Send(send(.Enter { from: from.clone(), area, at: .Some(spot_of(e)) })) }
             .Leave => .Send(send(.Leave { from: from.clone(), crosses: s.shows(from) && in_bridge(area, window, spot_of(e)), at: .Some(spot_of(e)) }))
-            .Focus => .Send(send(.Focus { from: from.clone(), area }))
+            .Focus => .Send(send(.Focus { from: from.clone(), area, by_key: !hovered }))
             .Blur => .Send(send(.Unfocus(from.clone())))
             _ => .Pass
         }

@@ -162,6 +162,47 @@ test "a control that goes away below the pointer does not show its tooltip later
     assert seen == [false, true, false, false, true, false]
 }
 
+/// Opens the dialog from the first row, closes it, and says if a tooltip shows on the way.
+priv fn tip_after_dialog(motion_ms: u64, by_hand: bool) -> str {
+    let d = hand_stage<TipApp, TipMsg>(TipApp { asks: true, motion_ms })
+    if by_hand { d.tip_click(50.0, 115.0) } else {
+        d.focus(tip_row("one"))
+        d.tip_wait(1000)
+        d.key(.Enter)
+    }
+    d.tip_wait(16)
+    let opened = d.app.ask.window.popup.open
+    // `ui` tells of the focus with the next input.
+    d.pull(700.0, 500.0)
+    d.tip_wait(5000)
+    let inside = d.app.tip.popup.open
+    d.key(.Tab)
+    d.tip_wait(100)
+    let tab = d.app.tip.popup.open
+    d.tip_wait(3000)
+    // The first Escape is for the tooltip.
+    if by_hand { d.tip_click(700.0, 500.0) } else { for _ in 0..2 { d.key(.Escape) } }
+    d.tip_wait(5000)
+    d.pull(710.0, 500.0)
+    d.tip_wait(5000)
+    d.pull(720.0, 500.0)
+    let after = d.app.tip.popup.open
+    let back = d.scene.focused() == tip_row("one")
+    d.key(.Tab)
+    d.tip_wait(100)
+    let next = d.app.tip.popup.from.clone()
+    d.key(.Tab, ui.Mods { shift: true })
+    d.tip_wait(100)
+    "opened=$opened inside=$inside tab=$tab back=$back after=$after next=$next again=${d.app.tip.popup.shows("one")}"
+}
+
+test "the focus that a dialog takes or gives back does not open a tooltip, and the Tab does" {
+    // Act
+    let seen = [tip_after_dialog(0, false), tip_after_dialog(0, true), tip_after_dialog(200, false)]
+    // Assert
+    for s in seen { assert s == "opened=true inside=false tab=true back=true after=false next=two again=true" }
+}
+
 // A window that a press opened, and a page that moves below it
 
 priv struct SideApp { pop: Floating = Floating {}, layers: Layers = Layers {}, side: f32 = 300.0 }
@@ -197,4 +238,35 @@ test "a popover follows its control when the pointer finds it in another place" 
     d.pull(352.0, 16.0)
     // Assert
     assert before == 300.0 && d.app.pop.place(side_rules()).area.x == 320.0 && d.app.layers.open[0].control.x == 320.0 && d.app.pop.popup.by is .Press
+}
+
+// Rows that the wheel moves below the pointer
+
+priv struct WheelApp { tip: Floating = Floating {}, layers: Layers = Layers {} }
+
+@derive(Eq, std.Show)
+priv enum WheelMsg { Tip { event: PopupEvent }, Use }
+
+impl ui.App<WheelMsg> for WheelApp {
+    fn draw(a: Self, mut v: ui.View<WheelMsg>) {
+        v.scroll("list", ui.Box { w: .Fill, h: .Fixed(200.0) }) { mut v =>
+            for i in 0..40u64 {
+                v.button_box("row$i", "", .Fixed(100.0), .Fixed(30.0), ui.StyleId.none(), .Use)
+                on_tooltip(mut v, a.tip, "row$i", tip_rules(), "Delete", true) { move e => .Tip(e) }
+            }
+        }
+    }
+
+    fn on(mut a: Self, m: WheelMsg, mut _cmds: ui.Cmds<WheelMsg>) { if m is .Tip(e) { let _ = a.tip.hear(e, tip_rules(), mut a.layers, 0) } }
+}
+
+test "a press on a control that the wheel put below the pointer does not open its tooltip" {
+    // Arrange
+    let d = hand_stage<WheelApp, WheelMsg>(WheelApp {})
+    d.pull(50.0, 15.0)
+    d.put(.Wheel { x: 50.0, y: 15.0, dy: 60.0, precise: true })
+    // Act
+    d.put(.Down { x: 50.0, y: 15.0 })
+    // Assert
+    assert d.scene.focused() == ui.key("list").child("row2") && !d.app.tip.popup.open
 }
