@@ -1,0 +1,106 @@
+/// The size of a pane that the user changes from its edge.
+namespace behave
+
+@derive(Eq, std.Show, Copy)
+pub struct Split {
+    /// The size that the user selected. A small window can show less: see `Split.shown`.
+    pub size: f32
+    pub folded: bool = false
+    pub held: Option<Grab> = .None
+}
+
+/// What the pane was when the hand took its edge.
+@derive(Eq, std.Show, Copy)
+pub struct Grab { pub at: f32, pub shown: f32, pub size: f32, pub folded: bool }
+
+@derive(Eq, std.Show, Copy)
+pub struct SplitRange {
+    pub min: f32
+    pub max: f32
+    /// The size after a double click.
+    pub start: f32
+    /// Below this size the pane folds. Zero: it never folds.
+    pub fold_below: f32 = 0.0
+    /// The size of the folded pane.
+    pub folded: f32 = 0.0
+    /// The pane is after its edge, thus it grows when the hand goes back.
+    pub after: bool = false
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum SplitEvent {
+    Grab { at: f32 }
+    Pull { at: f32 }
+    Drop
+    Cancel
+    Reset
+    /// The keyboard makes the pane larger, or smaller below zero.
+    Step { by: f32 }
+}
+
+/// Applies an event. Answers true when the size is one to keep, and not a step of a drag.
+pub fn Split.hear(mut s: Split, event: SplitEvent, range: SplitRange) -> bool {
+    match event {
+        .Grab(at) => {
+            s.held = .Some(Grab { at, shown: s.shown(range), size: s.size, folded: s.folded })
+            false
+        }
+        .Pull(at) => {
+            if s.held is .Some(g) { if at != g.at || s.shown(range) != g.shown { s.set(g.shown + (if range.after { g.at - at } else { at - g.at }), range) } }
+            false
+        }
+        .Drop => {
+            let .Some(g) = s.held else { return false }
+            s.held = .None
+            s.size != g.size || s.folded != g.folded
+        }
+        .Cancel => {
+            if s.held is .Some(g) {
+                s.size = g.size
+                s.folded = g.folded
+            }
+            s.held = .None
+            false
+        }
+        .Reset => {
+            s.held = .None
+            s.folded = false
+            s.size = range.start
+            true
+        }
+        .Step(by) => {
+            if s.folded && by > 0.0 { s.set(range.min, range) } else { s.set(s.shown(range) + by, range) }
+            true
+        }
+    }
+}
+
+/// The size on the screen.
+pub fn Split.shown(s: Split, range: SplitRange) -> f32 { if s.folded { range.folded } else { fit(s.size, range) } }
+
+/// Puts the behavior on the node just closed, which is the edge. `step` is how far an arrow key
+/// moves it while it has the focus, and zero leaves the arrows to the window.
+pub fn on_split<Msg>(mut v: ui.View<Msg>, s: Split, range: SplitRange, step: f32, send: |SplitEvent| -> Msg) {
+    let held = s.held is .Some(_)
+    let grow = if range.after { -step } else { step }
+    v.on_input({ move e =>
+        // The edge moves with the hand, thus only the place in the window is of use.
+        let at = e.rect.x + e.x
+        match e.kind {
+            .Down { button: .Left, clicks } => .Send(send(if clicks == 2 { .Reset } else { .Grab(at) }))
+            .Move => if held { .Send(send(.Pull(at))) } else { .Pass }
+            .Up { .. } => if held { .Send(send(.Drop)) } else { .Pass }
+            .Cancel => if held { .Send(send(.Cancel)) } else { .Pass }
+            .Key { key, .. } => if step == 0.0 { .Pass } else { match key { .Left => .Send(send(.Step(-grow))), .Right => .Send(send(.Step(grow))), _ => .Pass } }
+            _ => .Pass
+        }
+    })
+}
+
+priv fn Split.set(mut s: Split, to: f32, range: SplitRange) {
+    s.folded = range.fold_below > 0.0 && to < range.fold_below
+    if !s.folded { s.size = fit(to, range) }
+}
+
+/// The minimum wins when the window has no space for both.
+priv fn fit(size: f32, range: SplitRange) -> f32 { std.num.max(std.num.min(size, range.max), range.min) }

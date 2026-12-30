@@ -1,0 +1,266 @@
+namespace behave
+
+priv const RANGE: SplitRange = SplitRange { min: 100.0, max: 300.0, start: 200.0, fold_below: 60.0, folded: 40.0 }
+
+priv fn entries(n: u64, scroll: f32) -> SortBox { SortBox { first: 0, end: n, row: 10.0, top: 0.0, bottom: 200.0, scroll, most: 500.0 } }
+
+test "a pane follows the hand between its limits, and folds below them" {
+    // Arrange
+    let s = Split { size: 200.0 }
+    let seen: Vec<f32> = []
+    // Act
+    let _ = s.hear(.Grab(200.0), RANGE)
+    for at in [250.0f32, 900.0, 80.0, 30.0, 120.0] {
+        let _ = s.hear(.Pull(at), RANGE)
+        seen.push(s.shown(RANGE))
+    }
+    // Assert
+    assert seen == [250.0, 300.0, 100.0, 40.0, 120.0] && s.hear(.Drop, RANGE)
+}
+
+test "a pane after its edge grows when the hand goes back" {
+    // Arrange
+    let s = Split { size: 200.0 }
+    let range = SplitRange { after: true, ..RANGE }
+    // Act
+    let _ = s.hear(.Grab(700.0), range)
+    let _ = s.hear(.Pull(650.0), range)
+    // Assert
+    assert s.shown(range) == 250.0
+}
+
+test "a pane without a fold keeps its minimum, also when the hand goes out of the window" {
+    // Arrange
+    let s = Split { size: 200.0 }
+    let range = SplitRange { fold_below: 0.0, folded: 0.0, ..RANGE }
+    // Act
+    let _ = s.hear(.Grab(200.0), range)
+    let _ = s.hear(.Pull(-900.0), range)
+    // Assert
+    assert !s.folded && s.shown(range) == 100.0
+}
+
+test "a click on the edge does not lose the size that a small window hides" {
+    // Arrange
+    let s = Split { size: 280.0 }
+    let small = SplitRange { max: 150.0, ..RANGE }
+    // Act
+    let _ = s.hear(.Grab(150.0), small)
+    let _ = s.hear(.Pull(150.0), small)
+    let keep = s.hear(.Drop, small)
+    // Assert
+    assert !keep && s.size == 280.0 && s.shown(small) == 150.0
+}
+
+test "the arrows open a folded pane at its minimum" {
+    // Arrange
+    let s = Split { size: 200.0, folded: true }
+    // Act
+    let _ = s.hear(.Step(16.0), RANGE)
+    // Assert
+    assert !s.folded && s.size == 100.0
+}
+
+test "an entry goes to every other place" {
+    // Arrange
+    let all: Vec<u64> = [0, 1, 2, 3, 4]
+    let good = true
+    for from in 0..5u64 {
+        for to in 0..5u64 {
+            // Act
+            let list = all.clone()
+            moved(mut list, from, to)
+            // Assert
+            let rest = list.clone()
+            let taken = rest.remove(to) ?? 99
+            let before = all.clone()
+            let _ = before.remove(from)?
+            good = good && taken == from && rest == before
+        }
+    }
+    assert good
+}
+
+test "the lines of a list are the ones that cross the window" {
+    verify.property(seed: 5, trials: 500) { mut t =>
+        // Arrange
+        let tops: Vec<f32> = [0.0]
+        for _ in 0..t.uint_span(1, 40) { tops.push(tops[tops.len() - 1] + t.uint_span(1, 60).to_f32()) }
+        let offset = t.uint_span(0, 800).to_f32()
+        let h = t.uint_span(1, 400).to_f32()
+        // Act
+        let (first, end) = visible(tops.view_of(), offset, h)
+        // Assert
+        let n = tops.len() - 1
+        first < end && end <= n && (tops[first] <= offset || first == 0) && (end == n || tops[end] >= offset + h)
+    }
+}
+
+test "a name waits, shows, and stays in the window" {
+    // Arrange
+    let s = Tips {}
+    let over = Area { x: 790.0, y: 580.0, w: 10.0, h: 20.0 }
+    // Act
+    s.point_at(.Some(Tip { text: "Next", area: over }), 1000)
+    let early = s.shown(1449)
+    let late = s.shown(1450)
+    s.hide()
+    let place = tip_place(over, 300.0, 26.0, 800.0, 600.0)
+    // Assert
+    assert early is .None && late is .Some(_) && s.shown(9000) is .None && !s.waits(9000)
+    assert place.area.x + place.area.w <= 800.0 && place.area.y + place.area.h <= over.y && place.align is .End
+}
+
+// Every order of the events of a pane and of a list
+
+@derive(Eq, std.Hash, std.Show)
+priv struct Hand { list: Vec<u64>, size: u64, held: bool, from: u64, to: u64, landed: bool, off: bool, escaped: bool, down: bool, pulls: u64, turns: u64 }
+
+@derive(Eq, std.Show, Copy)
+priv enum Act { Press { at: u64 }, Pull { rows: u64 }, Release, Escape, Settle, Shorter }
+
+priv struct SortModel { turns: u64 = 3, forget_off: bool = false }
+
+impl verify.Named<Act> for SortModel {
+    fn action_name(_m: Self, a: Act) -> str { match a { .Press(_) => "press", .Pull(_) => "pull", .Release => "release", .Escape => "escape", .Settle => "settle", .Shorter => "shorter" } }
+}
+
+impl verify.Model<Hand, Act> for SortModel {
+    fn init(m: Self, mut out: Vec<Hand>) { out.push(Hand { list: [0, 1, 2, 3], size: 4, held: false, from: 0, to: 0, landed: false, off: false, escaped: false, down: false, pulls: 0, turns: m.turns }) }
+
+    fn actions(_m: Self, s: Hand, mut out: Vec<Act>) {
+        if !s.down && s.turns > 0 { for at in 0..s.list.len() { out.push(.Press(at)) } }
+        if s.down {
+            if s.pulls > 0 { for rows in 0..7u64 { out.push(.Pull(rows)) } }
+            out.push(.Release)
+        }
+        if s.held {
+            out.push(.Escape)
+            if s.landed { out.push(.Settle) }
+            if s.list.len() > 2 { out.push(.Shorter) }
+        }
+    }
+
+    fn step(m: Self, old: Hand, act: Act) -> Option<Hand> {
+        let s = old.clone()
+        let sort = Sort { off: s.off, held: if s.held { .Some(Held { from: s.from, to: s.to, area: Area { h: 10.0 }, landed: s.landed }) } else { .None } }
+        let b = entries(s.list.len(), 0.0)
+        match act {
+            .Press(at) => {
+                s.down = true
+                s.escaped = false
+                s.pulls = 2
+                s.turns -= 1
+                if !s.held { s.from = at }
+            }
+            .Pull(rows) => {
+                s.pulls -= 1
+                let _ = sort.hear(.Pull { from: s.from, area: Area { h: 10.0 }, dy: (rows.to_f32() - 3.0) * 10.0 }, b)
+            }
+            .Release => {
+                s.down = false
+                if sort.held is .Some(_) || sort.off { let _ = sort.hear(.Drop, b) }
+            }
+            .Escape => {
+                s.escaped = !s.landed
+                sort.give_up()
+                if !s.down { sort.off = false }
+                if m.forget_off { sort.off = false }
+            }
+            .Settle => if sort.hear(.Settle, b) is .Move { from, to } { moved(mut s.list, from, to) }
+            .Shorter => {
+                let _ = s.list.pop() ?? 0
+                sort.stop()
+            }
+        }
+        s.off = sort.off
+        s.held = sort.held is .Some(_)
+        s.landed = false
+        s.to = 0
+        if sort.held is .Some(h) {
+            s.from = h.from
+            s.to = h.to
+            s.landed = h.landed
+        }
+        .Some(s)
+    }
+
+    fn check(_m: Self, s: Hand, mut out: Vec<verify.FailureId>) {
+        let seen = s.list.clone()
+        seen.sort_by({ (x: u64, y: u64) -> std.Ordering => x.cmp(y) })
+        for i in 1..seen.len() { if seen[i] == seen[i - 1] { out.push(verify.FailureId.invariant("state", .Custom("each_entry_is_there_one_time"))) } }
+        if s.held && (s.from >= s.list.len() || s.to >= s.list.len()) { out.push(verify.FailureId.invariant("state", .Custom("the_place_is_in_the_list"))) }
+        if !s.down && s.held && !s.landed { out.push(verify.FailureId.invariant("state", .Custom("no_row_stays_with_a_hand_that_left"))) }
+        if s.escaped && s.held { out.push(verify.FailureId.invariant("state", .Custom("a_press_takes_no_row_after_escape"))) }
+        if !s.down && s.off { out.push(verify.FailureId.invariant("state", .Custom("a_new_press_can_take_a_row"))) }
+    }
+}
+
+test "model: no order of the hand loses an entry or keeps a row" {
+    let spec = verify.spec<SortModel, Hand, Act>(SortModel {})
+    let space = spec.explore(.{ name: "sort", deadlock: false })
+    assert space.states_len() > 500
+}
+
+test "model: the check finds a list that forgets the Escape" {
+    let broken = verify.spec<SortModel, Hand, Act>(SortModel { turns: 1, forget_off: true })
+    let proof = broken.try_explore(.{ name: "sort", deadlock: false }).verdict
+    verify.breaks("escape_is_forgotten", proof, op: .Some("state")).assert_caught()
+}
+
+@derive(Eq, std.Hash, std.Show)
+priv struct Edge { size: u64, folded: bool, held: Option<(u64, u64, u64, bool)>, small: bool, moves: u64 }
+
+@derive(Eq, std.Show, Copy)
+priv enum Tug { Grab, Pull { at: u64 }, Drop, Cancel, Reset, Step { up: bool }, Window }
+
+priv struct SplitModel { moves: u64 = 6 }
+
+impl verify.Named<Tug> for SplitModel {
+    fn action_name(_m: Self, a: Tug) -> str { match a { .Grab => "grab", .Pull(_) => "pull", .Drop => "drop", .Cancel => "cancel", .Reset => "reset", .Step(_) => "step", .Window => "window" } }
+}
+
+priv fn range_of(small: bool) -> SplitRange { if small { SplitRange { max: 150.0, ..RANGE } } else { RANGE } }
+
+impl verify.Model<Edge, Tug> for SplitModel {
+    fn init(m: Self, mut out: Vec<Edge>) { out.push(Edge { size: 200, folded: false, held: .None, small: false, moves: m.moves }) }
+
+    fn actions(_m: Self, s: Edge, mut out: Vec<Tug>) {
+        if s.moves == 0 { return }
+        for a in [Tug.Grab, .Drop, .Cancel, .Reset, .Step(true), .Step(false), .Window] { out.push(a) }
+        for at in [0u64, 50, 90, 180, 260, 900] { out.push(.Pull(at)) }
+    }
+
+    fn step(_m: Self, old: Edge, act: Tug) -> Option<Edge> {
+        let s = old.clone()
+        s.moves -= 1
+        let p = Split { size: s.size.to_f32(), folded: s.folded, held: if s.held is .Some(g) { .Some(Grab { at: g.0.to_f32(), shown: g.1.to_f32(), size: g.2.to_f32(), folded: g.3 }) } else { .None } }
+        let range = range_of(s.small)
+        match act {
+            .Grab => { let _ = p.hear(.Grab(200.0), range) }
+            .Pull(at) => { let _ = p.hear(.Pull(at.to_f32()), range) }
+            .Drop => { let _ = p.hear(.Drop, range) }
+            .Cancel => { let _ = p.hear(.Cancel, range) }
+            .Reset => { let _ = p.hear(.Reset, range) }
+            .Step(up) => { let _ = p.hear(.Step(if up { 50.0 } else { -50.0 }), range) }
+            .Window => s.small = !s.small
+        }
+        s.size = p.size.to_u64()
+        s.folded = p.folded
+        s.held = if p.held is .Some(g) { .Some((g.at.to_u64(), g.shown.to_u64(), g.size.to_u64(), g.folded)) } else { .None }
+        .Some(s)
+    }
+
+    fn check(_m: Self, s: Edge, mut out: Vec<verify.FailureId>) {
+        let range = range_of(s.small)
+        let shown = Split { size: s.size.to_f32(), folded: s.folded }.shown(range)
+        if !(shown == range.folded && s.folded) && (shown < range.min || shown > range.max) { out.push(verify.FailureId.invariant("state", .Custom("the_size_is_between_its_limits"))) }
+        if s.size < 100 || s.size > 300 { out.push(verify.FailureId.invariant("state", .Custom("the_size_to_keep_is_good"))) }
+    }
+}
+
+test "model: a pane is always between its limits" {
+    let spec = verify.spec<SplitModel, Edge, Tug>(SplitModel {})
+    let space = spec.explore(.{ name: "split", deadlock: false })
+    assert space.states_len() > 200
+}

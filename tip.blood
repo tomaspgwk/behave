@@ -1,0 +1,41 @@
+/// The name of a control, which shows when the pointer rests on it.
+namespace behave
+
+@derive(Eq, std.Show)
+pub struct Tip { pub text: str, pub area: Area }
+
+pub struct Tips {
+    pub over: Option<Tip> = .None
+    /// When the name shows.
+    pub at_ms: u64 = 0
+    pub wait_ms: u64 = 450
+}
+
+/// Says what is below the pointer. Call it as often as necessary: only a change starts the wait.
+pub fn Tips.point_at(mut s: Tips, move tip: Option<Tip>, now_ms: u64) {
+    if s.over == tip { return }
+    s.over = tip
+    s.at_ms = now_ms + s.wait_ms
+}
+
+/// Hides the name until the pointer goes to another control.
+pub fn Tips.hide(mut s: Tips) { s.at_ms = std.u64.MAX }
+
+pub fn Tips.shown(s: Tips, now_ms: u64) -> Option<Tip> { if now_ms >= s.at_ms { s.over.clone() } else { .None } }
+
+/// Whether a name shows soon, thus the window needs a clock.
+pub fn Tips.waits(s: Tips, now_ms: u64) -> bool { s.over is .Some(_) && s.at_ms != std.u64.MAX && now_ms < s.at_ms }
+
+@derive(Eq, Copy)
+pub struct TipPlace { pub area: Area, pub align: ui.Align }
+
+/// Where a name of at most `wide` by `tall` goes: below the control, or above it when there is no
+/// space, and always in the window.
+pub fn tip_place(over: Area, wide: f32, tall: f32, window_w: f32, window_h: f32) -> TipPlace {
+    let w = std.num.min(wide, window_w - 12.0)
+    let middle = over.x + over.w / 2.0
+    let x = std.num.clamp(middle - w / 2.0, 6.0, window_w - w - 6.0)
+    let align: ui.Align = if middle < x + w / 2.0 - 1.0 { .Start } else if middle > x + w / 2.0 + 1.0 { .End } else { .Center }
+    let below = over.y + over.h + 6.0
+    TipPlace { area: Area { x, y: if below + tall > window_h - 4.0 { over.y - tall - 6.0 } else { below }, w, h: tall }, align }
+}

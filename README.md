@@ -1,0 +1,55 @@
+# behave
+
+Behavior of controls for the `ui` package of Blood, without a look. The application owns the state and draws the parts. It is for desktop applications, and [Vercel UI SDK](https://github.com/vercel-labs/ui) gave the idea. Blood is pre-alpha, thus each version of `behave` is for one version of Blood.
+
+| behave | Blood |
+|---|---|
+| 0.1.0 | 0.0.27 |
+
+## Install
+
+```sh
+blood pkg add ui --allow-ffi --allow-callback blood_ui_live_relayout_cb
+blood pkg add github:tomaspgwk/behave@v0.1.0
+```
+
+The second command prints the `Grant` that your workspace needs, because `behave` uses `ui`.
+
+## Contents
+
+| File | Behavior |
+|---|---|
+| `split.blood` | The width of a pane, from its edge: limits, fold, double click, arrow keys |
+| `sort.blood` | A long list whose rows the hand moves, with scroll at its edges |
+| `scroll.blood` | The visible lines, the thumb and the wheel of a long list |
+| `slide.blood` | A value along a line |
+| `tip.blood` | The wait and the place of the name of a control |
+| `layer.blood` | A menu or a dialog that takes all the input |
+| `area.blood` | A press with a name, a hand without a look, and a shield for what is below |
+
+A behavior has three parts:
+
+1. A state without input or output, and one function that applies an event to it: `Split.hear(event, range)`.
+2. A function that puts the pointer and the keyboard on a node, and sends events: `on_split`, `on_sort`.
+3. No colour, no font and no text. The name for a screen reader is a parameter.
+
+```blood
+// In the state, and in the update:
+side: behave.Split = behave.Split { size: 240.0 }
+.SizeSide(event) => { let _ = s.side.hear(event, RANGE) }
+// In the view:
+v.rect("edge", ui.Box { w: .Fixed(8.0), h: .Fill, style: look })
+behave.on_split(mut v, s.side, RANGE, 16.0) { e => .SizeSide(e) }
+```
+
+- `on_split`, `on_wheel` and `shield` use the node just closed. `on_sort` and `press` use the open container.
+- `ui` gives an event only to the nearest `on_input`. A row with its own handler MUST send the wheel to its list.
+- After `SortDone.Land`, send `Settle` after `LAND_MS`. Without it, the row stays above the list.
+
+## Test
+
+```sh
+blood test --release --timeout=100
+```
+
+Two tests examine each order of the events of a pane and of a list, with `verify`.

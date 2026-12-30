@@ -1,0 +1,23 @@
+namespace behave
+
+/// A rectangle of the window, in points.
+@derive(Eq, std.Show, Copy)
+pub struct Area { pub x: f32 = 0.0, pub y: f32 = 0.0, pub w: f32 = 0.0, pub h: f32 = 0.0 }
+
+pub fn area_of(r: ui.Rect) -> Area { Area { x: r.x, y: r.y, w: r.w, h: r.h } }
+
+/// Makes the open container a button, with a name for a screen reader and for a tooltip.
+pub fn press<Msg>(mut v: ui.View<Msg>, label: str, move msg: Msg) {
+    v.on_click(move msg)
+    v.describe(0, label)
+}
+
+/// A button without a look that fills its parent. Attach a drag to it, and draw above it.
+pub fn hand<Msg>(mut v: ui.View<Msg>, label: str, move msg: Msg) {
+    v.button_box("hand", label, .Fill, .Fill, v.style(ui.Style { font: ui.Font.sized(0.0, 0), bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() }), move msg)
+}
+
+/// Keeps the pointer and the wheel in the node just closed: what is below it gets nothing.
+pub fn shield<Msg>(mut v: ui.View<Msg>) {
+    v.on_input({ move e => match e.kind { .Down { .. } | .Move | .Wheel { .. } => .Take, _ => .Pass } })
+}

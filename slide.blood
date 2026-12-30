@@ -1,0 +1,16 @@
+/// A value that the user drags along a line.
+namespace behave
+
+/// Fills a line with a hand. `part` is the value, from 0 to 1, and `size` is the one of the thumb.
+/// `send` gets each value, and true with the last one.
+pub fn slide_hand<Msg>(mut v: ui.View<Msg>, label: str, part: f32, size: f32, move idle: Msg, send: |f32, bool| -> Msg) {
+    hand(mut v, label, move idle)
+    v.describe_u64(0, (ui.clamp01(part) * 100.0).to_u64())
+    v.on_drag(|e: ui.DragEvent| -> Option<Msg> {
+        let r = ui.clamp01((e.x - e.rect.x - size / 2.0) / (e.rect.w - size))
+        match e.kind { .Cancel => .None, .End => .Some(send(r, true)), _ => .Some(send(r, false)) }
+    })
+}
+
+/// The left of the thumb in a line of width `w`.
+pub fn slide_at(w: f32, part: f32, size: f32) -> f32 { (w - size) * ui.clamp01(part) }

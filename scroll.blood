@@ -1,0 +1,52 @@
+/// The geometry of a long list that draws only the lines of the window.
+namespace behave
+
+/// The lines that a window of height `h` shows at `offset`, as `[first, end)`. `tops` has the top of
+/// each line, and then the height of all.
+pub fn visible(tops: [f32], offset: f32, h: f32) -> (u64, u64) {
+    let n = tops.len().saturating_sub(1)
+    if n == 0 { return (0, 0) }
+    (line_at(tops, offset), std.num.min(line_at(tops, offset + h) + 1, n))
+}
+
+/// The same for `n` lines of one height.
+pub fn visible_even(n: u64, row: f32, offset: f32, h: f32) -> (u64, u64) {
+    (std.num.min((offset / row).to_u64(), n), std.num.min(((offset + h) / row).to_u64() + 1, n))
+}
+
+/// A number that is always a place of the list.
+pub fn scrolled(y: f32, most: f32) -> f32 { std.num.clamp(if y == y { y } else { 0.0 }, 0.0, most) }
+
+@derive(Eq, std.Show, Copy)
+pub struct Thumb { pub at: f32, pub size: f32 }
+
+/// The thumb of a lane of height `h`. It is never smaller than `least`.
+pub fn thumb(h: f32, offset: f32, most: f32, least: f32) -> Thumb {
+    let size = std.num.max(h * h / (h + most), least)
+    Thumb { at: (h - size) * offset / most, size }
+}
+
+/// Fills a lane with a hand that scrolls. `size` is the one of the thumb.
+pub fn scroll_hand<Msg>(mut v: ui.View<Msg>, label: str, size: f32, most: f32, move idle: Msg, send: |f32| -> Msg) {
+    hand(mut v, label, move idle)
+    v.on_drag(|e: ui.DragEvent| -> Option<Msg> {
+        if e.kind is .Cancel | .End { return .None }
+        .Some(send(ui.clamp01((e.y - e.rect.y - size / 2.0) / (e.rect.h - size)) * most))
+    })
+}
+
+/// Sends the wheel over the node just closed.
+pub fn on_wheel<Msg>(mut v: ui.View<Msg>, send: |f32| -> Msg) {
+    v.on_input({ move e => match e.kind { .Wheel { dy, .. } => .Send(send(dy)), _ => .Pass } })
+}
+
+/// The last line that starts at `y` or above it.
+priv fn line_at(tops: [f32], y: f32) -> u64 {
+    let lo: u64 = 0
+    let hi = tops.len() - 1
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2
+        if tops[mid] <= y { lo = mid } else { hi = mid }
+    }
+    lo
+}

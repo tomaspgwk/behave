@@ -1,0 +1,14 @@
+/// What is above the window and takes all the input: a menu or a dialog.
+namespace behave
+
+/// `look` is the style of the shade, and `close` goes out with Escape or a click out of the body.
+@inline
+pub fn layer<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, label: str, look: ui.Style, move close: Msg, body: |mut ui.View<Msg>| -> ()) {
+    let shade = v.style(ui.Style { overlay: true, ..look })
+    v.stack(key, ui.Box { w: .Fill, h: .Fill, style: shade }) { mut v =>
+        // A cover over the window stops the shortcuts that are outside it.
+        v.key(.Escape, ui.Mods {}, close.clone())
+        hand(mut v, label, close.clone())
+        v.col("place", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => body(mut v) }
+    }
+}

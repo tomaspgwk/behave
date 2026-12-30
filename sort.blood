@@ -1,0 +1,205 @@
+/// A list whose rows the hand moves: the row goes up, the others open a place, and the list goes on
+/// while the hand is at one of its edges.
+namespace behave
+
+@derive(Eq, std.Show, Copy)
+pub struct Sort {
+    pub held: Option<Held> = .None
+    /// The user cancelled, but the button is still down.
+    pub off: bool = false
+    /// How many rows the hand took, to give each drag its own motion.
+    pub serial: u64 = 0
+}
+
+@derive(Eq, std.Show, Copy)
+pub struct Held {
+    pub from: u64
+    pub to: u64
+    /// Where the row was when the hand took it, and how far the hand is from there.
+    pub area: Area
+    pub dy: f32 = 0.0
+    pub scroll: f32 = 0.0
+    /// The hand left it, and it goes to its place.
+    pub landed: bool = false
+}
+
+/// The list at this moment. `[first, end)` are the entries that can move.
+@derive(Eq, std.Show, Copy)
+pub struct SortBox { pub first: u64, pub end: u64, pub row: f32, pub top: f32, pub bottom: f32, pub scroll: f32 = 0.0, pub most: f32 = 0.0 }
+
+@derive(Eq, std.Show, Copy)
+pub enum SortEvent {
+    /// The hand is `dy` from where it took the row `from`, which was at `area`.
+    Pull { from: u64, area: Area, dy: f32 }
+    Drop
+    Cancel
+    /// The row is in its place. Send it `LAND_MS` after `SortDone.Land`.
+    Settle
+}
+
+/// What the owner of the list must do after an event.
+@derive(Eq, std.Show, Copy)
+pub enum SortDone {
+    Nothing
+    /// Send `Settle` after `LAND_MS`.
+    Land
+    Move { from: u64, to: u64 }
+}
+
+/// How long a row needs to go to its place.
+pub const LAND_MS: u64 = 170
+/// How far the hand goes before a click is a drag.
+priv const PULL_MIN: f32 = 4.0
+priv const EDGE_H: f32 = 44.0
+priv const EDGE_SPEED: f32 = 16.0
+
+pub fn Sort.hear(mut s: Sort, event: SortEvent, b: SortBox) -> SortDone {
+    match event {
+        .Pull { from, area, dy } => {
+            if s.off { return .Nothing }
+            let old = if s.held is .Some(h) { if h.landed { return .Nothing } else { h } } else {
+                if std.num.max(dy, -dy) < PULL_MIN { return .Nothing }
+                s.serial += 1
+                Held { from, to: from, area, scroll: b.scroll }
+            }
+            s.held = .Some(Held { dy, ..old })
+            s.aim(b)
+            .Nothing
+        }
+        .Drop => {
+            s.off = false
+            let .Some(h) = s.held else { return .Nothing }
+            s.held = .Some(Held { landed: true, ..h })
+            .Land
+        }
+        .Cancel => {
+            s.stop()
+            .Nothing
+        }
+        .Settle => {
+            let .Some(h) = s.held else { return .Nothing }
+            if !h.landed { return .Nothing }
+            s.stop()
+            if h.from == h.to { .Nothing } else { .Move { from: h.from, to: h.to } }
+        }
+    }
+}
+
+/// Finds the place below the row again. Call it after the list scrolls.
+pub fn Sort.aim(mut s: Sort, b: SortBox) {
+    let .Some(h) = s.held else { return }
+    if h.landed { return }
+    if h.from < b.first || h.from >= b.end { return s.stop() }
+    let far = h.dy + b.scroll - h.scroll
+    let place = std.num.max(h.from.to_f32() + std.f32.round(far / b.row), 0.0)
+    s.held = .Some(Held { to: std.num.clamp(place.to_u64(), b.first, b.end - 1), ..h })
+}
+
+/// Leaves the row where it was, also while the button is still down.
+pub fn Sort.give_up(mut s: Sort) {
+    s.off = if s.held is .Some(h) { !h.landed } else { false }
+    s.held = .None
+}
+
+pub fn Sort.stop(mut s: Sort) {
+    s.held = .None
+    s.off = false
+}
+
+/// How far the list must scroll in this frame, because the row is at one of its edges.
+pub fn Sort.edge(s: Sort, b: SortBox) -> f32 {
+    let .Some(h) = s.held else { return 0.0 }
+    if h.landed { return 0.0 }
+    let y = h.area.y + h.dy
+    let above = b.top + EDGE_H - y
+    let below = y + h.area.h - (b.bottom - EDGE_H)
+    if above > 0.0 && b.scroll > 0.0 { -std.num.min(above * 0.25, EDGE_SPEED) } else if below > 0.0 && b.scroll < b.most { std.num.min(below * 0.25, EDGE_SPEED) } else { 0.0 }
+}
+
+/// The top of the row that moves: below the hand, and at the end in its new place.
+pub fn Held.top(h: Held, b: SortBox) -> f32 {
+    if h.landed { return h.area.y + (h.to.to_f32() - h.from.to_f32()) * b.row - (b.scroll - h.scroll) }
+    std.num.clamp(h.area.y + h.dy, b.top - 8.0, std.num.max(b.bottom - h.area.h + 8.0, b.top))
+}
+
+/// The same, with the motion of the hand and of the landing.
+pub fn Sort.glide<Msg>(s: Sort, mut v: ui.View<Msg>, h: Held, b: SortBox) -> f32 {
+    std.num.max(v.spring("held${s.serial}", h.top(b), if h.landed { motion.SWIFT } else { motion.LEAD }), 0.0)
+}
+
+/// Puts an entry in its new place.
+pub fn moved<T>(mut list: Vec<T>, from: u64, to: u64) {
+    let item = list.remove(from) ?? return
+    let at = std.num.min(to, list.len())
+    list.push(move item)
+    let i = list.len() - 1
+    while i > at {
+        list.swap(i, i - 1)
+        i -= 1
+    }
+}
+
+/// Makes the open row one that the hand can move. A press without a movement sends `click`.
+pub fn on_sort<Msg: std.Clone>(mut v: ui.View<Msg>, s: Sort, i: u64, move click: Msg, send: |SortEvent| -> Msg) {
+    let busy = s.held is .Some(_) || s.off
+    v.on_drag(|e: ui.DragEvent| -> Option<Msg> {
+        match e.kind {
+            .Start => .None
+            .Move => .Some(send(.Pull { from: i, area: area_of(e.rect), dy: e.dy }))
+            .End => .Some(if busy { send(.Drop) } else { click.clone() })
+            .Cancel => .Some(send(.Cancel))
+        }
+    })
+}
+
+/// The lines `[first, end)` of a list of `count`, the first one at `top`. `head` is how many lines
+/// are before the entries.
+@derive(Eq, std.Show, Copy)
+pub struct SortLines { pub first: u64, pub end: u64, pub count: u64, pub top: f32, pub head: u64 = 0, pub row: f32 }
+
+/// Draws the lines of a list. While the hand has an entry, its line has no height, and another line
+/// has an empty place above, which `gap` draws with its present height.
+pub fn sort_list<Msg>(mut v: ui.View<Msg>, key: str, s: Sort, at: SortLines, height: |u64| -> f32, gap: |mut ui.View<Msg>, f32| -> (), line: |mut ui.View<Msg>, u64| -> ()) {
+    let (first, end, count) = (at.first, at.end, at.count)
+    let .Some(h) = s.held else {
+        v.list(key, ui.Box { w: .Fill, h: .Fill }, ui.ListAt { first, end, anchor: first, top: at.top, sticky: .None, count }) { mut v =>
+            for i in first..end {
+                let tall = height(i)
+                v.col_ix(i, ui.Box { w: .Fill, h: .Fixed(tall) }) { mut v => v.col("line", ui.Box { w: .Fill, h: .Fixed(tall) }) { mut v => line(mut v, i) } }
+            }
+        }
+        return
+    }
+    let from = h.from + at.head
+    let open = h.gap() + at.head
+    // The line must stay in the list, because it has the pointer. Without its height above the
+    // window, the lines go up, and the empty place above the window pushes them down.
+    let before = if from < first { 1u64 } else { 0u64 }
+    let after = if from >= end { 1u64 } else { 0u64 }
+    let shift = (if from < first { at.row } else { 0.0 }) - (if open < first { at.row } else { 0.0 })
+    let last = std.num.min(end + 1, count)
+    let lines = ui.ListAt { first: first - before, end: last + (if from >= last { after } else { 0 }), anchor: first, top: at.top + shift, sticky: .None, count }
+    v.list(key, ui.Box { w: .Fill, h: .Fill }, lines) { mut v =>
+        if before == 1 { held_line(mut v, from, line) }
+        for i in first..last {
+            if i == from && i != open {
+                held_line(mut v, i, line)
+                continue
+            }
+            let space = v.spring("gap${s.serial}-$i", if i == open { at.row } else { 0.0 }, motion.SNAP)
+            let tall = if i == from { 0.0 } else { height(i) }
+            v.col_ix(i, ui.Box { w: .Fill, h: .Fixed(space + tall) }) { mut v =>
+                if space > 0.5 { v.col("space", ui.Box { w: .Fill, h: .Fixed(space) }) { mut v => gap(mut v, space) } }
+                v.col("line", ui.Box { w: .Fill, h: .Fixed(tall), style: v.style(ui.Style { clip_children: i == from }) }) { mut v => line(mut v, i) }
+            }
+        }
+        if from >= last { held_line(mut v, from, line) }
+    }
+}
+
+/// The entry that has the empty place above it. It can be the one after the last.
+priv fn Held.gap(h: Held) -> u64 { if h.to > h.from { h.to + 1 } else { h.to } }
+
+priv fn held_line<Msg>(mut v: ui.View<Msg>, i: u64, line: |mut ui.View<Msg>, u64| -> ()) {
+    v.col_ix(i, ui.Box { w: .Fill, h: .Fixed(0.0), style: v.style(ui.Style { clip_children: true }) }) { mut v => v.col("line", ui.Box { w: .Fill, h: .Fixed(0.0) }) { mut v => line(mut v, i) } }
+}
