@@ -1,0 +1,108 @@
+/// A line of text that a person edits, with a button that empties it.
+namespace behave
+
+/// The text with its caret and its undo. `input_field` draws it.
+pub struct Input { pub line: ui.TextField = ui.TextField {} }
+
+@derive(Eq, std.Show, Copy)
+pub struct InputRules {
+    pub off: bool = false
+    /// It can have the focus and give its text, but nobody can change it.
+    pub read_only: bool = false
+    /// It has a button that empties it, thus Escape empties it too, before it closes a dialog.
+    pub clears: bool = false
+}
+
+pub enum InputEvent {
+    Edit { change: ui.FieldChange }
+    /// The button that empties the field, or Escape.
+    Clear
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum InputDone {
+    Nothing
+    /// `Input.text` is the new value.
+    Change
+    /// It is empty now. Give it the focus.
+    Cleared
+}
+
+impl std.Eq for Input { fn eq(a: Self, b: Self) -> bool { a.line.value == b.line.value && a.selected() == b.selected() } }
+impl std.Hash for Input { fn hash(s: Self) -> u64 { "${s.line.selection.anchor} ${s.line.selection.caret} ${s.line.value}".hash() } }
+impl std.Show for Input { fn show(s: Self, mut out: str) { out.push("Input(${s.line.value}, ${s.line.selection.anchor}..${s.line.selection.caret})") } }
+
+/// A field with a text and the caret at its end.
+pub fn Input.of(text: str) -> Input {
+    let s = Input {}
+    s.line.set(text)
+    s
+}
+
+pub fn Input.text(s: Input) -> str { s.line.value.clone() }
+
+pub fn Input.is_filled(s: Input) -> bool { s.line.value.len() > 0 }
+
+/// The bytes that the person selected.
+pub fn Input.selected(s: Input) -> TextRange { TextRange { start: s.line.selection.start(), end: s.line.selection.end() } }
+
+/// Applies an event. `good` refuses a text that the person inserts, and then nothing changes. A
+/// person can always delete.
+pub fn Input.hear(mut s: Input, event: InputEvent, rules: InputRules, good: |str| -> bool) -> InputDone {
+    let locked = rules.off || rules.read_only
+    match event {
+        .Edit(change) => {
+            if locked && !(change.operation is .Select) { return .Nothing }
+            if change.operation is .Type | .Commit | .Paste {
+                let range = TextRange { start: change.selection.start(), end: change.selection.end() }
+                if range.end > s.line.value.len() { return .Nothing }
+                let (next, _) = replace_text(s.line.value, range, ui.field_single_line(change.text))
+                if !good(next) { return .Nothing }
+            }
+            if s.line.apply_change(change) is .Changed { .Change } else { .Nothing }
+        }
+        .Clear => {
+            if locked || !s.is_filled() { return .Nothing }
+            s.line.select_all()
+            let _ = s.line.cut()
+            .Cleared
+        }
+    }
+}
+
+/// Puts a text of the application in the field. The same text keeps the caret and the undo.
+pub fn Input.set(mut s: Input, text: str) { if s.line.value != text { s.line.set(text) } }
+
+/// The same text written in a different way, as a number without its groups: the caret stays after
+/// the same characters.
+pub fn Input.rewrite(mut s: Input, text: str) {
+    if s.line.value == text { return }
+    let old = s.line.value.clone()
+    let (anchor, caret) = (kept_before(old, text, s.line.selection.anchor), kept_before(old, text, s.line.selection.caret))
+    s.line.set(text)
+    s.line.select(anchor, caret)
+}
+
+/// Whether the button that empties the field shows.
+pub fn Input.can_clear(s: Input, rules: InputRules) -> bool { s.is_filled() && !rules.off && !rules.read_only }
+
+/// Draws the text field. `label` is its name for a screen reader.
+pub fn input_field<Msg>(mut v: ui.View<Msg>, key: str, label: str, s: Input, rules: InputRules, spec: ui.FieldSpec, send: |move InputEvent| -> Msg) {
+    v.text_field(key, label, s.line, spec) { move change => send(.Edit(move change)) }
+    let empties = rules.clears && s.can_clear(rules)
+    v.on_input_masked(ui.InputMask.of(.Key), { move e => if empties && e.kind is .Key { key: .Escape, .. } { .Send(send(.Clear)) } else { .Pass } })
+    if rules.off || rules.read_only { v.describe((if rules.off { ui.DISABLED } else { 0 }) | (if rules.read_only { ui.READ_ONLY } else { 0 }), s.line.value) }
+}
+
+/// Where a place of `old` is in `new`, when one of them has all the characters of the other.
+priv fn kept_before(old: str, new: str, at: u64) -> u64 {
+    let (i, j): (u64, u64) = (0, 0)
+    while i < at && j < new.len() {
+        let (a, b) = (std.text.decode_char(old, i), std.text.decode_char(new, j))
+        if a.c == b.c {
+            i += a.len
+            j += b.len
+        } else if old.len() > new.len() { i += a.len } else { j += b.len }
+    }
+    j
+}

@@ -1,0 +1,43 @@
+namespace behave
+
+@derive(Eq, Copy)
+priv enum LabelMsg { Turn, Other }
+priv struct LabelApp { on: bool = false, off: bool = false }
+
+impl ui.App<LabelMsg> for LabelApp {
+    fn draw(a: Self, mut v: ui.View<LabelMsg>) {
+        v.col("root", ui.Box { h: .Fill }) { mut v =>
+            v.button("before", "Before", .Other)
+            v.row("name", ui.Box { w: .Fixed(200.0), h: .Fixed(40.0) }) { mut v =>
+                v.spacer("text", .Fixed(100.0), .Fixed(40.0))
+                v.button("link", "Terms", .Other)
+            }
+            on_label(mut v, .Press, a.off, .Turn)
+        }
+    }
+    fn on(mut a: Self, msg: LabelMsg, mut _cmds: ui.Cmds<LabelMsg>) { if msg is .Turn { a.on = !a.on } }
+}
+
+test "a press on the name of a switch turns it, but not when the hand leaves or on a link in it" {
+    // Arrange
+    let t = stage_of<LabelApp, LabelMsg>(LabelApp {})
+    let name = ui.key("root").child("name")
+    // Act
+    t.click(name, 10.0, 10.0)
+    let turned = t.app.on
+    t.pull(name, 10.0, 10.0, 10.0, 200.0)
+    t.click(name, 110.0, 10.0)
+    t.put(.Focus { id: ui.key("root").child("before") })
+    t.keys([.Tab])
+    // Assert
+    assert turned && t.app.on
+}
+
+test "the name of a control that is off does nothing" {
+    // Arrange
+    let t = stage_of<LabelApp, LabelMsg>(LabelApp { off: true })
+    // Act
+    t.click(ui.key("root").child("name"), 10.0, 10.0)
+    // Assert
+    assert !t.app.on
+}

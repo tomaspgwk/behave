@@ -1,0 +1,159 @@
+namespace behave
+
+/// An edit where the caret of the field is.
+fn Input.edit(s: Input, operation: ui.FieldOperation, text: str) -> InputEvent { .Edit(ui.FieldChange { operation, selection: s.line.selection, text: text.clone() }) }
+
+/// Writes in the field where its caret is.
+fn Input.write(mut s: Input, text: str) -> InputDone { s.hear(s.edit(.Type, text), InputRules {}, { _ => true }) }
+
+test "what a person writes is the new text, and a refused text changes nothing" {
+    // Arrange
+    let s = Input.of("12")
+    s.line.select(1, 1)
+    // Act
+    let good = s.write("5")
+    let bad = s.hear(s.edit(.Type, "x"), InputRules {}, { t => t != "15x2" })
+    // Assert
+    assert good is .Change && bad is .Nothing && s.text() == "152" && s.selected() == TextRange { start: 2, end: 2 }
+}
+
+test "a person can delete also when the rest is not good" {
+    // Arrange
+    let s = Input.of("12")
+    // Act
+    let done = s.hear(s.edit(.Backspace, ""), InputRules {}, { _ => false })
+    // Assert
+    assert done is .Change && s.text() == "1"
+}
+
+test "the button empties the field, and the undo gives the text back" {
+    // Arrange
+    let s = Input.of("Ada")
+    // Act
+    let done = s.hear(.Clear, InputRules {}, { _ => true })
+    let empty = (s.is_filled(), s.can_clear(InputRules {}))
+    let again = s.hear(.Clear, InputRules {}, { _ => true })
+    let _ = s.hear(s.edit(.Undo, ""), InputRules {}, { _ => true })
+    // Assert
+    assert done is .Cleared && empty == (false, false) && again is .Nothing && s.text() == "Ada"
+}
+
+test "a field that is off or read only keeps its text, and the person can select it" {
+    // Arrange
+    let s = Input.of("Ada")
+    // Act
+    for rules in [InputRules { off: true }, InputRules { read_only: true }] {
+        let _ = s.hear(s.edit(.Type, "x"), rules, { _ => true })
+        let _ = s.hear(.Clear, rules, { _ => true })
+        assert !s.can_clear(rules)
+    }
+    let all = s.clone()
+    all.line.select_all()
+    let _ = s.hear(all.edit(.Select, ""), InputRules { read_only: true }, { _ => true })
+    // Assert
+    assert s.text() == "Ada" && s.selected() == TextRange { start: 0, end: 3 }
+}
+
+test "a text of the application takes the place of the old one, and the same one keeps the caret" {
+    // Arrange
+    let s = Input.of("Ada")
+    s.line.select(1, 1)
+    // Act
+    s.set("Ada")
+    let same = s.selected()
+    s.set("Grace")
+    // Assert
+    assert same == TextRange { start: 1, end: 1 } && s.text() == "Grace" && s.selected() == TextRange { start: 5, end: 5 }
+}
+
+test "a number without its groups keeps the caret after the same digit" {
+    // Arrange
+    let s = Input.of("1,234,567")
+    let all = Input.of("1,234,567")
+    s.line.select(5, 5)
+    all.line.select_all()
+    // Act
+    s.rewrite("1234567")
+    all.rewrite("1234567")
+    let away = s.selected()
+    s.rewrite("1,234,567")
+    // Assert
+    assert away == TextRange { start: 4, end: 4 } && all.selected() == TextRange { start: 0, end: 7 } && s.selected() == TextRange { start: 5, end: 5 }
+}
+
+// The field in a window, with its name and the space around it
+
+priv enum SearchMsg { Hear { event: InputEvent }, Point, Escape, Other }
+priv struct SearchApp { s: Input = Input {}, rules: InputRules = InputRules { clears: true }, escapes: u64 = 0 }
+
+impl ui.App<SearchMsg> for SearchApp {
+    fn draw(a: Self, mut v: ui.View<SearchMsg>) {
+        v.col("root", ui.Box { h: .Fill }) { mut v =>
+            v.button("before", "Before", .Other)
+            v.rect("name", ui.Box { w: .Fixed(100.0), h: .Fixed(20.0) })
+            on_label(mut v, .Focus, a.rules.off, .Point)
+            v.row("around", ui.Box { w: .Fixed(300.0), h: .Fixed(40.0) }) { mut v =>
+                v.spacer("icon", .Fixed(40.0), .Fixed(40.0))
+                input_field(mut v, "field", "Search", a.s, a.rules, ui.FieldSpec { w: .Fixed(200.0) }) { move e => .Hear(move e) }
+                if a.s.can_clear(a.rules) { v.button("clear", "Clear", .Hear(.Clear)) }
+            }
+            on_label(mut v, .Focus, a.rules.off, .Point)
+            v.key(.Escape, ui.Mods {}, .Escape)
+        }
+    }
+    fn on(mut a: Self, msg: SearchMsg, mut cmds: ui.Cmds<SearchMsg>) {
+        let field = ui.key("root").child("around").child("field")
+        match msg {
+            .Hear(e) => if a.s.hear(e, a.rules, { _ => true }) is .Cleared { cmds.focus(field) }
+            .Point => cmds.focus(field)
+            .Escape => a.escapes += 1
+            .Other => {}
+        }
+    }
+}
+
+test "in the scene the name and the icon give the focus to the field, and Tab goes past the name" {
+    // Arrange
+    let t = stage_of<SearchApp, SearchMsg>(SearchApp {})
+    let root = ui.key("root")
+    let field = root.child("around").child("field")
+    // Act
+    t.click(root.child("name"), 5.0, 5.0)
+    let by_name = t.scene.focused() == field
+    t.put(.Focus { id: root.child("before") })
+    t.click(root.child("around"), 10.0, 10.0)
+    let by_icon = t.scene.focused() == field
+    t.put(.Focus { id: root.child("before") })
+    t.keys([.Tab])
+    // Assert
+    assert by_name && by_icon && t.scene.focused() == field
+}
+
+test "in the scene Escape and the button empty the field, and the next Escape is for the window" {
+    // Arrange
+    let t = stage_of<SearchApp, SearchMsg>(SearchApp {})
+    let around = ui.key("root").child("around")
+    t.click(around.child("field"), 5.0, 5.0)
+    // Act
+    t.put(.Commit { text: "Ada" })
+    let written = t.app.s.text()
+    t.keys([.Escape])
+    let first = (t.app.s.text(), t.app.escapes)
+    t.keys([.Escape])
+    t.put(.Commit { text: "Grace" })
+    t.click(around.child("clear"), 5.0, 5.0)
+    // Assert
+    assert written == "Ada" && first == ("", 0) && t.app.escapes == 1 && t.app.s.text() == "" && t.scene.focused() == around.child("field")
+}
+
+test "in the scene a field that is off gets nothing" {
+    // Arrange
+    let t = stage_of<SearchApp, SearchMsg>(SearchApp { s: Input.of("Ada"), rules: InputRules { off: true, clears: true } })
+    let around = ui.key("root").child("around")
+    // Act
+    t.click(ui.key("root").child("name"), 5.0, 5.0)
+    t.click(around.child("field"), 5.0, 5.0)
+    t.put(.Commit { text: "x" })
+    // Assert
+    assert t.app.s.text() == "Ada" && t.scene.focused() != around.child("field")
+}
