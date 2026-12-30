@@ -131,6 +131,16 @@ pub fn is_form_dirty(checks: [FormCheck]) -> bool {
     false
 }
 
+/// What a person can do with a control.
+@derive(Eq, std.Hash, std.Show, Copy)
+pub enum ControlUse {
+    Change
+    /// The control gets the focus, but its value stays.
+    Read
+    /// The control does not get the focus.
+    Off
+}
+
 /// A box that a person checks. `Part` is the box of a group with only some of its boxes on.
 @derive(Eq, std.Hash, std.Show, Copy)
 pub enum Checked { Off, On, Part }
