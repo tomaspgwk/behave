@@ -179,7 +179,7 @@ pub fn Select.all(s: Select, l: ListSource, value: [u64], rule: SelectRule) -> S
 
 /// Follows the entries after the list changes. `place` says where an entry is now.
 pub fn Select.relist(mut s: Select, place: |u64| -> Option<u64>) {
-    s.nav.relist_lines(mut s.placed, s.count, place)
+    s.nav.relist_lines(mut s.placed, mut s.count, place)
 }
 
 /// The place of the window when the selected entry goes over the control, as in the lists of macOS.

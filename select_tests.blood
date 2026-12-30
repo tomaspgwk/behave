@@ -276,6 +276,24 @@ test "the highlight follows the entries that go to another place" {
     assert f.s.nav.at == .Some(2)
 }
 
+test "an entry that comes above the highlight does not make it another line" {
+    // Arrange
+    let f = fruits(SelectRule {}, [])
+    f.all([.Toggle, select_go(.Last)])
+    let line = fruits(SelectRule { many: true, all: true }, [])
+    line.all([.Toggle, select_go(.Back)])
+    let above = list_source(["Acorn", "Almond", "Apple", "Avocado", "Banana", "Blueberry"])
+    // Act
+    f.s.relist { i => .Some(i + 2) }
+    f.l = ListSource { entries: above.entries.clone() }
+    f.all([.Refresh, select_enter()])
+    line.s.relist { i => .Some(i + 2) }
+    line.l = move above
+    line.does(.Refresh)
+    // Assert
+    assert f.value == [5u64] && line.s.nav.at == .Some(line.l.all_line())
+}
+
 test "the selected entry goes over the control only when there is space" {
     // Arrange
     let view = Area { w: 400.0, h: 300.0 }
@@ -297,23 +315,25 @@ test "an arrow of a long list moves it while the pointer is on it, until the end
 // Every order of the events of a select
 
 @derive(Eq, std.Show)
-priv struct Bowl { s: Select = Select {}, value: Vec<u64> = [], server: bool = false, moves: u64, wrong: str = "" }
+priv struct Bowl { s: Select = Select {}, value: Vec<u64> = [], server: bool = false, above: bool = false, moves: u64, wrong: str = "" }
 
 impl std.Hash for Bowl { fn hash(b: Self) -> u64 { "$b".hash() } }
 
 @derive(Eq, std.Show, Copy)
-priv enum BowlAct { Toggle, Next, Enter, Point { at: u64 }, Letter, Write { short: bool }, Escape, Server }
+priv enum BowlAct { Toggle, Next, Enter, Point { at: u64 }, Letter, Write { short: bool }, Escape, Server, Above }
 
-/// `keep_query` leaves the text of the search after the list closes.
-priv struct BowlModel { rule: SelectRule, keep_query: bool = false }
+/// `keep_query` leaves the text of the search after the list closes, and `forget_relist` does not say
+/// that an entry came above the others.
+priv struct BowlModel { rule: SelectRule, keep_query: bool = false, forget_relist: bool = false }
 
 impl verify.Named<BowlAct> for BowlModel {
-    fn action_name(_m: Self, a: BowlAct) -> str { match a { .Toggle => "toggle", .Next => "next", .Enter => "enter", .Point(_) => "point", .Letter => "letter", .Write(_) => "write", .Escape => "escape", .Server => "server" } }
+    fn action_name(_m: Self, a: BowlAct) -> str { match a { .Toggle => "toggle", .Next => "next", .Enter => "enter", .Point(_) => "point", .Letter => "letter", .Write(_) => "write", .Escape => "escape", .Server => "server", .Above => "above" } }
 }
 
-priv fn bowl_source(server: bool) -> ListSource {
+priv fn bowl_source(server: bool, above: bool) -> ListSource {
     let l = ListSource { entries: [Entry { text: "a" }, Entry { text: "ab", off: true }, Entry { text: "b" }] }
     if server { l.entries = [Entry { text: "a", off: true }, Entry { text: "ab" }] }
+    if above { l.entries.insert(0, Entry { text: "aa" }) ?? return l }
     l
 }
 
@@ -324,12 +344,13 @@ impl verify.Model<Bowl, BowlAct> for BowlModel {
         if s.moves == 0 { return }
         out.push(.Toggle)
         out.push(.Server)
+        if !s.above { out.push(.Above) }
         if !s.s.popup.open {
             out.push(.Letter)
             return
         }
         for a in [BowlAct.Next, .Enter, .Escape] { out.push(a) }
-        for at in s.s.shown(bowl_source(s.server), m.rule) { out.push(.Point(at)) }
+        for at in s.s.shown(bowl_source(s.server, s.above), m.rule) { out.push(.Point(at)) }
         if m.rule.search { for short in [true, false] { out.push(.Write(short)) } }
     }
 
@@ -337,9 +358,15 @@ impl verify.Model<Bowl, BowlAct> for BowlModel {
         let s = Bowl { moves: old.moves - 1, wrong: "", ..old.clone() }
         if act is .Server {
             s.server = !s.server
-            if s.server { s.s.relist { i => if i == 2 { .None } else { .Some(i) } } }
+            let gone: u64 = if s.above { 3 } else { 2 }
+            if s.server { s.s.relist { i => if i == gone { .None } else { .Some(i) } } }
         }
-        let l = bowl_source(s.server)
+        if act is .Above {
+            s.above = true
+            if !m.forget_relist { s.s.relist { i => .Some(i + 1) } }
+            s.value = [i + 1 for i in s.value]
+        }
+        let l = bowl_source(s.server, s.above)
         s.value = [i for i in s.value if i < l.entries.len()]
         let event: SelectEvent = match act {
             .Toggle => .Toggle
@@ -349,7 +376,7 @@ impl verify.Model<Bowl, BowlAct> for BowlModel {
             .Letter => .Type("a")
             .Write(short) => .Write(if short { "a" } else { "ab" })
             .Escape => .Close(.Escape)
-            .Server => .Refresh
+            .Server | .Above => .Refresh
         }
         let query = s.s.query.clone()
         let done = s.s.hear(event, l, s.value, m.rule, 0)
@@ -357,6 +384,8 @@ impl verify.Model<Bowl, BowlAct> for BowlModel {
         if done.value is .Some(v) { s.value = v.clone() }
         if act is .Enter && old.s.nav.at is .None && done.value is .Some(_) { s.wrong = "only_the_highlight_is_used" }
         if done.value is .Some(v) { for i in v { if l.entries[i].off && !old.value.contains(i) { s.wrong = "an_entry_that_is_off_is_not_selected" } } }
+        // An entry and a line go one place down. The list can move only a highlight of its own.
+        if act is .Above && old.s.nav.at is .Some(at) && old.s.placed.at != .Some(old.s.nav.at) && s.s.nav.at != .Some(at + 1) { s.wrong = "the_highlight_follows_its_entry" }
         if act is .Escape && done.value is .Some(_) { s.wrong = "the_escape_selects_nothing" }
         if (done.popup is .Closed { .. }) != (old.s.popup.open && !s.s.popup.open) { s.wrong = "the_answer_says_each_change" }
         .Some(s)
@@ -364,7 +393,7 @@ impl verify.Model<Bowl, BowlAct> for BowlModel {
 
     fn check(m: Self, s: Bowl, mut out: Vec<verify.FailureId>) {
         if !s.wrong.is_empty() { out.push(verify.FailureId.invariant("state", .Custom(s.wrong.clone()))) }
-        let l = bowl_source(s.server)
+        let l = bowl_source(s.server, s.above)
         if !s.s.popup.open && (s.s.nav.at is .Some(_) || s.s.query != "") { out.push(verify.FailureId.invariant("state", .Custom("a_closed_list_has_nothing"))) }
         if s.s.nav.at is .Some(at) { if !s.s.shown(l, m.rule).contains(at) { out.push(verify.FailureId.invariant("state", .Custom("the_highlight_is_on_a_line_that_shows"))) } }
         if !m.rule.many && s.value.len() > 1 { out.push(verify.FailureId.invariant("state", .Custom("one_value"))) }
@@ -381,6 +410,12 @@ test "model: a select with many values and the line that selects all" {
     let spec = verify.spec<BowlModel, Bowl, BowlAct>(BowlModel { rule: SelectRule { many: true, all: true } })
     let space = spec.explore(.{ name: "select", deadlock: false })
     assert space.states_len() > 300
+}
+
+test "model: the check finds a select that does not follow its list" {
+    let broken = verify.spec<BowlModel, Bowl, BowlAct>(BowlModel { rule: SelectRule { many: true, all: true }, forget_relist: true })
+    let proof = broken.try_explore(.{ name: "select", deadlock: false }).verdict
+    verify.breaks("the_list_is_not_followed", proof, op: .Some("state")).assert_caught()
 }
 
 test "model: the check finds a search that stays after a select closes" {

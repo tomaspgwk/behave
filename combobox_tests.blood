@@ -433,22 +433,27 @@ test "a list that cannot close refuses the Escape and keeps the text" {
 // Every order of the events of a combobox
 
 @derive(Eq, std.Show)
-priv struct Chart { s: Combobox = Combobox {}, value: Vec<u64> = [], moves: u64, wrong: str = "" }
+priv struct Chart { s: Combobox = Combobox {}, value: Vec<u64> = [], above: bool = false, moves: u64, wrong: str = "" }
 
 impl std.Hash for Chart { fn hash(c: Self) -> u64 { "$c".hash() } }
 
 @derive(Eq, std.Show, Copy)
-priv enum ChartAct { Open, Next, Enter, Point { at: u64 }, Write { which: u64 }, Escape, Leave, Clear, Back, Chip { go: ComboboxChip } }
+priv enum ChartAct { Open, Next, Enter, Point { at: u64 }, Write { which: u64 }, Escape, Leave, Clear, Back, Chip { go: ComboboxChip }, Above }
 
-/// `keep_text` leaves the text of the user after the list closes.
-priv struct ChartModel { rule: ComboboxRule, turns: u64 = 6, keep_text: bool = false }
+/// `keep_text` leaves the text of the user after the list closes, and `forget_relist` does not say
+/// that an entry came above the others.
+priv struct ChartModel { rule: ComboboxRule, turns: u64 = 6, keep_text: bool = false, forget_relist: bool = false }
 
 priv const CHART_TEXTS: [str; 3] = ["", "a", "c"]
 
-priv fn chart_source() -> ListSource { ListSource { entries: [Entry { text: "a" }, Entry { text: "ab", off: true }, Entry { text: "ba" }] } }
+priv fn chart_source(above: bool) -> ListSource {
+    let l = ListSource { entries: [Entry { text: "a" }, Entry { text: "ab", off: true }, Entry { text: "ba" }] }
+    if above { l.entries.insert(0, Entry { text: "aa" }) ?? return l }
+    l
+}
 
 impl verify.Named<ChartAct> for ChartModel {
-    fn action_name(_m: Self, a: ChartAct) -> str { match a { .Open => "open", .Next => "next", .Enter => "enter", .Point(_) => "point", .Write(_) => "write", .Escape => "escape", .Leave => "leave", .Clear => "clear", .Back => "back", .Chip(_) => "chip" } }
+    fn action_name(_m: Self, a: ChartAct) -> str { match a { .Open => "open", .Next => "next", .Enter => "enter", .Point(_) => "point", .Write(_) => "write", .Escape => "escape", .Leave => "leave", .Clear => "clear", .Back => "back", .Chip(_) => "chip", .Above => "above" } }
 }
 
 impl verify.Model<Chart, ChartAct> for ChartModel {
@@ -460,13 +465,19 @@ impl verify.Model<Chart, ChartAct> for ChartModel {
         out.push(.Clear)
         if m.rule.many { for a in [ChartAct.Back, .Chip(.Back), .Chip(.Next), .Chip(.Remove)] { out.push(a) } }
         if !s.s.popup.open { return out.push(.Open) }
+        if !s.above { out.push(.Above) }
         for a in [ChartAct.Next, .Enter, .Escape, .Leave] { out.push(a) }
-        for at in s.s.shown(chart_source(), s.value, m.rule) { out.push(.Point(at)) }
+        for at in s.s.shown(chart_source(s.above), s.value, m.rule) { out.push(.Point(at)) }
     }
 
     fn step(m: Self, old: Chart, act: ChartAct) -> Option<Chart> {
         let s = Chart { moves: old.moves - 1, wrong: "", ..old.clone() }
-        let l = chart_source()
+        if act is .Above {
+            s.above = true
+            if !m.forget_relist { s.s.relist { i => .Some(i + 1) } }
+            s.value = [i + 1 for i in s.value]
+        }
+        let l = chart_source(s.above)
         let event: ComboboxEvent = match act {
             .Open => .Open(.First)
             .Next => combo_go(.Next)
@@ -478,11 +489,14 @@ impl verify.Model<Chart, ChartAct> for ChartModel {
             .Clear => .Clear
             .Back => .Back
             .Chip(go) => .Chip(go)
+            .Above => .Refresh
         }
         let typed = s.s.typed.clone()
         let done = s.s.hear(event, l, s.value, m.rule, 0)
         if m.keep_text && old.s.popup.open && !s.s.popup.open { s.s.typed = move typed }
         if done.value is .Some(v) { s.value = v.clone() }
+        // An entry and a line go one place down. The list can move only a highlight of its own.
+        if act is .Above && old.s.nav.at is .Some(at) && old.s.placed.at != .Some(old.s.nav.at) && s.s.nav.at != .Some(at + 1) { s.wrong = "the_highlight_follows_its_entry" }
         if act is .Leave && done.value is .Some(_) { s.wrong = "a_list_that_the_user_leaves_selects_nothing" }
         if act is .Escape && done.value is .Some(v) { if !old.value.is_empty() || v.is_empty() { s.wrong = "the_escape_only_brings_back" } }
         if (done.popup is .Closed { .. }) != (old.s.popup.open && !s.s.popup.open) { s.wrong = "the_answer_says_each_change" }
@@ -491,12 +505,13 @@ impl verify.Model<Chart, ChartAct> for ChartModel {
 
     fn check(m: Self, s: Chart, mut out: Vec<verify.FailureId>) {
         if !s.wrong.is_empty() { out.push(verify.FailureId.invariant("state", .Custom(s.wrong.clone()))) }
-        let l = chart_source()
+        let l = chart_source(s.above)
+        let off: u64 = if s.above { 2 } else { 1 }
         if !s.s.popup.open && !m.rule.keeps_text && s.s.typed is .Some(_) { out.push(verify.FailureId.invariant("state", .Custom("a_closed_field_shows_its_value"))) }
         if !s.s.popup.open && (s.s.nav.at is .Some(_) || s.s.cleared is .Some(_)) { out.push(verify.FailureId.invariant("state", .Custom("a_closed_list_has_nothing"))) }
-        if s.s.nav.at is .Some(at) { if at == 1 || !s.s.shown(l, s.value, m.rule).contains(at) { out.push(verify.FailureId.invariant("state", .Custom("the_highlight_is_on_a_line_that_shows"))) } }
+        if s.s.nav.at is .Some(at) { if at == off || !s.s.shown(l, s.value, m.rule).contains(at) { out.push(verify.FailureId.invariant("state", .Custom("the_highlight_is_on_a_line_that_shows"))) } }
         if s.s.chip is .Some(i) { if i >= s.value.len() { out.push(verify.FailureId.invariant("state", .Custom("the_chip_is_one_of_the_value"))) } }
-        if s.value.contains(1) || (!m.rule.many && s.value.len() > 1) || s.value.len() > m.rule.most { out.push(verify.FailureId.invariant("state", .Custom("the_value_is_good"))) }
+        if s.value.contains(off) || (!m.rule.many && s.value.len() > 1) || s.value.len() > m.rule.most { out.push(verify.FailureId.invariant("state", .Custom("the_value_is_good"))) }
     }
 }
 
@@ -510,6 +525,12 @@ test "model: a combobox with chips and a limit" {
     let spec = verify.spec<ChartModel, Chart, ChartAct>(ChartModel { rule: ComboboxRule { many: true, most: 1, all: true, create: .Some(1) }, turns: 5 })
     let space = spec.explore(.{ name: "combobox", deadlock: false })
     assert space.states_len() > 300
+}
+
+test "model: the check finds a combobox that does not follow its list" {
+    let broken = verify.spec<ChartModel, Chart, ChartAct>(ChartModel { rule: ComboboxRule { create: .Some(1) }, turns: 4, forget_relist: true })
+    let proof = broken.try_explore(.{ name: "combobox", deadlock: false }).verdict
+    verify.breaks("the_list_is_not_followed", proof, op: .Some("state")).assert_caught()
 }
 
 test "model: the check finds a text that stays in a closed combobox" {

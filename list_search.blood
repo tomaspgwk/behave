@@ -92,10 +92,13 @@ fn ListNav.move_lines(mut s: ListNav, mut placed: ListPlaced, mut count: u64, l:
     count = n
 }
 
-/// Follows the entries after the list changes. The lines go with the next event.
-fn ListNav.relist_lines(mut s: ListNav, mut placed: ListPlaced, count: u64, place: |u64| -> Option<u64>) {
-    s.relist { i => if i < count { place(i) } else { .Some(i) } }
-    if placed.at is .Some(.Some(i)) && i < count { placed.at = .Some(place(i)) }
+/// Follows the entries after the list changes. The lines go with the next event: until then their
+/// place is above the one of each entry, because the new number of entries is not known.
+fn ListNav.relist_lines(mut s: ListNav, mut placed: ListPlaced, mut count: u64, place: |u64| -> Option<u64>) {
+    let old = count
+    count = LIST_LINES
+    s.relist { i => if i < old { place(i) } else { .Some(i - old + LIST_LINES) } }
+    if placed.at is .Some(.Some(i)) { placed.at = .Some(if i < old { place(i) } else { .Some(i - old + LIST_LINES) }) }
 }
 
 /// Puts the highlight where it goes after the list changed. `target` is where the list wants it, and
@@ -132,6 +135,9 @@ fn Popup.field_focus(mut s: Popup, on: bool, area: Area, rules: PopupRules, now_
 }
 
 priv const LIST_CONTROL: str = "control"
+
+/// The number of entries between a change of the list and the next event.
+priv const LIST_LINES: u64 = 0xffff_ffff
 
 /// What the line that selects all shows, for the entries of `shown`.
 fn list_all(l: ListSource, shown: [u64], value: [u64], rule: SelectionRule) -> SelectionAll {

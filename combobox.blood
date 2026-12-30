@@ -167,7 +167,7 @@ pub fn Combobox.wakes_at(s: Combobox) -> Option<u64> { s.popup.wakes_at() }
 
 /// Follows the entries after the list changes. `place` says where an entry is now.
 pub fn Combobox.relist(mut s: Combobox, place: |u64| -> Option<u64>) {
-    s.nav.relist_lines(mut s.placed, s.count, place)
+    s.nav.relist_lines(mut s.placed, mut s.count, place)
     if s.cleared is .Some(v) { s.cleared = .Some(relisted(v, place)) }
 }
 
