@@ -1,0 +1,175 @@
+namespace behave
+
+/// Five steps, with the third one off.
+priv fn stepper_steps() -> Vec<Step> { [Step { entry: Entry { text: t.clone(), off: t == "Gift" } } for t in ["Cart", "Address", "Gift", "Payment", "Review"]] }
+
+test "the user goes back to any step, and forward one step" {
+    // Arrange
+    let steps = stepper_steps()
+    // Act
+    let near = [can_step(steps, 1, i, StepperRule {}) for i in 0..5u64]
+    let free = [can_step(steps, 1, i, StepperRule { free: true }) for i in 0..5u64]
+    // Assert
+    assert near == [true, true, false, true, false] && free == [true, true, false, true, true]
+}
+
+test "the user goes past the steps that are done" {
+    // Arrange
+    let steps = stepper_steps()
+    steps[3].done = true
+    let s = Stepper {}
+    // Act
+    let done = s.hear(.To(4), steps, 0, StepperRule {})
+    steps[1].done = true
+    let past = s.hear(.To(4), steps, 0, StepperRule {})
+    // Assert
+    assert done is .Nothing && past == .Value(4)
+}
+
+test "Next and Back go over the steps that are off, and stop at the ends" {
+    // Arrange
+    let steps = stepper_steps()
+    let s = Stepper {}
+    // Act
+    let done = [s.hear(e, steps, at, StepperRule {}) for (e, at) in [(StepperEvent.Next, 1u64), (.Back, 3u64), (.Next, 4u64), (.Back, 0u64)]]
+    // Assert
+    assert done == [StepperDone.Value(3), .Value(1), .Nothing, .Nothing] && step_beside(steps, 4, false) is .None
+}
+
+test "a step before the current one is done, and a mark makes a later one done" {
+    // Arrange
+    let steps = stepper_steps()
+    steps[4].done = true
+    // Act
+    let all = [step_status(steps, 1, i) for i in 0..5u64]
+    // Assert
+    assert all == [StepStatus.Done, .Current, .Ahead, .Ahead, .Done]
+}
+
+test "the arrows go to a step that the user cannot use, and Enter does nothing there" {
+    // Arrange
+    let steps = stepper_steps()
+    let s = Stepper {}
+    // Act
+    let to = s.hear(.Keys(.Go(.Last)), steps, 0, StepperRule {})
+    let pressed = s.hear(.Keys(.Press(4)), steps, 0, StepperRule {})
+    // Assert
+    assert to == .Focus(4) && pressed is .Nothing
+}
+
+test "Tab gets to the new current step" {
+    // Arrange
+    let steps = stepper_steps()
+    let s = Stepper {}
+    let rule = StepperRule {}
+    let _ = s.hear(.Keys(.Go(.Last)), steps, 0, rule)
+    // Act
+    let done = s.hear(.Next, steps, 0, rule)
+    // Assert
+    assert done == .Value(1) && s.roving.stop(step_entries(steps, 1, rule), .Some(1), rule.keys()) == .Some(1)
+}
+
+test "when the current step goes away, the one before it that is on takes its place" {
+    // Arrange
+    let s = Stepper {}
+    let steps = stepper_steps()
+    let without = [s.clone() for s in steps if s.entry.text != "Payment"]
+    let last = [stepper_steps()[2].clone(), stepper_steps()[4].clone()]
+    // Act
+    let before = s.relist(without, 3, { i => if i == 3 { .None } else if i > 3 { .Some(i - 1) } else { .Some(i) } })
+    let first = s.relist(last, 0, { i => if i == 2 { .Some(0) } else if i == 4 { .Some(1) } else { .None } })
+    // Assert
+    assert before == 1 && first == 1
+}
+
+// The scene
+
+priv struct StepperApp { s: Stepper = Stepper {}, at: u64 = 0, rule: StepperRule = StepperRule {} }
+
+impl ui.App<StepperEvent> for StepperApp {
+    fn draw(a: Self, mut v: ui.View<StepperEvent>) {
+        let steps = stepper_steps()
+        v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.row("steps", ui.Box { w: .Fixed(500.0), h: .Fixed(30.0) }) { mut v =>
+                for i in 0..steps.len() {
+                    v.rect("s$i", ui.Box { w: .Fixed(100.0), h: .Fixed(30.0) })
+                    describe_step(mut v, steps[i], can_step(steps, a.at, i, a.rule), std.text.show(step_status(steps, a.at, i)))
+                }
+            }
+            on_stepper(mut v, a.s, steps, a.at, a.rule, { x, y => strip_at(5, x, y) }) { e => e }
+            v.button_box("next", "Next", .Fixed(100.0), .Fixed(30.0), ui.StyleId.none(), .Next)
+        }
+    }
+    fn on(mut a: Self, msg: StepperEvent, mut _cmds: ui.Cmds<StepperEvent>) { if a.s.hear(msg, stepper_steps(), a.at, a.rule) is .Value(at) { a.at = at } }
+}
+
+test "in the scene the pointer, the button and the keys go from step to step" {
+    // Arrange
+    let d = hand_stage<StepperApp, StepperEvent>(StepperApp {})
+    // Act
+    d.down(410.0, 10.0)
+    d.up(410.0, 10.0)
+    let far = d.app.at
+    d.down(110.0, 10.0)
+    d.up(110.0, 10.0)
+    let pressed = d.app.at
+    d.down(10.0, 40.0)
+    d.up(10.0, 40.0)
+    let next = d.app.at
+    let says = d.scene.a11y.speak(ui.key("root").child("steps").child("s4"))
+    let off = d.scene.a11y.speak(ui.key("root").child("steps").child("s2"))
+    d.key(.Tab, ui.Mods { shift: true })
+    d.key(.Home)
+    d.key(.Enter)
+    // Assert
+    assert far == 0 && pressed == 1 && next == 3 && !says.contains("dimmed") && off.contains("dimmed") && d.app.at == 0
+}
+
+// Every order of the buttons and of the keys
+
+@derive(Eq, std.Hash, std.Show, Copy)
+priv struct StepperWorld { at: Option<u64>, current: u64, seen: u64, wrong: bool }
+
+priv struct StepperModel { free: bool = false, any_press: bool = false }
+
+impl verify.Named<StepperEvent> for StepperModel { fn action_name(_m: Self, a: StepperEvent) -> str { std.text.show(a) } }
+
+impl verify.Model<StepperWorld, StepperEvent> for StepperModel {
+    fn init(_m: Self, mut out: Vec<StepperWorld>) { out.push(StepperWorld { at: .None, current: 0, seen: 0, wrong: false }) }
+
+    fn actions(_m: Self, _w: StepperWorld, mut out: Vec<StepperEvent>) {
+        for a in [StepperEvent.Next, .Back, .Keys(.Go(.Next)), .Keys(.Go(.Back)), .Keys(.Go(.Last)), .Keys(.Leave)] { out.push(a) }
+        for at in 0..5u64 {
+            out.push(.To(at))
+            out.push(.Keys(.Press(at)))
+        }
+    }
+
+    fn step(m: Self, w: StepperWorld, a: StepperEvent) -> Option<StepperWorld> {
+        let s = Stepper { roving: Roving { at: w.at } }
+        let current = w.current
+        if s.hear(a, stepper_steps(), w.current, StepperRule { free: m.free }) is .Value(at) { current = at }
+        if m.any_press && a is .Keys(.Press(at)) { current = at }
+        let wrong = a is .Next && w.current < 4 && current <= w.current
+        .Some(StepperWorld { at: s.roving.at, current, seen: std.num.max(w.seen, current), wrong })
+    }
+
+    fn check(m: Self, w: StepperWorld, mut out: Vec<verify.FailureId>) {
+        must(w.current != 2, "a_step_that_is_off_is_never_current", mut out)
+        must(!w.wrong, "next_always_goes_on", mut out)
+        // Each step comes after the one before it that is on.
+        if !m.free { must(w.seen <= 1 || w.seen == 3 || w.seen == 4, "the_steps_go_in_order", mut out) }
+    }
+}
+
+test "model: no order of events gets to a step that is off" {
+    for free in [false, true] {
+        let space = verify.spec<StepperModel, StepperWorld, StepperEvent>(StepperModel { free }).explore(.{ name: "stepper", deadlock: false })
+        assert space.states_len() > 10
+    }
+}
+
+test "model: the check finds a press on any step" {
+    let proof = verify.spec<StepperModel, StepperWorld, StepperEvent>(StepperModel { any_press: true }).try_explore(.{ name: "stepper", deadlock: false }).verdict
+    verify.breaks("any_step", proof, op: .Some("state")).assert_caught()
+}

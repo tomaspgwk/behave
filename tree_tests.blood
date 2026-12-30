@@ -1,0 +1,484 @@
+namespace behave
+
+priv const TREE_SRC: u64 = 0
+priv const TREE_APP_TS: u64 = 1
+priv const TREE_LIB: u64 = 2
+priv const TREE_UTIL: u64 = 3
+priv const TREE_DOCS: u64 = 4
+priv const TREE_README: u64 = 6
+priv const TREE_VENDOR: u64 = 7
+priv const TREE_NONE: ui.Mods = ui.Mods {}
+
+priv fn tree_entry(text: str, parent: Option<u64>, branch: bool) -> TreeNode { TreeNode { entry: Entry { text: text.clone(), off: text == "docs" }, parent, branch } }
+
+/// src (app.ts, lib (util.ts)), docs that is off (intro.md), readme, and vendor without its children.
+priv fn tree_project(loaded: bool) -> TreeData {
+    let nodes: Vec<TreeNode> = [tree_entry("src", .None, true), tree_entry("app.ts", .Some(TREE_SRC), false), tree_entry("lib", .Some(TREE_SRC), true), tree_entry("util.ts", .Some(TREE_LIB), false), tree_entry("docs", .None, true), tree_entry("intro.md", .Some(TREE_DOCS), false), tree_entry("readme", .None, false), tree_entry("vendor", .None, true)]
+    if loaded { nodes.push(tree_entry("vue", .Some(TREE_VENDOR), false)) }
+    TreeData.of(move nodes)
+}
+
+struct TreeDesk { s: Tree = Tree {}, value: TreeValue = TreeValue {}, rule: TreeRule = TreeRule {}, loaded: bool = false, now: u64 = 0, last: TreeDone = TreeDone {}, used: Vec<u64> = [] }
+
+fn TreeDesk.does(mut d: TreeDesk, move event: TreeEvent) {
+    let done = d.s.hear(event, tree_project(d.loaded), d.value, d.rule, d.now)
+    if done.open is .Some(v) { d.value.open = v.clone() }
+    if done.selected is .Some(v) { d.value.selected = v.clone() }
+    if done.checked is .Some(v) { d.value.checked = v.clone() }
+    if done.used is .Some(i) { d.used.push(i) }
+    d.last = move done
+}
+
+fn TreeDesk.keys(mut d: TreeDesk, keys: [ui.KeyIn], mods: ui.Mods = ui.Mods {}) { for k in keys { if tree_key(k, mods, d.rule) is .Some(e) { d.does(e.clone()) } } }
+
+fn TreeDesk.click(mut d: TreeDesk, at: u64, part: TreePart, mods: ui.Mods = ui.Mods {}) { d.does(.Press { on: TreeSpot { at, part }, mods }) }
+
+priv fn tree_desk(open: [u64]) -> TreeDesk { TreeDesk { value: TreeValue { open: open.to_vec() } } }
+
+test "the arrows go through the entries that show, and stop at the ends" {
+    // Arrange
+    let d = tree_desk([])
+    // Act
+    d.keys([.Down])
+    let off = d.s.at
+    d.keys([.End, .Down])
+    let last = d.s.at
+    d.keys([.Home, .Up])
+    // Assert
+    assert off == .Some(TREE_DOCS) && last == .Some(TREE_VENDOR) && d.s.at == .Some(TREE_SRC) && d.last == TreeDone {}
+}
+
+test "the keys can go over the entries that are off" {
+    // Arrange
+    let d = tree_desk([])
+    d.rule.skip_off = true
+    // Act
+    d.keys([.Down])
+    let next = d.s.at
+    d.does(.Type("d"))
+    // Assert
+    assert next == .Some(TREE_README) && d.s.at == .Some(TREE_README)
+}
+
+test "Right opens a branch and then goes in, and Left goes out and then closes it" {
+    // Arrange
+    let d = tree_desk([])
+    // Act
+    d.keys([.Right])
+    let opened = (d.value.open.clone(), d.s.at)
+    d.keys([.Right])
+    let inside = d.s.at
+    d.keys([.Right])
+    let leaf = d.last == TreeDone {}
+    d.keys([.Left])
+    let out = (d.s.at, d.value.open.len())
+    d.keys([.Left, .Left])
+    // Assert
+    assert opened == ([TREE_SRC], Option.Some(TREE_SRC)) && inside == .Some(TREE_APP_TS) && leaf && out == (Option.Some(TREE_SRC), 1u64) && d.value.open.is_empty() && d.s.at == .Some(TREE_SRC)
+}
+
+test "in a text from right to left the two arrows change" {
+    // Arrange
+    let d = tree_desk([])
+    d.rule.rtl = true
+    // Act
+    d.keys([.Left, .Left])
+    let inside = d.s.at
+    d.keys([.Right, .Right])
+    // Assert
+    assert inside == .Some(TREE_APP_TS) && d.value.open.is_empty()
+}
+
+test "an open branch that is off does not close, and Left goes to its parent" {
+    // Arrange
+    let d = tree_desk([TREE_DOCS])
+    d.s.at = .Some(TREE_DOCS)
+    // Act
+    d.keys([.Left])
+    let kept = (d.value.open.clone(), d.s.at)
+    d.click(TREE_DOCS, .Mark)
+    d.click(TREE_DOCS, .Row)
+    // Assert
+    assert kept == ([TREE_DOCS], Option.Some(TREE_DOCS)) && d.value == (TreeValue { open: [TREE_DOCS] }) && d.used.is_empty()
+}
+
+test "a star opens the branches beside, and Alt with an arrow all that a branch has" {
+    // Arrange
+    let (d, all) = (tree_desk([]), tree_desk([]))
+    // Act
+    d.does(.Beside)
+    all.keys([.Right], ui.Mods { opt: true })
+    let deep = all.value.open.clone()
+    all.keys([.Left], ui.Mods { opt: true })
+    // Assert
+    assert d.value.open == [TREE_SRC, TREE_VENDOR] && deep == [TREE_LIB, TREE_SRC] && all.value.open.is_empty()
+}
+
+test "the letters find an entry that shows, and never one in a closed branch" {
+    // Arrange
+    let d = tree_desk([])
+    // Act
+    d.does(.Type("a"))
+    let hidden = d.s.at
+    d.now = 1000
+    d.does(.Type("v"))
+    // Assert
+    assert hidden == .Some(TREE_SRC) && d.s.at == .Some(TREE_VENDOR) && d.last.show == .Some(TREE_VENDOR)
+}
+
+test "a press selects an entry, opens a branch and uses it, and its mark only opens it" {
+    // Arrange
+    let d = tree_desk([])
+    // Act
+    d.click(TREE_SRC, .Row)
+    let row = (d.value.selected.clone(), d.value.open.clone())
+    d.click(TREE_SRC, .Mark)
+    let mark = (d.value.selected.clone(), d.value.open.clone())
+    d.rule.press_opens = false
+    d.click(TREE_SRC, .Row)
+    // Assert
+    assert row == ([TREE_SRC], [TREE_SRC]) && mark.0 == [TREE_SRC] && mark.1.is_empty() && d.value.open.is_empty() && d.used == [TREE_SRC, TREE_SRC]
+}
+
+test "Enter uses the entry, and Space only selects it, or takes it out" {
+    // Arrange
+    let d = tree_desk([])
+    // Act
+    d.keys([.End, .Up, .Space])
+    let one = (d.value.selected.clone(), d.used.len())
+    d.keys([.Space])
+    let none = d.value.selected.len()
+    d.keys([.Enter])
+    // Assert
+    assert one == ([TREE_README], 0u64) && none == 0 && d.used == [TREE_README] && d.value.selected == [TREE_README]
+}
+
+test "the selection goes with the keys when the rule says so, but not to an entry that is off" {
+    // Arrange
+    let d = tree_desk([])
+    d.rule.follows = true
+    // Act
+    d.keys([.Right, .Right])
+    let child = d.value.selected.clone()
+    d.keys([.Left, .Down, .Down, .Down])
+    // Assert
+    assert child == [TREE_APP_TS] && d.s.at == .Some(TREE_DOCS) && d.value.selected == [TREE_LIB]
+}
+
+test "with many entries Shift takes a range, a press adds one, and the letter A takes all" {
+    // Arrange
+    let d = tree_desk([TREE_SRC])
+    d.rule = TreeRule { select: .Many, press_opens: false }
+    // Act
+    d.click(TREE_APP_TS, .Row)
+    d.keys([.Down, .Down], ui.Mods { shift: true })
+    let range = d.value.selected.clone()
+    d.click(TREE_README, .Row)
+    let added = d.value.selected.clone()
+    d.click(TREE_APP_TS, .Row, ui.Mods { shift: true })
+    let back = d.value.selected.clone()
+    d.keys([.Char('a')], ui.Mods { cmd: true })
+    let all = d.value.selected.clone()
+    d.keys([.Char('a')], ui.Mods { cmd: true })
+    // Assert
+    assert range == [TREE_APP_TS, TREE_LIB] && added == [TREE_APP_TS, TREE_LIB, TREE_README] && back == [TREE_APP_TS, TREE_LIB, TREE_README] && all.len() == 5 && !all.contains(TREE_DOCS) && d.value.selected.is_empty()
+}
+
+test "Tab gets to the current entry, then to the selected one, and never to one in a closed branch" {
+    // Arrange
+    let tree = tree_project(false)
+    let s = Tree {}
+    let rule = TreeRule {}
+    // Act
+    let all = [s.stop(tree, v, rule) for v in [TreeValue { current: .Some(TREE_README), selected: [TREE_VENDOR] }, TreeValue { selected: [TREE_VENDOR] }, TreeValue { selected: [TREE_UTIL], current: .Some(TREE_APP_TS) }, TreeValue { selected: [TREE_DOCS] }]]
+    // Assert
+    assert all == [Option.Some(TREE_README), .Some(TREE_VENDOR), .Some(TREE_SRC), .Some(TREE_SRC)]
+}
+
+test "a branch that closes takes the focus of what it has" {
+    // Arrange
+    let (d, code) = (tree_desk([TREE_SRC, TREE_LIB]), tree_desk([TREE_SRC, TREE_LIB]))
+    d.s.at = .Some(TREE_UTIL)
+    code.s.at = .Some(TREE_UTIL)
+    // Act
+    d.rule.press_opens = false
+    let done = d.s.hear(.Press { on: TreeSpot { at: TREE_SRC, part: .Mark }, mods: TREE_NONE }, tree_project(false), d.value, d.rule, 0)
+    code.s.keep(tree_project(false), [TREE_LIB])
+    // Assert
+    assert done.open == .Some([TREE_LIB]) && d.s.at == .Some(TREE_SRC) && code.s.at == .Some(TREE_SRC)
+}
+
+test "an entry in closed branches shows with all of them open" {
+    // Arrange
+    let s = Tree {}
+    // Act
+    let done = s.reveal(TREE_UTIL, tree_project(false), TreeValue {})
+    let again = s.reveal(TREE_UTIL, tree_project(false), TreeValue { open: [TREE_SRC, TREE_LIB] })
+    // Assert
+    assert done.open == .Some([TREE_SRC, TREE_LIB]) && done.show == .Some(TREE_UTIL) && s.at == .Some(TREE_UTIL) && again.open is .None
+}
+
+test "Space checks an entry, and a branch checks all that it has" {
+    // Arrange
+    let d = tree_desk([TREE_SRC])
+    d.rule = TreeRule { select: .None, check: .Some(.Leaf) }
+    // Act
+    d.keys([.Space])
+    let all = d.value.checked.clone()
+    d.click(TREE_APP_TS, .Check)
+    let marks = tree_project(false).marks(d.value.checked, .Leaf)
+    d.click(TREE_DOCS, .Check)
+    // Assert
+    assert all == [TREE_APP_TS, TREE_UTIL] && d.value.checked == [TREE_UTIL] && marks[TREE_SRC] is .Some && d.value.selected.is_empty() && d.last.checked is .None
+}
+
+test "a branch without children asks for them, and opens when they come" {
+    // Arrange
+    let d = tree_desk([])
+    d.rule.loads = true
+    d.s.at = .Some(TREE_VENDOR)
+    // Act
+    d.keys([.Right])
+    let asks = (d.last.load, d.value.open.len(), d.s.loading(TREE_VENDOR))
+    d.loaded = true
+    d.does(.Loaded { of: TREE_VENDOR, good: true })
+    // Assert
+    assert asks == (Option.Some(TREE_VENDOR), 0u64, Option.Some(TreeLoading.Loading)) && d.value.open == [TREE_VENDOR] && d.s.at == .Some(TREE_VENDOR)
+}
+
+test "a second Right while a branch loads puts the focus on its first child when it comes" {
+    // Arrange
+    let (d, left) = (tree_desk([]), tree_desk([]))
+    d.rule = TreeRule { loads: true, follows: true }
+    left.rule = d.rule
+    d.s.at = .Some(TREE_VENDOR)
+    left.s.at = .Some(TREE_VENDOR)
+    // Act
+    d.keys([.Right, .Right])
+    d.loaded = true
+    d.does(.Loaded { of: TREE_VENDOR, good: true })
+    left.keys([.Right, .Right, .Up])
+    left.loaded = true
+    left.does(.Loaded { of: TREE_VENDOR, good: true })
+    // Assert
+    assert d.s.at == .Some(8) && d.value.selected == [8u64] && left.s.at == .Some(TREE_README) && left.value.open == [TREE_VENDOR]
+}
+
+test "a load that fails can start again, and a press while it loads stops it" {
+    // Arrange
+    let d = tree_desk([])
+    d.rule.loads = true
+    // Act
+    d.click(TREE_VENDOR, .Mark)
+    d.does(.Loaded { of: TREE_VENDOR, good: false })
+    let failed = d.s.loading(TREE_VENDOR)
+    d.click(TREE_VENDOR, .Mark)
+    let again = d.last.load
+    d.click(TREE_VENDOR, .Mark)
+    let stop = d.last.stop
+    d.loaded = true
+    d.does(.Loaded { of: TREE_VENDOR, good: true })
+    // Assert
+    assert failed == .Some(.Failed) && again == .Some(TREE_VENDOR) && stop == .Some(TREE_VENDOR) && d.value.open.is_empty() && d.s.loading(TREE_VENDOR) is .None
+}
+
+test "a branch that loads nothing opens empty, and all the branches that can open leave out the others" {
+    // Arrange
+    let d = tree_desk([])
+    d.rule.loads = true
+    let before = d.s.branches(tree_project(false), d.rule)
+    d.click(TREE_VENDOR, .Mark)
+    // Act
+    d.does(.Loaded { of: TREE_VENDOR, good: true })
+    // Assert
+    assert before == [TREE_SRC, TREE_LIB, TREE_DOCS] && d.value.open == [TREE_VENDOR] && d.s.branches(tree_project(false), d.rule) == [TREE_SRC, TREE_LIB, TREE_DOCS, TREE_VENDOR]
+}
+
+test "the state follows the entries when the tree changes" {
+    // Arrange
+    let s = Tree { at: .Some(TREE_README), loads: [TreeLoad { of: TREE_VENDOR, now: .Loading }, TreeLoad { of: TREE_APP_TS, now: .Failed }] }
+    // Act
+    s.relist({ i => if i == TREE_APP_TS { .None } else if i > TREE_APP_TS { .Some(i - 1) } else { .Some(i) } })
+    // Assert
+    assert s.at == .Some(TREE_README - 1) && s.loads == [TreeLoad { of: TREE_VENDOR - 1, now: .Loading }]
+}
+
+// The scene
+
+priv struct TreeApp { d: TreeDesk }
+
+/// Rows of 20 points: the mark is the first 20 points of a row, and the box the next 20.
+priv fn TreeApp.spot(a: TreeApp, x: f32, y: f32) -> Option<TreeSpot> {
+    let shown = tree_project(a.d.loaded).visible(a.d.value.open)
+    let i = (std.f32.max(y, 0.0) / 20.0).to_u64()
+    if y < 0.0 || i >= shown.len() { return .None }
+    .Some(TreeSpot { at: shown[i], part: if x < 20.0 { .Mark } else if x < 40.0 { .Check } else { .Row } })
+}
+
+impl ui.App<TreeEvent> for TreeApp {
+    fn draw(a: Self, mut v: ui.View<TreeEvent>) {
+        let tree = tree_project(a.d.loaded)
+        let marks = tree.marks(a.d.value.checked, .Leaf)
+        v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.col("tree", ui.Box { w: .Fixed(300.0), h: .Fixed(300.0) }) { mut v =>
+                for i in tree.visible(a.d.value.open) {
+                    v.rect("n$i", ui.Box { w: .Fill, h: .Fixed(20.0) })
+                    describe_tree_entry(mut v, tree, i, a.d.value, a.d.rule, marks[i], "level ${tree.level(i)}")
+                }
+            }
+            on_tree(mut v, a.d.s, a.d.rule, { x, y => a.spot(x, y) }) { move e => move e }
+        }
+    }
+    fn on(mut a: Self, msg: TreeEvent, mut _cmds: ui.Cmds<TreeEvent>) { a.d.does(msg.clone()) }
+}
+
+test "in the scene the pointer opens, checks and selects, and the keys go on from there" {
+    // Arrange
+    let d = hand_stage<TreeApp, TreeEvent>(TreeApp { d: TreeDesk { rule: TreeRule { select: .Many, check: .Some(.Leaf) } } })
+    let click = [(5.0f32, 10.0f32), (30.0, 30.0), (100.0, 30.0)]
+    // Act
+    for (x, y) in click {
+        d.down(x, y)
+        d.up(x, y)
+    }
+    let pointer = d.app.d.value.clone()
+    let says = d.scene.a11y.speak(ui.key("root").child("tree").child("n1"))
+    d.key(.Down, ui.Mods { shift: true })
+    d.key(.Space)
+    d.put(.Commit { text: "*" })
+    // Assert
+    assert pointer == (TreeValue { open: [TREE_SRC], selected: [TREE_APP_TS], checked: [TREE_APP_TS] }) && says.contains("app.ts") && says.contains("selected") && says.contains("level 2")
+    assert d.app.d.value.selected == [TREE_APP_TS, TREE_LIB] && d.app.d.value.checked == [TREE_APP_TS, TREE_UTIL] && d.app.d.value.open == [TREE_SRC, TREE_LIB]
+}
+
+test "in the scene a press with Shift takes the entries from the last one" {
+    // Arrange
+    let d = hand_stage<TreeApp, TreeEvent>(TreeApp { d: TreeDesk { value: TreeValue { open: [TREE_SRC] }, rule: TreeRule { select: .Many, press_opens: false } } })
+    // Act
+    d.down(100.0, 30.0)
+    d.up(100.0, 30.0)
+    d.host(ui.engine.EV_DOWN, WITH_SHIFT, 100 * 16, 90 * 16)
+    d.host(ui.engine.EV_UP, WITH_SHIFT, 100 * 16, 90 * 16)
+    // Assert
+    assert d.app.d.value.selected == [TREE_APP_TS, TREE_LIB, TREE_README] && d.app.d.s.at == .Some(TREE_README)
+}
+
+/// A tree that the user can also put in order.
+priv enum TreeOrderMsg { Tree(TreeEvent), Sort(TreeSortEvent) }
+priv struct TreeOrderApp { d: TreeDesk, sort: TreeSort = TreeSort {}, moved: u64 = 0 }
+
+priv fn TreeOrderApp.rows(a: TreeOrderApp) -> Vec<TreeSortRow> {
+    let tree = tree_project(false)
+    [TreeSortRow { id: i, depth: tree.level(i) - 1 } for i in tree.visible(a.d.value.open)]
+}
+
+impl ui.App<TreeOrderMsg> for TreeOrderApp {
+    fn draw(a: Self, mut v: ui.View<TreeOrderMsg>) {
+        let rows = a.rows()
+        let hands = [Area { x: 200.0, y: k.to_f32() * 20.0, w: 100.0, h: 20.0 } for k in 0..rows.len()]
+        let files = TreeApp { d: TreeDesk { value: a.d.value.clone() } }
+        v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.rect("tree", ui.Box { w: .Fixed(300.0), h: .Fixed(300.0) })
+            on_tree_sort(mut v, a.sort, rows, hands, .None, { _ => true }, "Files", "", { e => .Sort(e) }) { move e => if tree_input(e, a.d.s, a.d.rule, { x, y => files.spot(x, y) }) is .Some(m) { .Send(.Tree(m.clone())) } else { .Pass } }
+        }
+    }
+    fn on(mut a: Self, msg: TreeOrderMsg, mut _cmds: ui.Cmds<TreeOrderMsg>) {
+        match msg {
+            .Tree(e) => a.d.does(e.clone())
+            .Sort(e) => if a.sort.hear(e, a.rows(), TreeSortRule {}, { rows => [Area { y: k.to_f32() * 20.0, w: 300.0, h: 20.0 } for k in 0..rows.len()] }) is .Move { .. } { a.moved += 1 }
+        }
+    }
+}
+
+test "in the scene one tree has its keys and also a hand that puts it in order" {
+    // Arrange
+    let d = hand_stage<TreeOrderApp, TreeOrderMsg>(TreeOrderApp { d: TreeDesk { value: TreeValue { open: [TREE_SRC] } } })
+    // Act
+    d.down(100.0, 30.0)
+    d.up(100.0, 30.0)
+    let selected = d.app.d.value.selected.clone()
+    d.down(250.0, 30.0)
+    d.pull(250.0, 60.0)
+    d.pull(250.0, 95.0)
+    d.up(250.0, 95.0)
+    d.key(.Down)
+    // Assert
+    assert selected == [TREE_APP_TS] && d.app.moved == 1 && d.app.d.s.at == .Some(TREE_LIB)
+}
+
+// Every order of the keys, the pointer and the children that come
+
+@derive(Eq, std.Hash, std.Show)
+priv struct TreeViewWorld { s: Tree, value: TreeValue, loaded: bool, turns: u64 }
+
+@derive(Eq, std.Show, Copy)
+priv enum TreeViewAct { Down, Up, Right, Left, Range, Press { at: u64 }, Mark { at: u64 }, Space, Come { good: bool }, CloseAll }
+
+priv struct TreeModel { rule: TreeRule, turns: u64 = 5, forget_keep: bool = false }
+
+impl verify.Named<TreeViewAct> for TreeModel { fn action_name(_m: Self, a: TreeViewAct) -> str { std.text.show(a) } }
+
+impl verify.Model<TreeViewWorld, TreeViewAct> for TreeModel {
+    fn init(m: Self, mut out: Vec<TreeViewWorld>) { out.push(TreeViewWorld { s: Tree {}, value: TreeValue {}, loaded: false, turns: m.turns }) }
+
+    fn actions(_m: Self, w: TreeViewWorld, mut out: Vec<TreeViewAct>) {
+        if w.turns == 0 { return }
+        for a in [TreeViewAct.Down, .Up, .Right, .Left, .Range, .Space, .CloseAll] { out.push(a) }
+        for at in tree_project(w.loaded).visible(w.value.open) { if at == TREE_SRC || at == TREE_DOCS || at == TREE_UTIL || at == TREE_VENDOR {
+            out.push(.Press(at))
+            out.push(.Mark(at))
+        } }
+        if w.s.loading(TREE_VENDOR) is .Some(.Loading) { for good in [true, false] { out.push(.Come(good)) } }
+    }
+
+    fn step(m: Self, old: TreeViewWorld, a: TreeViewAct) -> Option<TreeViewWorld> {
+        let w = old.clone()
+        w.turns -= 1
+        let event: TreeEvent = match a {
+            .Down => .Go { step: .Next, shift: false }
+            .Up => .Go { step: .Back, shift: false }
+            .Range => .Go { step: .Next, shift: true }
+            .Right => .In(false)
+            .Left => .Out(false)
+            .Space => .Space(false)
+            .Press(at) => .Press { on: TreeSpot { at }, mods: TREE_NONE }
+            .Mark(at) => .Press { on: TreeSpot { at, part: .Mark }, mods: TREE_NONE }
+            .Come(good) => {
+                w.loaded = good
+                .Loaded { of: TREE_VENDOR, good }
+            }
+            .CloseAll => {
+                w.value.open = []
+                if !m.forget_keep { w.s.keep(tree_project(w.loaded), []) }
+                return .Some(w)
+            }
+        }
+        let done = w.s.hear(event, tree_project(w.loaded), old.value, m.rule, 0)
+        if done.open is .Some(v) { w.value.open = v.clone() }
+        if done.selected is .Some(v) { w.value.selected = v.clone() }
+        .Some(w)
+    }
+
+    fn check(m: Self, w: TreeViewWorld, mut out: Vec<verify.FailureId>) {
+        let tree = tree_project(w.loaded)
+        let shown = tree.visible(w.value.open)
+        if w.s.at is .Some(at) { must(shown.contains(at), "the_focus_is_on_an_entry_that_shows", mut out) }
+        must(!w.value.selected.contains(TREE_DOCS) && !w.value.open.contains(TREE_DOCS), "an_entry_that_is_off_does_not_change", mut out)
+        must(m.rule.select is .Many || w.value.selected.len() <= 1, "only_one_entry_is_selected", mut out)
+        must(selection_set(w.value.open).len() == w.value.open.len(), "a_branch_opens_one_time", mut out)
+        must(!w.value.open.contains(TREE_VENDOR) || w.s.loading(TREE_VENDOR) is .Some(.Loaded), "a_branch_opens_after_its_children_come", mut out)
+        if w.s.into is .Some(i) { must(w.s.at == .Some(i) && w.s.loading(i) is .Some(.Loading), "the_focus_waits_only_on_a_branch_that_loads", mut out) }
+    }
+}
+
+test "model: no order of events leaves the focus in a closed branch" {
+    for rule in [TreeRule { loads: true, follows: true }, TreeRule { loads: true, select: .Many }] {
+        let space = verify.spec<TreeModel, TreeViewWorld, TreeViewAct>(TreeModel { rule }).explore(.{ name: "tree", deadlock: false })
+        assert space.states_len() > 200
+    }
+}
+
+test "model: the check finds a tree that closes its branches and forgets the focus" {
+    let proof = verify.spec<TreeModel, TreeViewWorld, TreeViewAct>(TreeModel { rule: TreeRule { loads: true }, forget_keep: true, turns: 4 }).try_explore(.{ name: "tree", deadlock: false }).verdict
+    verify.breaks("forgets_the_focus", proof, op: .Some("state")).assert_caught()
+}

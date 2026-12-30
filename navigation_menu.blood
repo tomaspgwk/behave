@@ -1,0 +1,244 @@
+/// The sections of an application or of a site in a line, where some of them open a panel with links.
+/// The pointer opens a panel, and one panel is open at a time.
+namespace behave
+
+@derive(Eq, std.Show)
+pub struct NavItem {
+    pub entry: Entry = Entry {}
+    /// It opens a panel. If not, it is a link.
+    pub panel: bool = false
+    /// Where it is in the window.
+    pub area: Area = Area {}
+}
+
+@derive(Eq, std.Show, Copy)
+pub struct NavMenuRule {
+    /// The pointer that rests on an item opens its panel. A press always does it.
+    pub hover: bool = true
+    pub delay_ms: u64 = 50
+    /// How long a panel stays when the pointer leaves it.
+    pub close_ms: u64 = 50
+    /// The items are in a column, and the panels open at their side.
+    pub down: bool = false
+    pub rtl: bool = false
+}
+
+@derive(Eq, std.Show)
+pub struct NavMenu {
+    pub popup: Popup = Popup {}
+    /// The item with the panel. It stays after the close, while the panel goes away.
+    pub at: Option<u64> = .None
+    /// Where the panel comes from: true, from an item after the last one. None: no panel was open.
+    pub ahead: Option<bool> = .None
+    pub roving: Roving = Roving {}
+    /// The link of the panel with the focus.
+    pub links: Roving = Roving {}
+    pub aim: SafeArea = SafeArea {}
+    pub over: Option<u64> = .None
+    pub pointer: Option<Spot> = .None
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum NavMenuEvent {
+    /// The pointer is on an item, or on none. `panel` is where the open panel is.
+    Point { on: Option<u64>, at: Spot, panel: Area }
+    /// The pointer is on the panel, or it left it. `back`: it went to the item of the panel.
+    Panel { on: bool, back: bool }
+    Press { at: u64 }
+    Go { step: RovingStep }
+    /// The arrow to the panel: it opens it, and goes in.
+    In
+    /// The focus is on the line of items, or in the panel.
+    Bar { on: bool }
+    Hold { on: bool }
+    /// The keys and the pointer in the panel.
+    Links { event: RovingEvent }
+    Close { why: PopupWhy }
+    Tick
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum NavMenuDone {
+    Nothing
+    /// The line has the focus, on this item.
+    Focus { at: u64 }
+    /// The panel of this item opened, or took the place of another. With `enter`, give it the focus.
+    Shown { at: u64, enter: bool }
+    /// Give the focus to the panel that is open.
+    Enter
+    /// The link of the panel with the focus.
+    Link { at: u64 }
+    /// The user used this item, which is a link, or this link of the panel. Then send `Close(.Button)`,
+    /// if the menu must close.
+    Used { at: u64 }
+    UsedLink { at: u64 }
+    /// With `focus`, give it back to the line.
+    Closed { why: PopupWhy, focus: bool }
+}
+
+/// How much more a move goes along the line than to the panel, so that it goes to the next item.
+priv const NAV_ALONG: f32 = 3.0
+
+/// `links` are the ones of the open panel.
+pub fn NavMenu.hear(mut s: NavMenu, event: NavMenuEvent, items: [NavItem], links: [Entry], rule: NavMenuRule, now_ms: u64) -> NavMenuDone {
+    let shown = s.shown()
+    match event {
+        .Point { on, at, panel } => {
+            let (was, before) = (s.over, s.pointer ?? at)
+            s.over = on
+            s.pointer = .Some(at)
+            if was is .Some(w) && on != was {
+                if shown == was { s.aim.start(before.x, before.y, panel, rule.down, now_ms) }
+                // Another item with a panel keeps the open one, until the pointer rests there.
+                let _ = s.told(.Leave { from: "$w", crosses: on is .Some(k) && items[k].panel }, items, rule, now_ms)
+            }
+            let .Some(k) = on else { return .Nothing }
+            if shown == on { s.aim.stop() } else if shown is .Some(_) {
+                let by = at.minus(before)
+                let (along, to) = if rule.down { (by.y, by.x) } else { (by.x, by.y) }
+                let next = std.f32.abs(along) > std.f32.abs(to) * NAV_ALONG
+                if !next && s.aim.ignores(at.x, at.y, now_ms) { return .Nothing }
+                s.aim.stop()
+            }
+            if on == was && s.popup.is_over("$k") { return .Nothing }
+            s.enter(k, items, rule, now_ms)
+        }
+        .Panel { on, back } => {
+            s.aim.stop()
+            // The panel can hear the pointer before the line knows that it left.
+            if s.over is .Some(w) { let _ = s.told(.Leave { from: "$w", crosses: true }, items, rule, now_ms) }
+            s.over = .None
+            s.told(if on { .EnterBody } else { .LeaveBody(back) }, items, rule, now_ms)
+        }
+        .Press(at) => {
+            s.roving.at = .Some(at)
+            if items[at].entry.off { return .Nothing }
+            if !items[at].panel { return .Used(at) }
+            s.aim.stop()
+            s.told(.Press("$at"), items, rule, now_ms)
+        }
+        .Go(step) => if s.roving.hear(.Go(step), nav_entries(items), .None, rule.keys()) is .Focus(at) { .Focus(at) } else { .Nothing }
+        .In => {
+            let .Some(at) = s.stop(items, rule) else { return .Nothing }
+            if !items[at].panel || items[at].entry.off { return .Nothing }
+            s.links.at = .None
+            if shown == .Some(at) { return .Enter }
+            s.aim.stop()
+            let done = s.told(.Open { from: "$at", area: items[at].area }, items, rule, now_ms)
+            s.popup.by = .Key
+            if done is .Shown { at, .. } { .Shown { at, enter: true } } else { done }
+        }
+        .Bar(on) => {
+            if on && s.popup.wait is .Some(.Close { why, .. }) && why is .FocusOut { s.popup.wait = .None }
+            // The focus does not close a panel of the pointer.
+            if on || s.popup.by is .Hover { .Nothing } else { s.told(.Hold(false), items, rule, now_ms) }
+        }
+        .Hold(on) => {
+            if !on { s.links.at = .None }
+            s.told(.Hold(on), items, rule, now_ms)
+        }
+        .Links(e) => match s.links.hear(e, links, .None, NAV_LINKS) {
+            .Nothing => .Nothing
+            .Focus(at) => .Link(at)
+            .Press(at) => .UsedLink(at)
+        }
+        .Close(why) => s.told(.Close(why), items, rule, now_ms)
+        .Tick => {
+            if s.aim.wakes_at() is .Some(at) && now_ms >= at {
+                s.aim.stop()
+                if s.over is .Some(k) && shown is .Some(o) && k != o { return s.enter(k, items, rule, now_ms) }
+            }
+            s.told(.Tick, items, rule, now_ms)
+        }
+    }
+}
+
+/// The item whose panel is open.
+pub fn NavMenu.shown(s: NavMenu) -> Option<u64> { if s.popup.open { s.at } else { .None } }
+
+/// The item that `Tab` gets to.
+pub fn NavMenu.stop(s: NavMenu, items: [NavItem], rule: NavMenuRule) -> Option<u64> { s.roving.stop(nav_entries(items), .None, rule.keys()) }
+
+/// When the state needs a `Tick`.
+pub fn NavMenu.wakes_at(s: NavMenu) -> Option<u64> {
+    let aim: Option<u64> = if s.over is .Some(_) { s.aim.wakes_at() } else { .None }
+    let .Some(a) = aim else { return s.popup.wakes_at() }
+    .Some(if s.popup.wakes_at() is .Some(b) { std.num.min(a, b) } else { a })
+}
+
+/// Puts the line of items on the node just closed, which is one stop of `Tab`. Draw the panel just
+/// after it, thus `Tab` goes from an item to its panel. `panel` is where the panel is, or an area
+/// without a size.
+pub fn on_nav_menu<Msg>(mut v: ui.View<Msg>, s: NavMenu, items: [NavItem], rule: NavMenuRule, panel: Area, send: |NavMenuEvent| -> Msg) {
+    let stop = s.stop(items, rule)
+    v.on_input({ move e =>
+        let p = spot_of(e)
+        let on: Option<u64> = .None
+        for i in 0..items.len() { if items[i].area.holds(p) { on = .Some(i) } }
+        match e.kind {
+            .Move => if on != s.over || (on is .Some(_) && s.aim.way is .Some(_)) { .Send(send(.Point { on, at: p, panel })) } else { .Pass }
+            .Leave => if s.over is .Some(_) { .Send(send(.Point { on: .None, at: p, panel })) } else { .Pass }
+            .Down { button: .Left, .. } => if on is .Some(_) { .Take } else { .Pass }
+            .Up { button: .Left } => if on is .Some(i) { .Send(send(.Press(i))) } else { .Pass }
+            .Focus => .Send(send(.Bar(true)))
+            .Blur => .Send(send(.Bar(false)))
+            .Key { key, .. } => {
+                if roving_key(key, e.mods, rule.keys()) is .Some(step) { return .Send(send(.Go(step))) }
+                if e.mods != (ui.Mods {}) { return .Pass }
+                let to_panel = if rule.down { key == (if rule.rtl { ui.KeyIn.Left } else { .Right }) } else { key is .Down }
+                if to_panel { return .Send(send(.In)) }
+                if key is .Escape && s.popup.open { return .Send(send(.Close(.Escape))) }
+                if is_press_key(key) && stop is .Some(i) { .Send(send(.Press(i))) } else { .Pass }
+            }
+            _ => .Pass
+        }
+    })
+}
+
+/// Puts the open panel on the node just closed, which is one stop of `Tab` for its links. `at` is the
+/// link at a place of that node. A control in the panel keeps its own keys.
+pub fn on_nav_panel<Msg>(mut v: ui.View<Msg>, s: NavMenu, links: [Entry], rule: NavMenuRule, at: |f32, f32| -> Option<u64>, send: |NavMenuEvent| -> Msg) {
+    let (over, item) = (s.popup.over_body, s.popup.control)
+    v.on_input({ move e =>
+        match e.kind {
+            .Move => if over { .Take } else { .Send(send(.Panel { on: true, back: false })) }
+            .Leave => .Send(send(.Panel { on: false, back: item.holds(spot_of(e)) }))
+            .Focus => .Send(send(.Hold(true)))
+            .Blur => .Send(send(.Hold(false)))
+            .Key { key, .. } if key is .Escape && s.popup.open => .Send(send(.Close(.Escape)))
+            _ => if roving_input(e, s.links, links, .None, RovingRule { rtl: rule.rtl, ..NAV_LINKS }, at) is .Some(m) { .Send(send(.Links(m))) } else { .Pass }
+        }
+    })
+}
+
+/// Down and the arrow to the end go to the next link, and stop at the last one.
+priv const NAV_LINKS: RovingRule = RovingRule { axis: .Both, remember: false }
+
+priv fn NavMenuRule.keys(r: NavMenuRule) -> RovingRule { RovingRule { axis: if r.down { .Down } else { .Across }, rtl: r.rtl } }
+
+priv fn NavMenuRule.popup(r: NavMenuRule) -> PopupRules { PopupRules { hover_ms: if r.hover { .Some(r.delay_ms) } else { .None }, close_ms: r.close_ms, warm: true, takes_focus: false, focus_out: true } }
+
+priv fn nav_entries(items: [NavItem]) -> Vec<Entry> { [i.entry.clone() for i in items] }
+
+/// The pointer is on an item, and not on its way to the open panel.
+priv fn NavMenu.enter(mut s: NavMenu, k: u64, items: [NavItem], rule: NavMenuRule, now_ms: u64) -> NavMenuDone {
+    if !items[k].panel || items[k].entry.off { return .Nothing }
+    s.told(.Enter { from: "$k", area: items[k].area }, items, rule, now_ms)
+}
+
+/// Gives an event to the window of the panels, and says what changed.
+priv fn NavMenu.told(mut s: NavMenu, event: PopupEvent, items: [NavItem], rule: NavMenuRule, now_ms: u64) -> NavMenuDone {
+    let was = s.shown()
+    let done = s.popup.hear(event, rule.popup(), now_ms)
+    // A panel with the focus closes when the focus goes out, and not when the pointer leaves.
+    if s.popup.held { s.popup.by = .Key }
+    if !(done is .Opened(_) | .Moved) { return if done is .Closed { why, focus } { .Closed { why, focus } } else { .Nothing } }
+    let at: Option<u64> = .None
+    for i in 0..items.len() { if s.popup.from == "$i" { at = .Some(i) } }
+    let .Some(to) = at else { return .Nothing }
+    s.at = at
+    s.ahead = if was is .Some(w) { .Some(to > w) } else { .None }
+    s.links.at = .None
+    s.popup.control = items[to].area
+    .Shown { at: to, enter: false }
+}

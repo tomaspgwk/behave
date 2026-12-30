@@ -1,0 +1,60 @@
+namespace behave
+
+test "a step goes one page or to an end, and is off where there is no page" {
+    // Act
+    let middle = [page_step(4, 9, s) for s in [PageStep.First, .Back, .Next, .Last]]
+    let first = [page_step(1, 9, s) for s in [PageStep.First, .Back, .Next, .Last]]
+    let last = [page_step(9, 9, s) for s in [PageStep.First, .Back, .Next, .Last]]
+    let alone = [page_step(1, 0, s) for s in [PageStep.First, .Back, .Next, .Last]]
+    // Assert
+    assert middle == [Option.Some(1u64), .Some(3), .Some(5), .Some(9)] && first == [Option<u64>.None, .None, .Some(2), .Some(9)]
+    assert last == [Option.Some(1u64), .Some(8), .None, .None] && alone == [Option<u64>.None, .None, .None, .None]
+}
+
+test "a page out of the pages is the nearest one, and the current one changes nothing" {
+    // Act
+    let all = [page_go(3, to, 9) for to in [0u64, 3, 99]]
+    // Assert
+    assert all == [Option.Some(1u64), .None, .Some(9)] && page_step(40, 9, .Back) == .Some(8)
+}
+
+// The scene
+
+priv struct PagerApp { page: u64 = 1 }
+
+impl ui.App<u64> for PagerApp {
+    fn draw(a: Self, mut v: ui.View<u64>) {
+        v.row("pages", ui.Box { w: .Fill, h: .Fixed(30.0) }) { mut v =>
+            v.rect("back", ui.Box { w: .Fixed(30.0), h: .Fixed(30.0) })
+            on_page_step(mut v, "Back", page_step(a.page, 9, .Back)) { p => p }
+            for i in page_range(a.page, 9, 1, 1) {
+                match i {
+                    .Page(page) => {
+                        v.rect("p$page", ui.Box { w: .Fixed(30.0), h: .Fixed(30.0) })
+                        on_page(mut v, "Page $page", page == a.page, "current page", false, page)
+                    }
+                    .GapBefore => v.rect("before", ui.Box { w: .Fixed(30.0), h: .Fixed(30.0) })
+                    .GapAfter => v.rect("after", ui.Box { w: .Fixed(30.0), h: .Fixed(30.0) })
+                }
+            }
+        }
+    }
+    fn on(mut a: Self, msg: u64, mut _cmds: ui.Cmds<u64>) { if page_go(a.page, msg, 9) is .Some(p) { a.page = p } }
+}
+
+test "in the scene a page that the user presses is current and keeps the focus" {
+    // Arrange
+    let d = hand_stage<PagerApp, u64>(PagerApp {})
+    let row = ui.key("pages")
+    let off = d.scene.a11y.speak(row.child("back"))
+    // Act
+    d.down(160.0, 10.0)
+    d.up(160.0, 10.0)
+    let (page, focus) = (d.app.page, d.scene.focused())
+    let says = d.scene.a11y.speak(row.child("p5"))
+    d.key(.Enter)
+    d.down(10.0, 10.0)
+    d.up(10.0, 10.0)
+    // Assert
+    assert off.contains("dimmed") && page == 5 && focus == row.child("p5") && says.contains("current page") && d.app.page == 4
+}

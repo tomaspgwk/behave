@@ -1,0 +1,36 @@
+/// The buttons that go from page to page. `page_range` gives the ones to draw.
+namespace behave
+
+@derive(Eq, std.Hash, std.Show, Copy)
+pub enum PageStep { First, Back, Next, Last }
+
+/// The page after a press on a page. `None`: it is the current one. A page that is not there is the
+/// nearest one.
+pub fn page_go(page: u64, to: u64, count: u64) -> Option<u64> {
+    let next = clamp_page(to, count)
+    if next == clamp_page(page, count) { .None } else { .Some(next) }
+}
+
+/// The page after a press on a step. `None`: the button is off, because there is no page there.
+pub fn page_step(page: u64, count: u64, step: PageStep) -> Option<u64> {
+    let now = clamp_page(page, count)
+    let to = match step { .First => 1, .Back => now - 1, .Next => now + 1, .Last => count }
+    page_go(now, to, count)
+}
+
+/// Makes the open container, or the leaf just drawn, the button of a page. Name the node with the
+/// number of its page, thus the focus stays on the page that the user pressed. `said` is how the
+/// current page reads.
+pub fn on_page<Msg>(mut v: ui.View<Msg>, label: str, current: bool, said: str, off: bool, move press: Msg) {
+    // The button of the current page keeps the focus, and its press changes nothing.
+    if !off { v.on_click(move press) }
+    v.describe_label(label)
+    v.describe(if off { ui.DISABLED } else { 0 }, if current { said } else { "" })
+}
+
+/// The same for a step. `to` is what `page_step` says. Without a page, the button is off.
+pub fn on_page_step<Msg>(mut v: ui.View<Msg>, label: str, to: Option<u64>, send: |u64| -> Msg) {
+    if to is .Some(page) { v.on_click(send(page)) }
+    v.describe_label(label)
+    v.describe(if to is .Some(_) { 0 } else { ui.DISABLED }, "")
+}

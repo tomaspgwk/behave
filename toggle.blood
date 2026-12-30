@@ -1,0 +1,63 @@
+/// A button that stays pressed, alone or in a group with one stop of `Tab`.
+namespace behave
+
+/// Which toggles of a group can be pressed. The value is a list of places that the application has.
+@derive(Eq, std.Show, Copy)
+pub struct ToggleRule {
+    /// More than one can be pressed.
+    pub many: bool = false
+    /// The last pressed one stays pressed, when there cannot be many.
+    pub keeps_one: bool = false
+    /// The entries that are off get the focus, but nobody can press them.
+    pub keys: RovingRule = RovingRule { axis: .Across, loops: true, skip_off: false }
+}
+
+@derive(Eq, std.Show, Copy)
+pub struct ToggleGroup { pub roving: Roving = Roving {} }
+
+@derive(Eq, std.Show)
+pub enum ToggleDone { Nothing, Focus { at: u64 }, Value { value: Vec<u64> } }
+
+/// Applies an event. The new value is in the order of the entries.
+pub fn ToggleGroup.hear(mut s: ToggleGroup, event: RovingEvent, entries: [Entry], value: [u64], rule: ToggleRule) -> ToggleDone {
+    match s.roving.hear(event, entries, s.stop(entries, value, rule), rule.keys) {
+        .Nothing => .Nothing
+        .Focus(at) => .Focus(at)
+        .Press(at) => if toggled(value, at, rule) is .Some(next) { .Value(next.clone()) } else { .Nothing }
+    }
+}
+
+/// The toggle that `Tab` gets to: the last one with the focus, the first pressed one, or the first one.
+pub fn ToggleGroup.stop(s: ToggleGroup, entries: [Entry], value: [u64], rule: ToggleRule) -> Option<u64> {
+    let first: Option<u64> = .None
+    for i in 0..entries.len() { if first is .None && !entries[i].off && has_id(value, i) { first = .Some(i) } }
+    s.roving.stop(entries, first, rule.keys)
+}
+
+/// The value after a press on a toggle. `None`: the rule keeps it as it is.
+pub fn toggled(value: [u64], at: u64, rule: ToggleRule) -> Option<Vec<u64>> {
+    let on = has_id(value, at)
+    if !rule.many { return if !on { .Some([at]) } else if rule.keeps_one { .None } else { .Some([]) } }
+    let next = selection_toggle(value, at)
+    next.sort()
+    .Some(next)
+}
+
+/// Makes the open container, or the leaf just drawn, a toggle. `press` is the message that changes
+/// its value to `Checked.pressed`. `said` is how a part reads, because `ui` has no word for it.
+pub fn on_toggle<Msg>(mut v: ui.View<Msg>, label: str, value: Checked, said: str, off: bool, move press: Msg) {
+    if !off { v.on_click(move press) }
+    describe_toggle(mut v, Entry { text: label.clone(), off }, value, said)
+}
+
+/// Puts a group on the node just closed. See `on_roving`.
+pub fn on_toggle_group<Msg>(mut v: ui.View<Msg>, s: ToggleGroup, entries: [Entry], value: [u64], rule: ToggleRule, at: |f32, f32| -> Option<u64>, send: |RovingEvent| -> Msg) {
+    on_roving(mut v, s.roving, entries, s.stop(entries, value, rule), rule.keys, at, send)
+}
+
+/// Says to a screen reader what the node just closed is: a toggle, pressed or off.
+pub fn describe_toggle<Msg>(mut v: ui.View<Msg>, entry: Entry, value: Checked, said: str) {
+    v.describe_switch(value is .On)
+    v.describe(if entry.off { ui.DISABLED } else { 0 }, if value is .Part { said } else { "" })
+    v.describe_label(entry.text)
+}

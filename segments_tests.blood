@@ -1,0 +1,133 @@
+namespace behave
+
+priv fn segments_entries() -> Vec<Entry> { [Entry { text: "List" }, Entry { text: "Board", off: true }, Entry { text: "Map" }] }
+
+test "the arrows of the two axes choose the next option that is on, and go around" {
+    // Arrange
+    let s = Segments {}
+    let rule = SegmentsRule {}
+    // Act
+    let next = s.hear(.Go(.Next), segments_entries(), .Some(0), rule)
+    let around = s.hear(.Go(.Next), segments_entries(), .Some(2), rule)
+    let keys = [roving_key(k, ui.Mods {}, rule.keys()) for k in [ui.KeyIn.Down, .Right, .Up]]
+    // Assert
+    assert next == .Value(2) && around == .Value(0) && keys == [Option.Some(RovingStep.Next), .Some(.Next), .Some(.Back)]
+}
+
+test "a control that is locked moves the focus and keeps the choice" {
+    // Arrange
+    let s = Segments {}
+    let rule = SegmentsRule { locked: true }
+    // Act
+    let moved = s.hear(.Go(.Next), segments_entries(), .Some(0), rule)
+    let pressed = s.hear(.Press(2), segments_entries(), .Some(0), rule)
+    // Assert
+    assert moved == .Focus(2) && pressed is .Nothing
+}
+
+test "Tab gets to the option that is on, and without one to the first" {
+    // Arrange
+    let s = Segments { roving: Roving { at: .Some(0) } }
+    let keys = SegmentsRule {}.keys()
+    // Act
+    let _ = s.hear(.Leave, segments_entries(), .Some(2), SegmentsRule {})
+    // Assert
+    assert s.roving.stop(segments_entries(), .Some(2), keys) == .Some(2) && s.roving.stop(segments_entries(), .None, keys) == .Some(0)
+}
+
+// The scene
+
+priv struct SegmentsApp { s: Segments = Segments {}, value: Option<u64> = .Some(0), rule: SegmentsRule = SegmentsRule {} }
+
+impl ui.App<RovingEvent> for SegmentsApp {
+    fn draw(a: Self, mut v: ui.View<RovingEvent>) {
+        let entries = segments_entries()
+        v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.row("modes", ui.Box { w: .Fixed(300.0), h: .Fixed(30.0) }) { mut v =>
+                for i in 0..3u64 {
+                    v.rect("m$i", ui.Box { w: .Fixed(100.0), h: .Fixed(30.0) })
+                    describe_segment(mut v, entries[i], a.value == .Some(i))
+                }
+            }
+            on_segments(mut v, a.s, entries, a.value, a.rule, { x, y => strip_at(3, x, y) }) { e => e }
+            v.button_box("next", "Next", .Fixed(100.0), .Fixed(30.0), ui.StyleId.none(), .Leave)
+        }
+    }
+    fn on(mut a: Self, msg: RovingEvent, mut _cmds: ui.Cmds<RovingEvent>) { if a.s.hear(msg, segments_entries(), a.value, a.rule) is .Value(at) { a.value = .Some(at) } }
+}
+
+test "in the scene the pointer and the arrows choose, and a drag off the option does not" {
+    // Arrange
+    let d = hand_stage<SegmentsApp, RovingEvent>(SegmentsApp {})
+    let id = ui.key("root").child("modes").child("m2")
+    // Act
+    d.down(210.0, 10.0)
+    d.pull(210.0, 200.0)
+    d.up(210.0, 200.0)
+    let left = d.app.value
+    d.down(210.0, 10.0)
+    d.up(210.0, 10.0)
+    let chosen = d.app.value
+    let says = d.scene.a11y.speak(id)
+    d.key(.Left)
+    // Assert
+    assert left == .Some(0) && chosen == .Some(2) && says.contains("Map") && d.app.value == .Some(0)
+}
+
+test "in the scene the left arrow goes to the next option in a text from right to left" {
+    // Arrange
+    let d = hand_stage<SegmentsApp, RovingEvent>(SegmentsApp { rule: SegmentsRule { rtl: true, loops: false } })
+    // Act
+    d.key(.Tab)
+    d.key(.Right)
+    let end = d.app.value
+    d.key(.Left)
+    // Assert
+    assert end == .Some(0) && d.app.value == .Some(2)
+}
+
+// Every order of the keys and of the presses
+
+@derive(Eq, std.Hash, std.Show, Copy)
+priv struct SegmentsWorld { at: Option<u64>, value: Option<u64>, inside: bool, last_key: bool }
+
+priv struct SegmentsModel { locked: bool = false, forget_stop: bool = false }
+
+impl verify.Named<RovingEvent> for SegmentsModel { fn action_name(_m: Self, a: RovingEvent) -> str { std.text.show(a) } }
+
+impl verify.Model<SegmentsWorld, RovingEvent> for SegmentsModel {
+    fn init(_m: Self, mut out: Vec<SegmentsWorld>) { for value in [Option<u64>.None, .Some(0)] { out.push(SegmentsWorld { at: .None, value, inside: false, last_key: false }) } }
+
+    fn actions(_m: Self, w: SegmentsWorld, mut out: Vec<RovingEvent>) {
+        for a in [RovingEvent.Go(.Next), .Go(.Back), .Go(.First), .Go(.Last)] { out.push(a) }
+        for at in 0..3u64 { out.push(.Focus(at)) }
+        if w.at is .Some(at) { out.push(.Press(at)) }
+        if w.inside { out.push(.Leave) }
+    }
+
+    fn step(m: Self, w: SegmentsWorld, a: RovingEvent) -> Option<SegmentsWorld> {
+        let s = Segments { roving: Roving { at: w.at } }
+        let value = w.value
+        if !(m.forget_stop && a is .Leave) { if s.hear(a, segments_entries(), w.value, SegmentsRule { locked: m.locked }) is .Value(at) { value = .Some(at) } }
+        .Some(SegmentsWorld { at: s.roving.at, value, inside: !(a is .Leave), last_key: a is .Go(_) && s.roving.at != w.at })
+    }
+
+    fn check(m: Self, w: SegmentsWorld, mut out: Vec<verify.FailureId>) {
+        must(w.value != .Some(1), "an_option_that_is_off_is_never_chosen", mut out)
+        must(!m.locked || w.value is .None || w.value == .Some(0), "a_locked_choice_stays", mut out)
+        must(m.locked || !w.last_key || w.value == w.at, "the_arrows_take_the_choice_with_the_focus", mut out)
+        must(w.inside || Roving { at: w.at }.stop(segments_entries(), w.value, SegmentsRule {}.keys()) == .Some(w.value ?? 0), "the_stop_is_the_choice", mut out)
+    }
+}
+
+test "model: the choice and the stop agree in every order of events" {
+    for locked in [false, true] {
+        let space = verify.spec<SegmentsModel, SegmentsWorld, RovingEvent>(SegmentsModel { locked }).explore(.{ name: "segments", deadlock: false })
+        assert space.states_len() > 8
+    }
+}
+
+test "model: the check finds a control that forgets that the focus left" {
+    let proof = verify.spec<SegmentsModel, SegmentsWorld, RovingEvent>(SegmentsModel { forget_stop: true }).try_explore(.{ name: "segments", deadlock: false }).verdict
+    verify.breaks("forgets_the_leave", proof, op: .Some("state")).assert_caught()
+}

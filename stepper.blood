@@ -1,0 +1,104 @@
+/// The steps of a task: which one is current, which ones the user can go to, and what is done.
+namespace behave
+
+@derive(Eq, std.Show)
+pub struct Step {
+    pub entry: Entry = Entry {}
+    /// A step after the current one that is also done, thus the user can go past it.
+    pub done: bool = false
+}
+
+@derive(Eq, std.Hash, std.Show, Copy)
+pub enum StepStatus { Done, Current, Ahead }
+
+@derive(Eq, std.Show, Copy)
+pub struct StepperRule {
+    /// The user can go to any step. If not, only back, to the next one, or past the ones that are done.
+    pub free: bool = false
+    /// `Down` for a column of steps.
+    pub axis: RovingAxis = .Across
+    pub loops: bool = true
+    pub rtl: bool = false
+}
+
+/// The current step is a place that the application has. It starts at the first one.
+@derive(Eq, std.Show, Copy)
+pub struct Stepper { pub roving: Roving = Roving {} }
+
+@derive(Eq, std.Show, Copy)
+pub enum StepperEvent {
+    /// The keys and the pointer in the list of steps.
+    Keys { event: RovingEvent }
+    /// The buttons of the task.
+    Next
+    Back
+    To { at: u64 }
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum StepperDone {
+    Nothing
+    Focus { at: u64 }
+    /// The new current step. When the focus was in the panel of the old one, give it to the list.
+    Value { at: u64 }
+}
+
+pub fn StepperRule.keys(r: StepperRule) -> RovingRule { RovingRule { axis: r.axis, loops: r.loops, skip_off: false, remember: false, rtl: r.rtl } }
+
+pub fn Stepper.hear(mut s: Stepper, event: StepperEvent, steps: [Step], current: u64, rule: StepperRule) -> StepperDone {
+    let to: Option<u64> = match event {
+        .Next => step_beside(steps, current, false)
+        .Back => step_beside(steps, current, true)
+        .To(at) => .Some(at)
+        .Keys(e) => match s.roving.hear(e, step_entries(steps, current, rule), .Some(current), rule.keys()) {
+            .Nothing => .None
+            .Focus(at) => return .Focus(at)
+            .Press(at) => .Some(at)
+        }
+    }
+    let .Some(at) = to else { return .Nothing }
+    if at == current || !can_step(steps, current, at, rule) { return .Nothing }
+    // Tab gets to the new current step.
+    s.roving.at = .None
+    .Value(at)
+}
+
+pub fn step_status(steps: [Step], current: u64, i: u64) -> StepStatus { if i == current { .Current } else if steps[i].done || i < current { .Done } else { .Ahead } }
+
+/// Whether the user can go to a step now.
+pub fn can_step(steps: [Step], current: u64, i: u64, rule: StepperRule) -> bool {
+    if i >= steps.len() || steps[i].entry.off { return false }
+    if rule.free || i <= current + 1 { return true }
+    for k in current + 1..i { if !steps[k].done && !steps[k].entry.off { return false } }
+    true
+}
+
+/// Where the button "Next" goes, or "Back". `None`: the button is off.
+pub fn step_beside(steps: [Step], current: u64, back: bool) -> Option<u64> {
+    if back { for k in 0..std.num.min(current, steps.len()) { if !steps[current - 1 - k].entry.off { return .Some(current - 1 - k) } } } else { for i in current + 1..steps.len() { if !steps[i].entry.off { return .Some(i) } } }
+    .None
+}
+
+/// The current step after the list changes. `place` says where an old step is now. When it is gone,
+/// the one before it takes its place, or the first one.
+pub fn Stepper.relist(mut s: Stepper, now: [Step], current: u64, place: |u64| -> Option<u64>) -> u64 {
+    s.roving.relist(place)
+    if place(current) is .Some(at) { return at }
+    for k in 0..current { if place(current - 1 - k) is .Some(at) { if !now[at].entry.off { return at } } }
+    step_beside(now, 0, false) ?? 0
+}
+
+/// The entries of the list: a step where the user cannot go now is off, but gets the focus.
+pub fn step_entries(steps: [Step], current: u64, rule: StepperRule) -> Vec<Entry> { [Entry { text: steps[i].entry.text.clone(), off: !can_step(steps, current, i, rule) } for i in 0..steps.len()] }
+
+/// Puts the list of steps on the node just closed. See `on_roving`.
+pub fn on_stepper<Msg>(mut v: ui.View<Msg>, s: Stepper, steps: [Step], current: u64, rule: StepperRule, at: |f32, f32| -> Option<u64>, send: |StepperEvent| -> Msg) {
+    on_roving(mut v, s.roving, step_entries(steps, current, rule), .Some(current), rule.keys(), at) { e => send(.Keys(e)) }
+}
+
+/// Says to a screen reader what the node just closed is. `said` is the status as a text, as "done"
+/// or "current step".
+pub fn describe_step<Msg>(mut v: ui.View<Msg>, step: Step, can: bool, said: str) {
+    v.describe_label(step.entry.text)
+    v.describe(if can { 0 } else { ui.DISABLED }, said)
+}

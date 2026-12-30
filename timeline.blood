@@ -1,0 +1,36 @@
+/// Events in the order of the time, as a list or as a feed that loads more of them.
+namespace behave
+
+/// Where an event of a process is. An event of a history has no status.
+@derive(Eq, std.Show)
+pub struct TimelineEvent { pub entry: Entry = Entry {}, pub status: Option<StepStatus> = .None }
+
+@derive(Eq, std.Show, Copy)
+pub struct TimelineRule {
+    pub axis: RovingAxis = .Down
+    pub loops: bool = true
+    /// Page Up and Page Down go one event, and never from an end to the other.
+    pub feed: bool = false
+    pub rtl: bool = false
+}
+
+pub fn TimelineRule.keys(r: TimelineRule) -> RovingRule { RovingRule { axis: r.axis, loops: r.loops, page: if r.feed { 1 } else { 0 }, rtl: r.rtl } }
+
+/// The event that is in progress, which `Tab` gets to first.
+pub fn timeline_current(events: [TimelineEvent]) -> Option<u64> {
+    for i in 0..events.len() { if events[i].status is .Some(.Current) { return .Some(i) } }
+    .None
+}
+
+/// Puts the timeline on the node just closed. Its state is a `Roving`, and `Press` has no use when an
+/// event opens nothing. The links and buttons in an event keep their click and their own `Tab`.
+pub fn on_timeline<Msg>(mut v: ui.View<Msg>, s: Roving, events: [TimelineEvent], rule: TimelineRule, at: |f32, f32| -> Option<u64>, send: |RovingEvent| -> Msg) {
+    on_roving(mut v, s, [e.entry.clone() for e in events], timeline_current(events), rule.keys(), at, send)
+}
+
+/// Says to a screen reader what the node just closed is. `said` has the time, the status and, in a
+/// feed, the place of the event.
+pub fn describe_event<Msg>(mut v: ui.View<Msg>, event: TimelineEvent, said: str) {
+    v.describe_label(event.entry.text)
+    v.describe(0, said)
+}

@@ -1,0 +1,167 @@
+/// The menu in a window, with the real pointer and the real keys.
+namespace behave
+
+@derive(Eq)
+priv enum MenuMsg { Menu(MenuEvent), Page }
+priv struct MenuApp { d: MenuDesk = MenuDesk { items: edit_menu() }, page: u64 = 0, used: Vec<u64> = [] }
+
+priv const MENU_PAGE: Area = Area { x: 0.0, y: 300.0, w: 400.0, h: 200.0 }
+
+priv fn MenuApp.panels(a: MenuApp) -> Vec<Area> {
+    let s = a.d.s
+    if !s.popup.open { return [] }
+    let first = Area { x: s.popup.control.x, y: s.popup.control.bottom() + 4.0, ..MENU_PANEL }
+    [first, Area { x: first.right(), y: first.y + 40.0, ..MENU_SUB_PANEL }, Area { x: first.right() + 150.0, y: first.y + 80.0, w: 150.0, h: 20.0 }][0..s.path.len()].to_vec()
+}
+
+priv fn MenuApp.item_at(a: MenuApp, level: u64, y: f32) -> Option<u64> {
+    let all = menu_level(a.d.items, a.d.s.path[level].of)
+    let i = (y / 20.0).to_u64()
+    if i < all.len() { .Some(all[i]) } else { .None }
+}
+
+impl ui.App<MenuMsg> for MenuApp {
+    fn draw(a: Self, mut v: ui.View<MenuMsg>) {
+        let s = a.d.s
+        let panels = a.panels()
+        v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.rect("page", ui.Box { w: .Fill, h: .Fill })
+            on_menu_area(mut v, "page") { move e => .Menu(move e) }
+            v.row("bar", ui.Box { w: .Fill, h: .Fixed(30.0), gap: 100.0 }) { mut v =>
+                v.rect("edit", ui.Box { w: .Fixed(100.0), h: .Fixed(30.0) })
+                on_menu_button(mut v, s, "edit", a.d.rule, false, panels, { l, _, y => a.item_at(l, y) }) { move e => .Menu(move e) }
+                v.describe_label("Edit")
+                v.button_box("other", "Other", .Fixed(100.0), .Fixed(30.0), ui.StyleId.none(), .Page)
+            }
+            if s.popup.open {
+                v.stack("menu", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true }) }) { mut v =>
+                    for l in 0..panels.len() {
+                        float_at(mut v, "level$l", panels[l]) { mut v =>
+                            for i in menu_level(a.d.items, s.path[l].of) {
+                                v.rect("item$i", ui.Box { w: .Fill, h: .Fixed(20.0) })
+                                describe_menu_item(mut v, a.d.items[i], l + 1 < s.path.len() && s.path[l + 1].of == .Some(i), "")
+                            }
+                        }
+                    }
+                }
+                on_menu(mut v, s, [MenuButton { from: "edit", area: MENU_BUTTON }, MenuButton { from: "page", area: MENU_PAGE, context: true }], a.d.rule, panels, { l, _, y => a.item_at(l, y) }) { move e => .Menu(move e) }
+            }
+        }
+    }
+    fn on(mut a: Self, msg: MenuMsg, mut cmds: ui.Cmds<MenuMsg>) {
+        match msg {
+            .Page => a.page += 1
+            .Menu(e) => {
+                let done = a.d.does(e.clone())
+                if done is .Used { at, .. } { a.used.push(at) }
+                if done is .Opened { cmds.focus(ui.key("root").child("menu")) }
+                if done is .Closed { focus: true, .. } | .Used { closed: true, .. } { cmds.focus(ui.key("root").child("bar").child("edit")) }
+            }
+        }
+    }
+}
+
+priv fn HandStage.menu_wait(mut d: HandStage<MenuApp, MenuMsg>, ms: u64) {
+    d.app.d.now += ms
+    let _ = d.app.d.does(.Tick)
+    d.paint()
+}
+
+test "in the scene a click opens a menu, and a click on an entry of a submenu uses it" {
+    // Arrange
+    let d = hand_stage<MenuApp, MenuMsg>(MenuApp {})
+    // Act
+    d.down(10.0, 10.0)
+    d.up(10.0, 10.0)
+    let opened = d.app.d.open_now()
+    let focus = d.scene.focused()
+    d.pull(20.0, 82.0)
+    d.menu_wait(100)
+    d.pull(60.0, 92.0)
+    d.pull(140.0, 100.0)
+    let way = d.app.d.open_now()
+    d.down(170.0, 100.0)
+    d.up(170.0, 100.0)
+    // Assert
+    assert opened == [Option<u64>.None] && focus == ui.key("root").child("menu") && way == [Option.Some(MENU_FIND), .None]
+    assert d.app.used == [MENU_PREVIOUS] && !d.app.d.s.popup.open && d.scene.focused() == ui.key("root").child("bar").child("edit")
+}
+
+test "in the scene the hand goes down on the button and leaves on an entry" {
+    // Arrange
+    let d = hand_stage<MenuApp, MenuMsg>(MenuApp {})
+    // Act
+    d.down(10.0, 10.0)
+    d.app.d.now += 300
+    d.pull(20.0, 60.0)
+    d.pull(20.0, 45.0)
+    let lit = d.app.d.s.lit(0)
+    d.up(20.0, 45.0)
+    // Assert
+    assert lit == .Some(MENU_UNDO) && d.app.used == [MENU_UNDO] && !d.app.d.s.popup.open
+}
+
+test "in the scene the keys open the menu, a submenu and an entry, and the Escape goes back one level" {
+    // Arrange
+    let d = hand_stage<MenuApp, MenuMsg>(MenuApp {})
+    // Act
+    d.focus(ui.key("root").child("bar").child("edit"))
+    d.key(.Up)
+    let last = d.app.d.open_now()
+    d.key(.Up)
+    d.key(.Up)
+    d.key(.Right)
+    d.put(.Commit { text: "p" })
+    let typed = d.app.d.open_now()
+    let says = d.scene.a11y.speak(ui.key("root").child("menu").child("level0").child("at").child("item2"))
+    d.key(.Escape)
+    d.key(.Escape)
+    let closed = !d.app.d.s.popup.open
+    d.key(.Enter)
+    d.key(.Enter)
+    // Assert
+    assert last == [Option.Some(4u64)] && typed == [Option.Some(MENU_FIND), .Some(MENU_PREVIOUS)] && says.contains("Find") && says.contains("expanded")
+    assert closed && d.app.used == [MENU_UNDO]
+}
+
+test "in the scene a press out only closes the menu, and so does one on its button" {
+    // Arrange
+    let d = hand_stage<MenuApp, MenuMsg>(MenuApp {})
+    // Act
+    d.down(10.0, 10.0)
+    d.up(10.0, 10.0)
+    d.down(210.0, 10.0)
+    d.up(210.0, 10.0)
+    let out = d.app.d.last
+    d.down(10.0, 10.0)
+    d.up(10.0, 10.0)
+    d.down(10.0, 10.0)
+    d.up(10.0, 10.0)
+    // Assert
+    assert out == .Closed { why: .PressOut, focus: true } && d.app.page == 0 && d.app.d.last == .Closed { why: .Control, focus: true }
+}
+
+test "in the scene the right button opens the menu at the pointer, and moves it" {
+    // Arrange
+    let d = hand_stage<MenuApp, MenuMsg>(MenuApp {})
+    let right: u32 = 1u32 << 16
+    // Act
+    d.pull(50.0, 320.0)
+    d.host(ui.engine.EV_DOWN, right, 50 * 16, 320 * 16)
+    d.host(ui.engine.EV_UP, right, 50 * 16, 320 * 16)
+    let first = d.app.d.s.popup.control
+    d.host(ui.engine.EV_DOWN, right, 300 * 16, 400 * 16)
+    d.host(ui.engine.EV_UP, right, 300 * 16, 400 * 16)
+    // Assert
+    assert first == (Area { x: 50.0, y: 320.0 }) && d.app.d.s.popup.control == (Area { x: 300.0, y: 400.0 }) && d.app.d.last is .Moved && d.app.d.s.popup.shows("page")
+}
+
+test "in the scene Shift with F10 opens the menu of an area at its first entry" {
+    // Arrange
+    let d = hand_stage<MenuApp, MenuMsg>(MenuApp {})
+    d.focus(ui.key("root").child("page"))
+    // Act
+    d.key(.F(10), ui.Mods { shift: true })
+    // Assert
+    assert d.app.d.s.popup.shows("page") && d.app.d.open_now() == [Option.Some(MENU_UNDO)] && d.app.d.s.popup.by is .Key
+}

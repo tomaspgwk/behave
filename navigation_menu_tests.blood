@@ -1,0 +1,446 @@
+namespace behave
+
+priv const NAV_PRODUCTS: u64 = 0
+priv const NAV_HELP: u64 = 1
+priv const NAV_PRICES: u64 = 2
+priv const NAV_TEAM: u64 = 3
+
+/// Products and Prices have a panel, Help is a link, and Team is off.
+priv fn nav_items() -> Vec<NavItem> { [NavItem { entry: Entry { text: t.clone(), off: t == "Team" }, panel: t != "Help", area: Area { x: (if t == "Products" { 0.0 } else if t == "Help" { 100.0 } else if t == "Prices" { 200.0 } else { 300.0 }), w: 100.0, h: 30.0 } } for t in ["Products", "Help", "Prices", "Team"]] }
+priv fn nav_links() -> Vec<Entry> { [Entry { text: t.clone() } for t in ["One", "Two", "Three"]] }
+
+@derive(Eq, std.Show)
+struct NavDesk { s: NavMenu = NavMenu {}, rule: NavMenuRule = NavMenuRule {}, now: u64 = 0, last: NavMenuDone = .Nothing }
+
+fn NavDesk.does(mut d: NavDesk, event: NavMenuEvent) -> NavMenuDone {
+    let done = d.s.hear(event, nav_items(), nav_links(), d.rule, d.now)
+    if !(done is .Nothing) { d.last = done }
+    done
+}
+
+fn NavDesk.panel(d: NavDesk) -> Area { if d.s.shown() is .Some(i) { Area { x: i.to_f32() * 100.0, y: 40.0, w: 250.0, h: 60.0 } } else { Area {} } }
+
+/// The pointer on an item, or on none.
+fn NavDesk.over(mut d: NavDesk, on: Option<u64>, x: f32, y: f32) { let _ = d.does(.Point { on, at: Spot { x, y }, panel: d.panel() }) }
+
+fn NavDesk.waits(mut d: NavDesk) {
+    d.now = d.s.wakes_at() ?? d.now
+    let _ = d.does(.Tick)
+}
+
+/// The pointer opened Products.
+priv fn nav_desk() -> NavDesk {
+    let d = NavDesk {}
+    d.over(.Some(NAV_PRODUCTS), 50.0, 10.0)
+    d.waits()
+    d
+}
+
+test "a panel opens when the pointer rests on its item, and closes a moment after it leaves" {
+    // Arrange
+    let d = NavDesk {}
+    // Act
+    d.over(.Some(NAV_PRODUCTS), 50.0, 10.0)
+    let waits = (d.s.shown(), d.s.wakes_at())
+    d.waits()
+    let opened = (d.last, d.s.shown())
+    d.over(.None, 50.0, 300.0)
+    let closes = (d.s.shown(), d.s.wakes_at())
+    d.waits()
+    // Assert
+    assert waits == (Option<u64>.None, Option.Some(50u64)) && opened == (NavMenuDone.Shown { at: NAV_PRODUCTS, enter: false }, Option.Some(NAV_PRODUCTS)) && closes == (Option.Some(NAV_PRODUCTS), Option.Some(100u64)) && d.last == .Closed { why: .Leave, focus: false }
+}
+
+test "the pointer on the panel keeps it open" {
+    // Arrange
+    let d = nav_desk()
+    // Act
+    d.over(.None, 50.0, 35.0)
+    let _ = d.does(.Panel { on: true, back: false })
+    let inside = d.s.wakes_at()
+    let _ = d.does(.Panel { on: false, back: false })
+    d.waits()
+    // Assert
+    assert inside is .None && d.s.shown() is .None
+}
+
+test "a panel that hears the pointer before the line knows that it left also closes" {
+    // Arrange
+    let d = nav_desk()
+    // Act
+    let _ = d.does(.Panel { on: true, back: false })
+    let _ = d.does(.Panel { on: false, back: false })
+    d.waits()
+    // Assert
+    assert d.last == .Closed { why: .Leave, focus: false }
+}
+
+test "the pointer that goes along the line opens the next panel at once" {
+    // Arrange
+    let d = nav_desk()
+    // Act
+    d.over(.Some(NAV_HELP), 110.0, 12.0)
+    d.over(.Some(NAV_PRICES), 210.0, 14.0)
+    // Assert
+    assert d.s.shown() == .Some(NAV_PRICES) && d.last == .Shown { at: NAV_PRICES, enter: false } && d.s.ahead == .Some(true) && d.s.popup.control.x == 200.0
+}
+
+test "the pointer goes over another item on its way to the panel, but not when it rests there" {
+    // Arrange
+    let d = NavDesk {}
+    d.over(.Some(NAV_PRICES), 250.0, 5.0)
+    d.waits()
+    let items = nav_items()
+    items[NAV_TEAM].entry.off = false
+    // Act
+    let _ = d.s.hear(.Point { on: .Some(NAV_TEAM), at: Spot { x: 305.0, y: 25.0 }, panel: d.panel() }, items, [], d.rule, d.now)
+    let way = (d.s.shown(), d.s.wakes_at())
+    let _ = d.s.hear(.Tick, items, [], d.rule, way.1 ?? 0)
+    // Assert
+    assert way == (Option.Some(NAV_PRICES), Option.Some(150u64)) && d.s.shown() == .Some(NAV_TEAM)
+}
+
+test "a press keeps the panel that the pointer opened, and the next one closes it" {
+    // Arrange
+    let d = nav_desk()
+    // Act
+    let kept = d.does(.Press(NAV_PRODUCTS))
+    d.over(.None, 50.0, 300.0)
+    let still = d.s.wakes_at()
+    let _ = d.does(.Press(NAV_PRODUCTS))
+    // Assert
+    assert kept is .Nothing && still is .None && d.last == .Closed { why: .Control, focus: false }
+}
+
+test "after an Escape the pointer that rests opens nothing" {
+    // Arrange
+    let d = nav_desk()
+    // Act
+    let closed = d.does(.Close(.Escape))
+    d.over(.Some(NAV_PRODUCTS), 51.0, 10.0)
+    let rests = d.s.wakes_at()
+    d.over(.None, 50.0, 300.0)
+    d.over(.Some(NAV_PRODUCTS), 51.0, 10.0)
+    // Assert
+    assert closed == .Closed { why: .Escape, focus: false } && rests is .None && (d.s.shown() == .Some(NAV_PRODUCTS) || d.s.wakes_at() is .Some(_))
+}
+
+test "without the pointer only a press opens a panel" {
+    // Arrange
+    let d = NavDesk { rule: NavMenuRule { hover: false } }
+    // Act
+    d.over(.Some(NAV_PRODUCTS), 50.0, 10.0)
+    let waits = d.s.wakes_at()
+    let _ = d.does(.Press(NAV_PRODUCTS))
+    d.over(.Some(NAV_PRICES), 250.0, 10.0)
+    // Assert
+    assert waits is .None && d.s.shown() == .Some(NAV_PRODUCTS)
+}
+
+test "an item that is off opens nothing, and one without a panel is a link" {
+    // Arrange
+    let d = NavDesk {}
+    // Act
+    d.over(.Some(NAV_TEAM), 350.0, 10.0)
+    let off = (d.s.wakes_at(), d.does(.Press(NAV_TEAM)))
+    let link = d.does(.Press(NAV_HELP))
+    // Assert
+    assert off == (Option<u64>.None, NavMenuDone.Nothing) && link == .Used(NAV_HELP) && d.does(.In) is .Nothing
+}
+
+test "the pointer that goes to a link closes the open panel after the wait" {
+    // Arrange
+    let d = nav_desk()
+    // Act
+    d.over(.Some(NAV_HELP), 110.0, 10.0)
+    d.waits()
+    // Assert
+    assert d.s.shown() is .None
+}
+
+test "the arrows go along the line without going around, and the one down goes in the panel" {
+    // Arrange
+    let d = NavDesk {}
+    // Act
+    let left = d.does(.Go(.Back))
+    let right = d.does(.Go(.Next))
+    let _ = d.does(.Go(.Next))
+    let opens = d.does(.In)
+    let again = d.does(.In)
+    // Assert
+    assert left == .Focus(NAV_PRODUCTS) && right == .Focus(NAV_HELP) && opens == .Shown { at: NAV_PRICES, enter: true } && again is .Enter && d.s.popup.by is .Key
+}
+
+test "the keys go through the links of a panel and stop at its ends" {
+    // Arrange
+    let d = NavDesk {}
+    let _ = d.does(.In)
+    let _ = d.does(.Hold(true))
+    // Act
+    let all = [d.does(.Links(e)) for e in [RovingEvent.Go(.Next), .Go(.Last), .Go(.Next), .Press(2)]]
+    let closed = d.does(.Close(.Button))
+    // Assert
+    assert all == [NavMenuDone.Link(1), .Link(2), .Nothing, .UsedLink(2)] && closed == .Closed { why: .Button, focus: true }
+}
+
+test "the panel closes when the focus goes out of the menu, and not when it goes from the line to the panel" {
+    // Arrange
+    let d = NavDesk {}
+    let _ = d.does(.Press(NAV_PRODUCTS))
+    // Act
+    let _ = d.does(.Bar(false))
+    let _ = d.does(.Hold(true))
+    let inside = d.s.wakes_at()
+    let _ = d.does(.Hold(false))
+    let _ = d.does(.Bar(true))
+    let line = d.s.wakes_at()
+    let _ = d.does(.Bar(false))
+    d.waits()
+    // Assert
+    assert inside is .None && line is .None && d.last == .Closed { why: .FocusOut, focus: false }
+}
+
+test "someone who works in the panel keeps it when the pointer leaves" {
+    // Arrange
+    let d = nav_desk()
+    let _ = d.does(.Hold(true))
+    // Act
+    d.over(.None, 50.0, 300.0)
+    d.waits()
+    // Assert
+    assert d.s.shown() == .Some(NAV_PRODUCTS)
+}
+
+test "a panel of the pointer that had the focus closes when the focus goes out by the line" {
+    // Arrange
+    let d = nav_desk()
+    let _ = d.does(.Hold(true))
+    d.over(.None, 50.0, 300.0)
+    // Act
+    let _ = d.does(.Hold(false))
+    let _ = d.does(.Bar(true))
+    d.waits()
+    let line = d.s.shown()
+    let _ = d.does(.Bar(false))
+    d.waits()
+    // Assert
+    assert line == .Some(NAV_PRODUCTS) && d.last == .Closed { why: .FocusOut, focus: false }
+}
+
+test "the pointer that changes the panel with the focus does not leave it open" {
+    // Arrange
+    let d = NavDesk {}
+    let _ = d.does(.In)
+    let _ = d.does(.Hold(true))
+    d.over(.Some(NAV_PRICES), 250.0, 10.0)
+    d.over(.None, 250.0, 300.0)
+    // Act
+    let _ = d.does(.Hold(false))
+    let _ = d.does(.Bar(true))
+    let _ = d.does(.Bar(false))
+    d.waits()
+    // Assert
+    assert d.s.ahead == .Some(true) && d.last == .Closed { why: .FocusOut, focus: false }
+}
+
+test "a panel says from which side it comes" {
+    // Arrange
+    let d = NavDesk {}
+    // Act
+    let _ = d.does(.Press(NAV_PRICES))
+    let first = d.s.ahead
+    let _ = d.does(.Press(NAV_PRODUCTS))
+    // Assert
+    assert first is .None && d.s.ahead == .Some(false)
+}
+
+// The scene
+
+priv struct NavApp { d: NavDesk = NavDesk {}, used: Vec<u64> = [], after: u64 = 0 }
+
+@derive(Eq, Copy)
+priv enum NavMsg { Nav(NavMenuEvent), After }
+
+impl ui.App<NavMsg> for NavApp {
+    fn draw(a: Self, mut v: ui.View<NavMsg>) {
+        let items = nav_items()
+        let panel = a.d.panel()
+        v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.row("line", ui.Box { w: .Fixed(400.0), h: .Fixed(30.0) }) { mut v => for i in 0..items.len() {
+                v.rect("i$i", ui.Box { w: .Fixed(100.0), h: .Fixed(30.0) })
+                describe_menubar_button(mut v, items[i].entry, a.d.s.shown() == .Some(i))
+            } }
+            on_nav_menu(mut v, a.d.s, items, a.d.rule, panel) { e => .Nav(e) }
+            if a.d.s.shown() is .Some(_) {
+                v.stack("over", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
+                    float_at(mut v, "place", panel) { mut v =>
+                        v.rect("panel", ui.Box { w: .Fill, h: .Fill })
+                        on_nav_panel(mut v, a.d.s, nav_links(), a.d.rule, { (_x: f32, y: f32) -> Option<u64> => if y < 0.0 || y >= 60.0 { .None } else { .Some((y / 20.0).to_u64()) } }) { e => .Nav(e) }
+                    }
+                }
+            }
+            v.col("rest", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: 300.0 } }) { mut v => v.button_box("after", "After", .Fixed(100.0), .Fixed(30.0), ui.StyleId.none(), .After) }
+        }
+    }
+    fn on(mut a: Self, msg: NavMsg, mut cmds: ui.Cmds<NavMsg>) {
+        let panel = ui.key("root").child("over").child("place").child("at").child("panel")
+        match msg {
+            .After => a.after += 1
+            .Nav(e) => match a.d.does(e) {
+                .Shown { enter: true, .. } | .Enter => cmds.focus(panel)
+                .Closed { focus: true, .. } => cmds.focus(ui.key("root").child("line"))
+                .UsedLink(at) => {
+                    a.used.push(at)
+                    if a.d.does(.Close(.Button)) is .Closed { focus: true, .. } { cmds.focus(ui.key("root").child("line")) }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+priv fn HandStage.nav_wait(mut d: HandStage<NavApp, NavMsg>, ms: u64) {
+    d.app.d.now += ms
+    let _ = d.app.d.does(.Tick)
+    d.paint()
+}
+
+test "in the scene the pointer opens a panel and uses a link of it" {
+    // Arrange
+    let d = hand_stage<NavApp, NavMsg>(NavApp {})
+    // Act
+    d.pull(50.0, 10.0)
+    d.nav_wait(50)
+    d.pull(50.0, 36.0)
+    d.pull(50.0, 65.0)
+    d.nav_wait(500)
+    let kept = d.app.d.s.shown()
+    d.down(50.0, 65.0)
+    d.up(50.0, 65.0)
+    // Assert
+    assert kept == .Some(NAV_PRODUCTS) && d.app.used == [1u64] && d.app.d.s.shown() is .None
+}
+
+test "in the scene the keys open a panel, go through its links and come back with the Escape" {
+    // Arrange
+    let d = hand_stage<NavApp, NavMsg>(NavApp {})
+    let line = ui.key("root").child("line")
+    // Act
+    d.key(.Tab)
+    d.key(.Enter)
+    let opened = (d.app.d.s.shown(), d.scene.focused())
+    d.key(.Tab)
+    d.nav_wait(100)
+    d.key(.Down)
+    let link = (d.app.d.s.links.at, d.app.d.s.shown())
+    d.key(.Escape)
+    let back = (d.app.d.s.shown(), d.scene.focused())
+    d.key(.Down)
+    d.key(.Tab)
+    d.nav_wait(100)
+    // Assert
+    assert opened == (Option.Some(NAV_PRODUCTS), line) && link == (Option.Some(1u64), Option.Some(NAV_PRODUCTS)) && back == (Option<u64>.None, line)
+    assert d.app.d.s.shown() is .None && d.scene.focused() == ui.key("root").child("rest").child("after")
+}
+
+// Every order of the pointer, the focus and the keys
+
+@derive(Eq, std.Show)
+priv struct NavWorld { d: NavDesk, focus: u64, turns: u64, wrong: str }
+
+impl std.Hash for NavWorld { fn hash(w: Self) -> u64 { shown_hash(w) } }
+
+@derive(Eq, std.Show, Copy)
+priv enum NavAct { Over { at: u64 }, Away, Body { on: bool }, Press { at: u64 }, In, Escape, Line, Inside, Out, Wait }
+
+priv struct NavModel { turns: u64 = 5, hover: bool = true, forget_leave: bool = false }
+
+impl verify.Named<NavAct> for NavModel { fn action_name(_m: Self, a: NavAct) -> str { std.text.show(a) } }
+
+/// Where the focus is: out of the menu, in the line, or in the panel.
+priv const NAV_AT_PAGE: u64 = 0
+priv const NAV_AT_LINE: u64 = 1
+priv const NAV_AT_PANEL: u64 = 2
+
+impl verify.Model<NavWorld, NavAct> for NavModel {
+    fn init(m: Self, mut out: Vec<NavWorld>) { out.push(NavWorld { d: NavDesk { rule: NavMenuRule { hover: m.hover } }, focus: NAV_AT_PAGE, turns: m.turns, wrong: "" }) }
+
+    fn actions(_m: Self, w: NavWorld, mut out: Vec<NavAct>) {
+        if w.turns == 0 { return }
+        let (open, body) = (w.d.s.shown() is .Some(_), w.d.s.popup.over_body)
+        if !body { for at in 0..4u64 { out.push(.Over(at)) } }
+        if w.d.s.over is .Some(k) { out.push(.Press(k)) }
+        out.push(.Away)
+        if open || body { out.push(.Body(!body)) }
+        if w.focus == NAV_AT_LINE { for a in [NavAct.In, .Press(NAV_PRICES)] { out.push(a) } }
+        out.push(.Escape)
+        if w.focus != NAV_AT_PAGE { out.push(.Out) }
+        if w.focus != NAV_AT_LINE { out.push(.Line) }
+        if open && w.focus != NAV_AT_PANEL { out.push(.Inside) }
+        if w.d.s.wakes_at() is .Some(_) { out.push(.Wait) }
+    }
+
+    fn step(m: Self, old: NavWorld, a: NavAct) -> Option<NavWorld> {
+        let w = NavWorld { d: NavDesk { last: .Nothing, ..old.d.clone() }, focus: old.focus, turns: old.turns - 1, wrong: "" }
+        let was = old.d.s.shown()
+        // The focus leaves one part before it gets to the next one.
+        let to = match a { .Line => NAV_AT_LINE, .Inside => NAV_AT_PANEL, .Out => NAV_AT_PAGE, _ => old.focus }
+        if to != old.focus {
+            if old.focus == NAV_AT_LINE { let _ = w.d.does(.Bar(false)) }
+            if old.focus == NAV_AT_PANEL { let _ = w.d.does(.Hold(false)) }
+            if to == NAV_AT_LINE { let _ = w.d.does(.Bar(true)) }
+            if to == NAV_AT_PANEL { let _ = w.d.does(.Hold(true)) }
+            w.focus = to
+        }
+        match a {
+            .Over(at) => w.d.over(.Some(at), at.to_f32() * 100.0 + 50.0, 10.0)
+            .Away => {
+                if w.d.s.popup.over_body { let _ = w.d.does(.Panel { on: false, back: false }) }
+                w.d.over(.None, 700.0, 500.0)
+            }
+            .Body(on) => { let _ = w.d.does(.Panel { on, back: false }) }
+            .Press(at) => { let _ = w.d.does(.Press(at)) }
+            .In => { let _ = w.d.does(.In) }
+            .Escape => { let _ = w.d.does(.Close(.Escape)) }
+            .Wait => w.d.waits()
+            _ => {}
+        }
+        if m.forget_leave && a is .Away { w.d.s.popup.wait = .None }
+        let done = w.d.last
+        let now = w.d.s.shown()
+        if (done is .Shown { .. }) != (now is .Some(_) && now != was) { w.wrong = "the_answer_says_each_panel" }
+        if done is .Closed { focus, .. } && focus != (old.focus == NAV_AT_PANEL) { w.wrong = "the_focus_comes_back_only_from_the_panel" }
+        if done is .Shown { enter: true, .. } | .Enter {
+            let _ = w.d.does(.Bar(false))
+            let _ = w.d.does(.Hold(true))
+            w.focus = NAV_AT_PANEL
+        }
+        if now is .None && w.focus == NAV_AT_PANEL { w.focus = NAV_AT_LINE }
+        // The time counts from zero, because no panel is warm.
+        w.d.s.popup.closed_ms = .None
+        .Some(w)
+    }
+
+    fn check(_m: Self, w: NavWorld, mut out: Vec<verify.FailureId>) {
+        must(w.wrong.is_empty(), w.wrong, mut out)
+        let p = w.d.s.popup
+        if w.d.s.shown() is .Some(at) {
+            must(at == NAV_PRODUCTS || at == NAV_PRICES, "only_an_item_with_a_panel_opens", mut out)
+            must(p.control == nav_items()[at].area, "the_panel_is_at_its_item", mut out)
+            let alone = w.d.s.over is .None && !p.over_body && w.focus != NAV_AT_PANEL
+            must(!(p.by is .Hover) || !alone || p.wait is .Some(_), "a_panel_without_the_pointer_closes", mut out)
+        }
+    }
+}
+
+test "model: no order of the pointer and of the focus leaves a panel open alone" {
+    for hover in [true, false] {
+        let space = verify.spec<NavModel, NavWorld, NavAct>(NavModel { hover }).explore(.{ name: "navigation", deadlock: false })
+        assert space.states_len() > 300
+    }
+}
+
+test "model: the check finds a menu that forgets that the pointer left" {
+    let proof = verify.spec<NavModel, NavWorld, NavAct>(NavModel { forget_leave: true }).try_explore(.{ name: "navigation", deadlock: false }).verdict
+    verify.breaks("forgets_the_pointer", proof, op: .Some("state")).assert_caught()
+}

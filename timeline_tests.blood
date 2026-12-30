@@ -1,0 +1,73 @@
+namespace behave
+
+priv fn timeline_events() -> Vec<TimelineEvent> { [TimelineEvent { entry: Entry { text: "Order placed" }, status: .Some(.Done) }, TimelineEvent { entry: Entry { text: "On its way" }, status: .Some(.Current) }, TimelineEvent { entry: Entry { text: "Delivered" }, status: .Some(.Ahead) }] }
+
+test "Tab gets to the event in progress, and then to the last one with the focus" {
+    // Arrange
+    let s = Roving {}
+    let entries = [e.entry.clone() for e in timeline_events()]
+    let keys = TimelineRule {}.keys()
+    // Act
+    let first = s.stop(entries, timeline_current(timeline_events()), keys)
+    let _ = s.hear(.Go(.Last), entries, timeline_current(timeline_events()), keys)
+    let _ = s.hear(.Leave, entries, timeline_current(timeline_events()), keys)
+    // Assert
+    assert first == .Some(1) && s.stop(entries, timeline_current(timeline_events()), keys) == .Some(2) && timeline_current([]) is .None
+}
+
+test "the arrows go around, and the pages of a feed stop at its ends" {
+    // Arrange
+    let entries = [e.entry.clone() for e in timeline_events()]
+    let feed = TimelineRule { feed: true }.keys()
+    // Act
+    let around = roving_step(entries, .Some(2), .Next, feed)
+    let page = roving_step(entries, .Some(1), .PageNext, feed)
+    let end = roving_step(entries, .Some(2), .PageNext, feed)
+    // Assert
+    assert around == .Some(0) && page == .Some(2) && end == .Some(2) && roving_key(.PageDown, ui.Mods {}, TimelineRule {}.keys()) is .None
+}
+
+// The scene
+
+priv struct TimelineApp { s: Roving = Roving {}, rule: TimelineRule = TimelineRule {}, opened: u64 = 0 }
+
+@derive(Eq, Copy)
+priv enum TimelineMsg { Keys(RovingEvent), Open }
+
+impl ui.App<TimelineMsg> for TimelineApp {
+    fn draw(a: Self, mut v: ui.View<TimelineMsg>) {
+        let events = timeline_events()
+        v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.col("events", ui.Box { w: .Fixed(300.0), h: .Fixed(120.0) }) { mut v =>
+                for i in 0..events.len() {
+                    v.row("e$i", ui.Box { w: .Fill, h: .Fixed(40.0) }) { mut v => if i == 1 { v.button_box("map", "Map", .Fixed(60.0), .Fixed(20.0), ui.StyleId.none(), .Open) } }
+                    describe_event(mut v, events[i], if events[i].status is .Some(.Current) { "current" } else { "" })
+                }
+            }
+            on_timeline(mut v, a.s, events, a.rule, { (x: f32, y: f32) -> Option<u64> => if x < 0.0 || y < 0.0 || y >= 120.0 { .None } else { .Some((y / 40.0).to_u64()) } }) { e => .Keys(e) }
+        }
+    }
+    fn on(mut a: Self, msg: TimelineMsg, mut _cmds: ui.Cmds<TimelineMsg>) {
+        match msg {
+            .Keys(e) => { let _ = a.s.hear(e, [e.entry.clone() for e in timeline_events()], timeline_current(timeline_events()), a.rule.keys()) }
+            .Open => a.opened += 1
+        }
+    }
+}
+
+test "in the scene the keys go from event to event, and a button in an event keeps its click" {
+    // Arrange
+    let d = hand_stage<TimelineApp, TimelineMsg>(TimelineApp { rule: TimelineRule { feed: true } })
+    let says = d.scene.a11y.speak(ui.key("root").child("events").child("e1"))
+    // Act
+    d.key(.Tab)
+    d.key(.Down)
+    let down = d.app.s.at
+    d.key(.PageDown)
+    let end = d.app.s.at
+    d.key(.PageUp)
+    d.down(10.0, 50.0)
+    d.up(10.0, 50.0)
+    // Assert
+    assert down == .Some(2) && end == .Some(2) && d.app.s.at == .Some(1) && d.app.opened == 1 && says.contains("On its way") && says.contains("current")
+}
