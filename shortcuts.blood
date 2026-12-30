@@ -1,0 +1,403 @@
+/// The keyboard shortcuts of an application: chords, sequences, the layer and the scope of each one,
+/// and their text.
+namespace behave
+
+/// `keys` has the keys of a chord with `+`: `mod+k`, where `mod` is Command on Apple and Control on
+/// the others. A space separates two shortcuts of one action, `mod+shift+z mod+y`, and `then` joins
+/// the steps of a sequence, `g then i`.
+@derive(Eq, std.Show)
+pub struct Shortcut {
+    /// The name of the action, for the application. It is different for each shortcut.
+    pub name: str
+    pub keys: str
+    /// It runs only while this scope is on.
+    pub scope: str = ""
+    /// The layer to which it belongs. Empty: the page.
+    pub layer: str = ""
+    pub in_fields: ShortcutInFields = .Command
+    /// It runs again while the keys stay down.
+    pub repeats: bool = false
+    pub off: bool = false
+    /// What it does, for a list of the shortcuts.
+    pub text: str = ""
+}
+
+/// Whether a shortcut runs while the user types in a field.
+@derive(Eq, std.Hash, std.Show, Copy)
+pub enum ShortcutInFields {
+    Always
+    Never
+    /// Only when each step has Command, Control or Option: other keys are text.
+    Command
+}
+
+@derive(Eq, std.Show, Copy)
+pub struct ShortcutPress { pub key: ui.KeyIn, pub mods: ui.Mods = ui.Mods {}, pub repeat: bool = false }
+
+/// What the application knows about the moment of a press.
+@derive(Eq, std.Show, Copy)
+pub struct ShortcutsAt {
+    pub apple: bool = false
+    /// A field has the focus.
+    pub typing: bool = false
+    /// A button has the focus, thus the Enter and the space without other keys are for it.
+    pub on_button: bool = false
+}
+
+/// The scopes that are on, and the sequence that the user types.
+@derive(Eq, std.Show)
+pub struct Shortcuts {
+    pub scopes: Vec<str> = []
+    pub typed: Vec<ShortcutPress> = []
+    pub held: Vec<ShortcutHeld> = []
+    pub until_ms: u64 = 0
+}
+
+/// A shortcut that waits, because its keys also start a longer sequence.
+@derive(Eq, std.Show)
+pub struct ShortcutHeld { pub name: str, pub keys: str, pub steps: u64, pub before: u64 }
+
+/// One line of a list of the shortcuts.
+@derive(Eq, std.Show)
+pub struct ShortcutHint { pub name: str, pub keys: str, pub text: str }
+
+/// How long a sequence waits for its next step.
+pub const SHORTCUT_WAIT_MS: u64 = 1000
+
+@derive(Eq, std.Show, Copy)
+priv struct ShortcutChord { key: ui.KeyIn, mods: ui.Mods }
+
+@derive(Eq, std.Show)
+priv struct ShortcutWay { keys: str, steps: Vec<ShortcutChord> }
+
+@derive(Eq, std.Show)
+priv struct ShortcutFound { at: u64, order: u64, keys: str, steps: u64 }
+
+/// The names of the actions to do now, in order. When two shortcuts have the same keys, the one of
+/// the top layer wins, then the longer sequence, then the last one in the list.
+pub fn Shortcuts.hear(mut s: Shortcuts, press: ShortcutPress, list: [Shortcut], layers: Layers, at: ShortcutsAt, now_ms: u64) -> Vec<str> {
+    let run = s.tick(list, layers, at, now_ms)
+    let step = !press.repeat
+    let found = s.best(press, list, layers, at)
+    if step && s.held.len() > 0 {
+        let steps = if found is .Some(f) { f.steps } else { 0 }
+        // The ones that this press does not continue run now, with what they used.
+        let left = 0u64
+        for h in s.held { if steps < s.steps_from(h) && !s.starts(press, s.steps_from(h), list, layers, at) { left += 1 } }
+        if left > 0 {
+            let cut = s.held[left - 1].before + 1
+            for _ in 0..left {
+                let h = s.held.remove(0) ?? return run
+                if s.lives(h, list, layers, at) { run.push(h.name.clone()) }
+            }
+            for h in mut s.held { h.before -= cut }
+            for _ in 0..cut { let _ = s.typed.remove(0) ?? return run }
+            found = s.best(press, list, layers, at)
+        }
+    }
+    let .Some(f) = found else {
+        if step && s.starts(press, 1, list, layers, at) { s.follow(press, now_ms) } else if step { s.forget() }
+        return run
+    }
+    if step && s.starts(press, f.steps, list, layers, at) {
+        // A sequence that ended takes the place of the shortcuts with which it started.
+        let kept: Vec<ShortcutHeld> = []
+        for h in s.held { if f.steps < s.steps_from(h) { kept.push(h.clone()) } }
+        s.held = move kept
+        s.held.push(ShortcutHeld { name: list[f.at].name.clone(), keys: f.keys.clone(), steps: f.steps, before: s.typed.len() })
+        s.follow(press, now_ms)
+        return run
+    }
+    s.forget()
+    run.push(list[f.at].name.clone())
+    run
+}
+
+/// Does what waited too long for its next step. Call it at `Shortcuts.wakes_at`.
+pub fn Shortcuts.tick(mut s: Shortcuts, list: [Shortcut], layers: Layers, at: ShortcutsAt, now_ms: u64) -> Vec<str> {
+    let run: Vec<str> = []
+    if s.typed.is_empty() || now_ms < s.until_ms { return run }
+    for h in s.held { if s.lives(h, list, layers, at) { run.push(h.name.clone()) } }
+    s.forget()
+    run
+}
+
+pub fn Shortcuts.wakes_at(s: Shortcuts) -> Option<u64> { if s.typed.is_empty() { .None } else { .Some(s.until_ms) } }
+
+pub fn Shortcuts.set_scope(mut s: Shortcuts, scope: str, on: bool) {
+    s.scopes.retain({ (o: str) -> bool => o != scope })
+    if on { s.scopes.push(scope.clone()) }
+}
+
+/// The shortcuts that can run now, for a list of help.
+pub fn Shortcuts.hints(s: Shortcuts, list: [Shortcut], layers: Layers, apple: bool) -> Vec<ShortcutHint> {
+    let hints: Vec<ShortcutHint> = []
+    for c in list { if s.order_of(c, layers) is .Some(_) { hints.push(ShortcutHint { name: c.name.clone(), keys: shortcut_text(c.keys, apple), text: c.text.clone() }) } }
+    hints
+}
+
+/// The text of a shortcut: `⇧⌘N` on Apple, `Ctrl+Shift+N` on the others, and `G I` for a sequence.
+/// Of some shortcuts for one action, it is the first one.
+pub fn shortcut_text(keys: str, apple: bool) -> str {
+    let all = split_shortcuts(keys)
+    if all.is_empty() { return "" }
+    std.text.join([chord_text(step, apple) for step in all[0].split(" then ")], " ")
+}
+
+/// The pairs of shortcuts of which only the second one can run, because they have the same keys, scope
+/// and layer. For a test of the application.
+pub fn shortcut_clashes(list: [Shortcut], apple: bool) -> Vec<(str, str)> {
+    let pairs: Vec<(str, str)> = []
+    for i in 0..list.len() {
+        for k in i + 1..list.len() {
+            if list[i].scope != list[k].scope || list[i].layer != list[k].layer || list[i].off || list[k].off { continue }
+            let same = false
+            for a in shortcut_ways(list[i].keys, apple) { for b in shortcut_ways(list[k].keys, apple) { if a.steps == b.steps { same = true } } }
+            if same { pairs.push((list[i].name.clone(), list[k].name.clone())) }
+        }
+    }
+    pairs
+}
+
+/// Hears the keys of the shortcuts of one layer. Call it one time in the root of the page with an
+/// empty `layer`, and one time in the body of each layer that has shortcuts. A field with the focus
+/// keeps the keys that are text. `ui` does not say if a key repeats.
+pub fn on_shortcuts<Msg>(mut v: ui.View<Msg>, list: [Shortcut], layer: str, at: ShortcutsAt, send: |ShortcutPress| -> Msg) {
+    let seen: Vec<ShortcutChord> = []
+    for c in list {
+        if c.layer != layer || c.off { continue }
+        for way in shortcut_ways(c.keys, at.apple) {
+            for step in way.steps {
+                if at.on_button && step.presses_button() { continue }
+                for chord in step.presses() {
+                    if seen.contains(chord) { continue }
+                    seen.push(chord)
+                    v.key(chord.key, chord.mods, send(ShortcutPress { key: chord.key, mods: chord.mods }))
+                }
+            }
+        }
+    }
+}
+
+priv fn Shortcuts.follow(mut s: Shortcuts, press: ShortcutPress, now_ms: u64) {
+    s.typed.push(press)
+    s.until_ms = now_ms + SHORTCUT_WAIT_MS
+}
+
+priv fn Shortcuts.forget(mut s: Shortcuts) {
+    s.typed.clear()
+    s.held.clear()
+}
+
+/// How many steps a sequence that ends at the next press needs to continue this shortcut.
+priv fn Shortcuts.steps_from(s: Shortcuts, h: ShortcutHeld) -> u64 { s.typed.len() - h.before + h.steps }
+
+/// Whether a shortcut that waited is still in the list, with the same keys, and can run.
+priv fn Shortcuts.lives(s: Shortcuts, h: ShortcutHeld, list: [Shortcut], layers: Layers, at: ShortcutsAt) -> bool {
+    for c in list { if c.name == h.name { return s.order_of(c, layers) is .Some(_) && split_shortcuts(c.keys).contains(h.keys) && (!at.typing || c.in_field(shortcut_steps(h.keys, at.apple) ?? return false)) } }
+    false
+}
+
+/// The place of its layer, when the shortcut can run.
+priv fn Shortcuts.order_of(s: Shortcuts, c: Shortcut, layers: Layers) -> Option<u64> { if c.off || (!c.scope.is_empty() && !s.scopes.contains(c.scope)) { .None } else { layers.key_order(c.layer) } }
+
+priv fn Shortcuts.allowed(s: Shortcuts, c: Shortcut, way: ShortcutWay, layers: Layers, at: ShortcutsAt) -> Option<u64> {
+    if at.typing && !c.in_field(way.steps) { return .None }
+    s.order_of(c, layers)
+}
+
+priv fn Shortcuts.best(s: Shortcuts, press: ShortcutPress, list: [Shortcut], layers: Layers, at: ShortcutsAt) -> Option<ShortcutFound> {
+    let best: Option<ShortcutFound> = .None
+    if at.on_button && (ShortcutChord { key: press.key, mods: press.mods }).presses_button() { return .None }
+    for i in 0..list.len() {
+        for way in shortcut_ways(list[i].keys, at.apple) {
+            let n = way.steps.len()
+            if !s.matches(press, way.steps, n) { continue }
+            let .Some(order) = s.allowed(list[i], way, layers, at) else { continue }
+            let wins = if best is .Some(b) { order > b.order || (order == b.order && n >= b.steps) } else { true }
+            if wins { best = .Some(ShortcutFound { at: i, order, keys: way.keys.clone(), steps: n }) }
+        }
+    }
+    let .Some(f) = best else { return .None }
+    if press.repeat && !list[f.at].repeats { return .None }
+    // The Escape closes a layer above first.
+    if press.key is .Escape && layers.escapes_to() is .Some(id) && (layers.key_order(id) ?? 0) > f.order { return .None }
+    .Some(f)
+}
+
+/// Whether a press is the step `least`, or a later one, of a sequence that does not end with it.
+priv fn Shortcuts.starts(s: Shortcuts, press: ShortcutPress, least: u64, list: [Shortcut], layers: Layers, at: ShortcutsAt) -> bool {
+    for c in list {
+        for way in shortcut_ways(c.keys, at.apple) {
+            for n in least..way.steps.len() { if s.matches(press, way.steps, n) && s.allowed(c, way, layers, at) is .Some(_) { return true } }
+        }
+    }
+    false
+}
+
+/// Whether a press, after the ones before it, is the step `n` of a sequence.
+priv fn Shortcuts.matches(s: Shortcuts, press: ShortcutPress, steps: [ShortcutChord], n: u64) -> bool {
+    if n == 0 || s.typed.len() + 1 < n { return false }
+    for k in 0..n - 1 { if !steps[k].hears(s.typed[s.typed.len() + 1 - n + k]) { return false } }
+    steps[n - 1].hears(press)
+}
+
+priv fn Shortcut.in_field(c: Shortcut, steps: [ShortcutChord]) -> bool {
+    match c.in_fields {
+        .Always => true
+        .Never => false
+        .Command => {
+            for s in steps { if !s.mods.cmd && !s.mods.ctrl && !s.mods.opt { return false } }
+            true
+        }
+    }
+}
+
+priv fn ShortcutChord.hears(c: ShortcutChord, press: ShortcutPress) -> bool { c.presses().contains(ShortcutChord { key: lower_key(press.key), mods: press.mods }) }
+
+priv fn ShortcutChord.presses_button(c: ShortcutChord) -> bool { c.key is .Enter | .Space && c.mods == ui.Mods {} }
+
+/// The keys that a keyboard of the USA types with Shift, and the same keys without it.
+priv const SHIFTED_KEYS: str = "<>?:\"{}_+~|!@#$$%^&*()"
+priv const PLAIN_KEYS: str = ",./;'[]-=`\\1234567890"
+
+/// The presses that type a chord. The user types some symbols with Shift, and the system can say
+/// the symbol or the key without Shift.
+priv fn ShortcutChord.presses(c: ShortcutChord) -> Vec<ShortcutChord> {
+    let all: Vec<ShortcutChord> = [c]
+    if c.mods.shift { return all }
+    let shift = ui.Mods { shift: true, ..c.mods }
+    if c.key is .Char(ch) {
+        for i in 0..SHIFTED_KEYS.len() {
+            if ch == SHIFTED_KEYS.byte(i).to_u32() {
+                all.push(ShortcutChord { key: c.key, mods: shift })
+                all.push(ShortcutChord { key: .Char(PLAIN_KEYS.byte(i).to_u32()), mods: shift })
+            }
+        }
+    }
+    all
+}
+
+priv fn lower_key(k: ui.KeyIn) -> ui.KeyIn { if k is .Char(ch) && ch >= 'A' && ch <= 'Z' { .Char(ch + 32) } else { k } }
+
+/// The shortcuts of one action, as texts. A space next to `then` does not separate two.
+priv fn split_shortcuts(keys: str) -> Vec<str> {
+    let all: Vec<str> = []
+    let joins = false
+    for part in keys.split(" ") {
+        if part.is_empty() { continue }
+        let n = all.len()
+        if n > 0 && (joins || part == "then") {
+            all[n - 1].push(" ${part}")
+            joins = part == "then"
+        } else {
+            all.push(part.clone())
+            joins = false
+        }
+    }
+    all
+}
+
+priv fn shortcut_ways(keys: str, apple: bool) -> Vec<ShortcutWay> {
+    let ways: Vec<ShortcutWay> = []
+    for one in split_shortcuts(keys) { if shortcut_steps(one, apple) is .Some(steps) { ways.push(ShortcutWay { keys: one.clone(), steps: steps.clone() }) } }
+    ways
+}
+
+/// The chords of a sequence. `None`: a key that does not exist.
+priv fn shortcut_steps(keys: str, apple: bool) -> Option<Vec<ShortcutChord>> {
+    let steps: Vec<ShortcutChord> = []
+    for step in keys.split(" then ") {
+        let mods = ui.Mods {}
+        let key: Option<ui.KeyIn> = .None
+        for part in step.split("+") {
+            match std.text.ascii_lower_str(part) {
+                "mod" => mods.cmd = true
+                // `ui` gives Control as `cmd` and the key of the system as `ctrl` when it is not on Apple.
+                "cmd" | "command" | "meta" => if apple { mods.cmd = true } else { mods.ctrl = true }
+                "ctrl" | "control" => if apple { mods.ctrl = true } else { mods.cmd = true }
+                "alt" | "option" | "opt" => mods.opt = true
+                "shift" => mods.shift = true
+                name => {
+                    if key is .Some(_) { return .None }
+                    key = .Some(key_named(name) ?? return .None)
+                }
+            }
+        }
+        steps.push(ShortcutChord { key: key ?? return .None, mods })
+    }
+    .Some(steps)
+}
+
+priv fn key_named(name: str) -> Option<ui.KeyIn> {
+    let key: ui.KeyIn = match name {
+        "backspace" => .Backspace
+        "delete" | "del" => .Delete
+        "insert" => .Insert
+        "enter" | "return" => .Enter
+        "escape" | "esc" => .Escape
+        "tab" => .Tab
+        "space" => .Space
+        "up" | "arrowup" => .Up
+        "down" | "arrowdown" => .Down
+        "left" | "arrowleft" => .Left
+        "right" | "arrowright" => .Right
+        "home" => .Home
+        "end" => .End
+        "pageup" => .PageUp
+        "pagedown" => .PageDown
+        _ => {
+            if name.is_empty() { return .None }
+            let first = std.text.decode_char(name, 0)
+            if first.len == name.len() { return .Some(.Char(first.c)) }
+            if !name.starts_with("f") { return .None }
+            let n = std.num.parse_u64(name[1..name.len()]) ?? return .None
+            if n == 0 || n > 35 { return .None }
+            .F(n.to_u8())
+        }
+    }
+    .Some(key)
+}
+
+priv fn chord_text(step: str, apple: bool) -> str {
+    let mods: Vec<(u64, str)> = []
+    let key = ""
+    for part in step.split("+") {
+        let name = std.text.ascii_lower_str(part)
+        let mod: Option<(u64, str)> = match name {
+            "mod" => if apple { .Some((3, "⌘")) } else { .Some((0, "Ctrl")) }
+            "cmd" | "command" | "meta" => .Some((3, if apple { "⌘" } else { "Meta" }))
+            "ctrl" | "control" => .Some((0, if apple { "⌃" } else { "Ctrl" }))
+            "alt" | "option" | "opt" => .Some((1, if apple { "⌥" } else { "Alt" }))
+            "shift" => .Some((2, if apple { "⇧" } else { "Shift" }))
+            _ => .None
+        }
+        if mod is .Some(m) { mods.push(m.clone()) } else { key = key_text(name, apple) }
+    }
+    if apple { mods.sort_by({ (a: (u64, str), b: (u64, str)) -> std.Ordering => a.0.cmp(b.0) }) }
+    let all = [m.1.clone() for m in mods]
+    if !key.is_empty() { all.push(move key) }
+    std.text.join(all, if apple { "" } else { "+" })
+}
+
+priv fn key_text(name: str, apple: bool) -> str {
+    let (mark, word) = match key_named(name) ?? return name.clone() {
+        .Backspace => ("⌫", "Backspace")
+        .Delete => ("⌦", "Del")
+        .Enter => ("↩", "Enter")
+        .Escape => ("⎋", "Esc")
+        .Tab => ("⇥", "Tab")
+        .Space => ("␣", "Space")
+        .Up => ("↑", "Up")
+        .Down => ("↓", "Down")
+        .Left => ("←", "Left")
+        .Right => ("→", "Right")
+        .PageUp => ("⇞", "PageUp")
+        .PageDown => ("⇟", "PageDown")
+        .Home => ("↖", "Home")
+        .End => ("↘", "End")
+        .Insert => ("Insert", "Insert")
+        _ => return std.text.ascii_upper_str(name)
+    }
+    if apple { mark.clone() } else { word.clone() }
+}
