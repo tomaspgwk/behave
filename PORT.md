@@ -194,6 +194,7 @@ The paths start at `packages/core/src/foundation`. A row without a file of `beha
 
 - A press out of a window without `LayerModal.Pointer` or `LayerModal.Window` can land on a control of the page. The layer does not hear it, thus the application closes the window when it hears the message of the page.
 - After Tab closes a window, the focus goes to its control and not to the control after it: `ui` has no command for the next control.
+- Each node of `ui` that hears the pointer is a stop of `Tab`, and it cannot be taken out. A window with a shade has one more stop, the shade. A drawer has the shade and the panel. A window without a shade has its panel.
 - `ui` does not say if the keyboard or the application moved the focus. A tooltip does not open when a window that opened from its control gives the focus back, or when a window takes the focus from a control with a tooltip. In the other cases, write the name of the control in `Popup.returns` before you move the focus to it.
 - `ui` tells no node about a press before it moves the focus. A press on a control that no movement and no wheel put below the pointer opens the tooltip until the release.
 - After a press out closes a window with a motion, its shade keeps the page until the end of the motion, and `ui` refuses the focus for a control of the page. Move the focus after the layer is gone.

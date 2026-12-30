@@ -360,3 +360,29 @@ test "in the scene the buttons do nothing while the work of one runs" {
     // Assert
     assert runs && waits && !d.app.sure.window.popup.open
 }
+
+test "in the scene the shade is the only stop of Tab of a dialog that is not a control" {
+    // Arrange
+    let d = ask_stage()
+    d.ask_press(260.0, 210.0)
+    let panel = ui.key("root").child("sure").child("place").child("at").child("panel").child("buttons")
+    // Act
+    let seen: Vec<ui.Id> = []
+    for _ in 0..4 {
+        d.key(.Tab)
+        seen.push(d.scene.focused())
+    }
+    // Assert
+    assert seen.contains(panel.child("no")) && seen.contains(panel.child("yes")) && seen[0] == seen[3]
+}
+
+test "in the scene a press on the empty part of a dialog that ends out of it does not close it" {
+    // Arrange
+    let d = ask_stage()
+    // Act
+    d.down(400.0, 350.0)
+    d.pull(20.0, 20.0)
+    d.up(20.0, 20.0)
+    // Assert
+    assert d.app.ask.window.popup.open && d.app.page == 0
+}

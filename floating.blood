@@ -121,12 +121,15 @@ pub fn Floating.wakes_at(s: Floating) -> Option<u64> { sooner(s.popup.wakes_at()
 pub fn float_window<Msg: std.Storable>(mut v: ui.View<Msg>, s: Floating, r: FloatingRules, layers: Layers, label: str, shade: ui.Style, look: ui.Style, send: |move PopupEvent| -> Msg, out: |LayersEvent| -> Msg, body: |mut ui.View<Msg>| -> ()) {
     if s.drawn() {
         let at = s.place(r).area
-        on_layer(mut v, r.id, layers, r.id, shade, out) { mut v =>
+        let blocks = layers.blocks(r.id)
+        v.stack(r.id, ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: blocks, ..shade }) }) { mut v =>
+            layer_out(mut v, layers, r.id, out, at)
             if r.popup.hover_ms is .Some(_) { popup_bridge(mut v, s.popup, at, send) }
             float_at(mut v, "place", at) { mut v =>
                 v.stack("panel", ui.Box { w: .Fill, h: .Fill, style: v.style(look) }) { mut v => body(mut v) }
                 if !(r.kind is .Tooltip) { v.describe_pane_title(label) }
-                on_popup_body(mut v, s.popup, send)
+                // Each node that hears the pointer is a stop of `Tab`.
+                if !blocks || r.popup.hover_ms is .Some(_) { on_popup_body(mut v, s.popup, send) }
             }
         }
     }
