@@ -1,0 +1,156 @@
+namespace behave
+
+priv fn lasso_cards() -> Vec<Area> { [Area { x: 10.0, y: 10.0, w: 20.0, h: 20.0 }, Area { x: 50.0, y: 10.0, w: 20.0, h: 20.0 }, Area { x: 10.0, y: 60.0, w: 20.0, h: 20.0 }] }
+
+/// The value after the button goes up, or `[99]` when there is no change.
+priv fn lassoed(events: [LassoEvent], value: [u64], off: u64) -> Vec<u64> {
+    let s = Lasso {}
+    for e in events { let _ = s.hear(e, lasso_cards(), value, { i => i != off }) }
+    if s.hear(.Drop, lasso_cards(), value, { i => i != off }) is .Value(v) { v.clone() } else { [99] }
+}
+
+test "a rectangle selects each entry that it touches, from any corner" {
+    // Arrange, Act
+    let down = lassoed([.Press { x: 0.0, y: 0.0, adds: false }, .Pull { x: 55.0, y: 20.0 }], [2], 9)
+    let up = lassoed([.Press { x: 90.0, y: 90.0, adds: false }, .Pull { x: 25.0, y: 65.0 }], [], 9)
+    let empty = lassoed([.Press { x: 0.0, y: 0.0, adds: false }, .Pull { x: 5.0, y: 5.0 }], [2], 9)
+    // Assert
+    assert down == [0u64, 1u64] && up == [2u64] && empty == []
+}
+
+test "Shift adds to the selection, and an entry that is off stays out" {
+    // Arrange, Act
+    let value = lassoed([.Press { x: 0.0, y: 0.0, adds: true }, .Pull { x: 100.0, y: 20.0 }], [2, 0], 1)
+    // Assert
+    assert value == [2u64, 0u64]
+}
+
+test "a press that does not go far, or that Escape ends, changes nothing" {
+    // Arrange, Act
+    let near = lassoed([.Press { x: 0.0, y: 0.0, adds: false }, .Pull { x: 2.0, y: 1.0 }], [2], 9)
+    let ended = lassoed([.Press { x: 0.0, y: 0.0, adds: false }, .Pull { x: 90.0, y: 90.0 }, .Cancel, .Pull { x: 95.0, y: 95.0 }], [2], 9)
+    // Assert
+    assert near == [99u64] && ended == [99u64]
+}
+
+@derive(Eq, Copy)
+priv enum LassoMsg { Hear(LassoEvent), Card }
+priv struct LassoApp { s: Lasso = Lasso {}, value: Vec<u64> = [], cards: u64 = 0, changes: u64 = 0 }
+
+impl ui.App<LassoMsg> for LassoApp {
+    fn draw(a: Self, mut v: ui.View<LassoMsg>) {
+        v.col("board", ui.Box { w: .Fixed(100.0), h: .Fixed(100.0), pad: ui.Insets.all(10.0) }) { mut v =>
+            v.rect("card", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0) })
+            v.on_click(.Card)
+        }
+        on_lasso(mut v, a.s) { e => .Hear(e) }
+    }
+    fn on(mut a: Self, msg: LassoMsg, mut _cmds: ui.Cmds<LassoMsg>) {
+        match msg {
+            .Card => a.cards += 1
+            .Hear(e) => if a.s.hear(e, lasso_cards(), a.value, { _ => true }) is .Value(v) {
+                a.value = v.clone()
+                a.changes += 1
+            }
+        }
+    }
+}
+
+test "a drag on the empty space selects one time, and a press on an entry is of the entry" {
+    // Arrange
+    let t = stage_of<LassoApp, LassoMsg>(LassoApp {})
+    let board = ui.key("board")
+    // Act
+    t.pull(board, 90.0, 5.0, 5.0, 25.0)
+    t.click(board, 20.0, 20.0)
+    let value = t.app.value.clone()
+    t.put(.Move { x: 90.0, y: 90.0 })
+    t.put(.Down { x: 90.0, y: 90.0 })
+    t.put(.Move { x: 5.0, y: 5.0 })
+    let drawn = t.app.s.area is .Some(_)
+    t.keys([.Escape])
+    t.put(.Up { x: 5.0, y: 5.0 })
+    // Assert
+    assert value == [0u64, 1u64] && t.app.cards == 1 && drawn && t.app.changes == 1 && t.app.value == value
+}
+
+// Every order of the events of a rectangle
+
+@derive(Eq, std.Hash, std.Show)
+priv struct Rope { from: Option<u64>, to: Option<u64>, value: Vec<u64>, base: Vec<u64>, picked: Vec<u64>, down: bool, ended: bool, moves: u64, wrong: bool = false }
+
+@derive(Eq, std.Show, Copy)
+priv enum RopeAct { Press { at: u64, adds: bool }, Pull { to: u64 }, Release, Escape }
+
+/// `lose_cancel` does not send the event of Escape.
+priv struct RopeModel { lose_cancel: bool = false }
+
+impl verify.Named<RopeAct> for RopeModel {
+    fn action_name(_m: Self, a: RopeAct) -> str { match a { .Press { .. } => "press", .Pull(_) => "pull", .Release => "release", .Escape => "escape" } }
+}
+
+impl verify.Model<Rope, RopeAct> for RopeModel {
+    fn init(_m: Self, mut out: Vec<Rope>) { out.push(Rope { from: .None, to: .None, value: [], base: [], picked: [2], down: false, ended: false, moves: 7 }) }
+
+    fn actions(_m: Self, s: Rope, mut out: Vec<RopeAct>) {
+        if s.moves == 0 { return }
+        if !s.down { for at in [0u64, 90] { for adds in [false, true] { out.push(.Press { at, adds }) } } }
+        for to in [0u64, 1, 40, 90] { out.push(.Pull(to)) }
+        if s.down { out.push(.Release) }
+        out.push(.Escape)
+    }
+
+    fn step(m: Self, old: Rope, act: RopeAct) -> Option<Rope> {
+        let s = old.clone()
+        s.moves -= 1
+        let at: fn(u64) -> f32 = { d => d.to_f32() }
+        let l = Lasso { from: if s.from is .Some(f) { .Some((at(f), at(f))) } else { .None }, value: s.value.clone(), base: s.base.clone() }
+        if s.from is .Some(f) { if s.to is .Some(t) { l.area = .Some(Area { x: at(std.num.min(f, t)), y: at(std.num.min(f, t)), w: at(std.num.max(f, t) - std.num.min(f, t)), h: at(std.num.max(f, t) - std.num.min(f, t)) }) } }
+        let event: LassoEvent = match act {
+            .Press { at: d, adds } => .Press { x: at(d), y: at(d), adds }
+            .Pull(d) => .Pull { x: at(d), y: at(d) }
+            .Release => .Drop
+            .Escape => .Cancel
+        }
+        match act {
+            .Press { .. } => {
+                s.down = true
+                s.ended = false
+            }
+            .Escape => s.ended = true
+            .Release => s.down = false
+            .Pull(_) => {}
+        }
+        s.wrong = false
+        let lost = m.lose_cancel && act is .Escape
+        if !lost {
+            if l.hear(event, lasso_cards(), s.picked, { i => i != 1 }) is .Value(v) {
+                s.picked = v.clone()
+                s.wrong = s.ended || !(act is .Release)
+            }
+        }
+        s.to = if l.area is .Some(_) { if act is .Pull(d) { .Some(d) } else { old.to } } else { .None }
+        s.from = if l.from is .Some(f) { .Some(f.0.to_u64()) } else { .None }
+        s.value = l.value.clone()
+        s.base = l.base.clone()
+        .Some(s)
+    }
+
+    fn check(_m: Self, s: Rope, mut out: Vec<verify.FailureId>) {
+        if s.wrong { out.push(verify.FailureId.invariant("state", .Custom("escape_leaves_the_selection"))) }
+        if !s.down && (s.from is .Some(_) || s.to is .Some(_)) { out.push(verify.FailureId.invariant("state", .Custom("no_rectangle_stays_without_a_button"))) }
+        if selection_set(s.picked).len() != s.picked.len() || s.picked.contains(1) { out.push(verify.FailureId.invariant("state", .Custom("the_value_has_each_entry_that_is_on_one_time"))) }
+    }
+}
+
+test "model: a rectangle ends with its button, and Escape leaves the selection" {
+    let spec = verify.spec<RopeModel, Rope, RopeAct>(RopeModel {})
+    let space = spec.explore(.{ name: "lasso", deadlock: false })
+    assert space.states_len() > 200
+}
+
+test "model: the check finds a rectangle that does not hear Escape" {
+    let broken = verify.spec<RopeModel, Rope, RopeAct>(RopeModel { lose_cancel: true })
+    let proof = broken.try_explore(.{ name: "lasso", deadlock: false }).verdict
+    verify.breaks("the_escape_is_lost", proof, op: .Some("state")).assert_caught()
+}
