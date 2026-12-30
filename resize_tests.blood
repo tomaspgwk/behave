@@ -280,3 +280,8 @@ test "model: the check finds a box without its bounds" {
     let proof = verify.spec<ResizeModel, ResizeWorld, ResizeEvent>(ResizeModel { no_bounds: true, turns: 3 }).try_explore(.{ name: "resize", deadlock: false }).verdict
     verify.breaks("bounds_are_lost", proof, op: .Some("state")).assert_caught()
 }
+
+test "a grid without a step does not move a place" {
+    // Arrange, Act and Assert
+    assert to_grid(33.3, 0.0) == 33.3 && to_grid(33.3, 10.0) == 30.0
+}

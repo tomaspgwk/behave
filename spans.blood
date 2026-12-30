@@ -308,6 +308,7 @@ priv fn SpansRule.value_at(r: SpansRule, track: Area, at: Spot) -> f64 {
 }
 
 priv fn SpansRule.on_step(r: SpansRule, value: f64, round: SpanRound) -> f64 {
+    if r.step <= 0.0 { return value }
     // The places of the pointer are not exact: a value that is almost on a step is on it.
     let steps = (value - r.min) / r.step
     let near_one = std.f64.round(steps)
