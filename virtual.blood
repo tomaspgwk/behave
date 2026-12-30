@@ -49,11 +49,15 @@ pub enum VirtualAlign {
 @derive(Eq, std.Show, Copy)
 pub struct VirtualJump { pub at: u64, pub align: VirtualAlign }
 
+/// The height that a line has on the screen.
+@derive(Eq, std.Show, Copy)
+pub struct VirtualSize { pub at: u64, pub size: f32 }
+
 /// The place of a line, from the top of the first one.
 @derive(Eq, std.Show, Copy)
 pub struct VirtualLine { pub top: f32, pub size: f32, pub lane: u64 }
 
-@derive(Eq, std.Show, Copy)
+@derive(Eq, std.Show)
 pub enum VirtualEvent {
     /// The user scrolls to a place.
     Scroll { to: f32 }
@@ -61,6 +65,8 @@ pub enum VirtualEvent {
     View { size: f32 }
     /// A line that was drawn has this height.
     Measure { at: u64, size: f32 }
+    /// The same for all the lines of a frame, which costs as much as one line.
+    Sizes { lines: Vec<VirtualSize> }
     /// Puts a line in view.
     Jump { at: u64, align: VirtualAlign }
 }
@@ -126,26 +132,8 @@ pub fn Virtual.hear(mut s: Virtual, event: VirtualEvent, rule: VirtualRule) -> b
             s.view = size
             s.settle(rule)
         }
-        .Measure { at, size } => {
-            if at >= s.keys.len() || size <= 0.0 { return false }
-            let known = s.real.contains(s.keys[at])
-            s.real.insert(s.keys[at], size)
-            if size == s.sizes[at] { return false }
-            let y = s.scroll - rule.head
-            // A line on the top edge that the user saw grows at its end. A new one was a guess, and
-            // the lines below it were already in view.
-            let above = if known { s.tops[at] + s.sizes[at] <= y } else { s.tops[at] < y && !s.landed }
-            let top = s.top_line(rule)
-            let was = if top is .Some(t) { s.tops[t] } else { 0.0 }
-            let grown = size - s.sizes[at]
-            s.sizes[at] = size
-            s.place()
-            if above && s.jump is .None {
-                // With more lanes, only the ones of its lane move.
-                if rule.lanes <= 1 { s.scroll += grown } else if top is .Some(t) { s.scroll += s.tops[t] - was }
-            }
-            s.settle(rule)
-        }
+        .Measure { at, size } => s.measure([VirtualSize { at, size }], rule)
+        .Sizes(lines) => s.measure(lines, rule)
         .Jump { at, align } => {
             if at >= s.keys.len() { return false }
             let (top, y) = (s.tops[at], s.scroll - rule.head)
@@ -192,6 +180,32 @@ pub fn Virtual.forget(mut s: Virtual) { s.real.clear() }
 
 /// How many lines before the last one are near the end.
 priv const VIRTUAL_NEAR: u64 = 10
+
+/// Puts the real heights in the list. What the user sees does not move, thus the scroll goes with the
+/// lines that grow above it.
+priv fn Virtual.measure(mut s: Virtual, lines: [VirtualSize], rule: VirtualRule) {
+    let y = s.scroll - rule.head
+    let top = s.top_line(rule)
+    let (grown, changed) = (0.0f32, false)
+    for l in lines {
+        if l.at >= s.keys.len() || l.size <= 0.0 { continue }
+        let known = s.real.contains(s.keys[l.at])
+        s.real.insert(s.keys[l.at], l.size)
+        if l.size == s.sizes[l.at] { continue }
+        // A line on the top edge that the user saw grows at its end. A new one was a guess, and the
+        // lines below it were already in view.
+        let above = if known { s.tops[l.at] + s.sizes[l.at] <= y } else { s.tops[l.at] < y && !s.landed }
+        // With more lanes, only the ones of its lane move.
+        let moves = rule.lanes <= 1 || (if top is .Some(t) { s.lanes[t] == s.lanes[l.at] } else { false })
+        if above && moves { grown += l.size - s.sizes[l.at] }
+        s.sizes[l.at] = l.size
+        changed = true
+    }
+    if !changed { return }
+    s.place()
+    if s.jump is .None { s.scroll += grown }
+    s.settle(rule)
+}
 
 /// The lines that cross the window of the list.
 priv fn Virtual.seen(s: Virtual, rule: VirtualRule) -> (u64, u64) {
