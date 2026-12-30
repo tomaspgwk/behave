@@ -1,0 +1,236 @@
+namespace behave
+
+priv const CELLS_SIZE: GridSize = GridSize { rows: 10, cols: 5 }
+
+/// Applies the events one after the other, and answers the bounds as top, left, bottom, right.
+priv fn cells_after(start: Option<GridCell>, events: [CellPickEvent], size: GridSize) -> (Option<GridCell>, Option<CellBounds>, bool) {
+    let nav = GridNav { at: start }
+    let s = CellPick {}
+    for e in events { let _ = s.hear(mut nav, e, size) { _ => true } }
+    (nav.at, s.bounds(nav, size), s.range is .Some(_))
+}
+
+test "Shift with the arrows grows the range from the active cell, which stays" {
+    // Arrange, Act
+    let grown = cells_after(.Some(grid_cell(2, 2)), [.Grow { step: .Down, far: false }, .Grow { step: .Right, far: false }], CELLS_SIZE)
+    let back = cells_after(.Some(grid_cell(2, 2)), [.Grow { step: .Down, far: false }, .Grow { step: .Up, far: false }], CELLS_SIZE)
+    let far = cells_after(.Some(grid_cell(2, 2)), [.Grow { step: .Up, far: true }, .Grow { step: .RowEnd, far: false }], CELLS_SIZE)
+    // Assert
+    assert grown == (.Some(grid_cell(2, 2)), .Some(CellBounds { top: 2, left: 2, bottom: 3, right: 3 }), true)
+    assert back == (.Some(grid_cell(2, 2)), .Some(CellBounds { top: 2, left: 2, bottom: 2, right: 2 }), false)
+    assert far.1 == .Some(CellBounds { top: 0, left: 2, bottom: 2, right: 4 })
+}
+
+test "in a text from right to left, the range grows to the side of the arrow" {
+    // Arrange
+    let size = GridSize { rtl: true, ..CELLS_SIZE }
+    // Act
+    let near = cells_after(.Some(grid_cell(0, 2)), [.Grow { step: .Left, far: false }], size)
+    let far = cells_after(.Some(grid_cell(0, 2)), [.Grow { step: .Right, far: true }], size)
+    // Assert
+    assert near.1 == .Some(CellBounds { top: 0, left: 2, bottom: 0, right: 3 }) && far.1 == .Some(CellBounds { top: 0, left: 0, bottom: 0, right: 2 })
+}
+
+test "an arrow alone moves the active cell and ends the range, and Escape only ends it" {
+    // Arrange, Act
+    let moved = cells_after(.Some(grid_cell(2, 2)), [.Grow { step: .Down, far: false }, .Go(.Right)], CELLS_SIZE)
+    let escaped = cells_after(.Some(grid_cell(2, 2)), [.Grow { step: .Down, far: false }, .Clear], CELLS_SIZE)
+    // Assert
+    assert moved.0 == .Some(grid_cell(2, 3)) && !moved.2 && escaped.0 == .Some(grid_cell(2, 2)) && !escaped.2
+}
+
+test "the keys take full rows, full columns and all the cells" {
+    // Arrange, Act
+    let rows = cells_after(.Some(grid_cell(2, 2)), [.Grow { step: .Down, far: false }, .Rows], CELLS_SIZE)
+    let cols = cells_after(.Some(grid_cell(2, 2)), [.Cols], CELLS_SIZE)
+    let all = cells_after(.Some(grid_cell(2, 2)), [.All], CELLS_SIZE)
+    let none = cells_after(.None, [.All], GridSize { rows: 0, cols: 5 })
+    // Assert
+    assert rows.1 == .Some(CellBounds { top: 2, left: 0, bottom: 3, right: 4 }) && cols.1 == .Some(CellBounds { top: 0, left: 2, bottom: 9, right: 2 })
+    assert all.0 == .Some(grid_cell(2, 2)) && all.1 == .Some(CellBounds { top: 0, left: 0, bottom: 9, right: 4 }) && none.1 is .None
+}
+
+test "a drag paints from its first cell, and a press with Shift goes from the active one" {
+    // Arrange, Act
+    let painted = cells_after(.None, [.Press { cell: grid_cell(1, 1), more: false }, .Paint(grid_cell(3, 0)), .Drop, .Paint(grid_cell(9, 4))], CELLS_SIZE)
+    let back = cells_after(.None, [.Press { cell: grid_cell(1, 1), more: false }, .Paint(grid_cell(3, 0)), .Paint(grid_cell(1, 1))], CELLS_SIZE)
+    let more = cells_after(.Some(grid_cell(1, 1)), [.Press { cell: grid_cell(4, 4), more: true }, .Press { cell: grid_cell(0, 0), more: true }], CELLS_SIZE)
+    // Assert
+    assert painted == (.Some(grid_cell(1, 1)), .Some(CellBounds { top: 1, left: 0, bottom: 3, right: 1 }), true) && !back.2
+    assert more.0 == .Some(grid_cell(1, 1)) && more.1 == .Some(CellBounds { top: 0, left: 0, bottom: 1, right: 1 })
+}
+
+test "a range stays in a grid that lost rows" {
+    // Arrange
+    let s = CellPick { range: .Some(CellRange { anchor: grid_cell(1, 1), end: grid_cell(8, 4) }) }
+    // Act
+    let small = s.bounds(GridNav {}, GridSize { rows: 3, cols: 2 })
+    // Assert
+    assert small == .Some(CellBounds { top: 1, left: 1, bottom: 2, right: 1 })
+}
+
+test "a cell knows the sides of the range where it is" {
+    // Arrange
+    let b = CellBounds { top: 1, left: 1, bottom: 2, right: 3 }
+    // Act
+    let seen = [b.edges(grid_cell(1, 1)), b.edges(grid_cell(2, 3)), b.edges(grid_cell(1, 2)), b.edges(grid_cell(0, 1))]
+    // Assert
+    assert seen == [CellEdges { top: true, left: true }, CellEdges { right: true, bottom: true }, CellEdges { top: true }, CellEdges {}]
+}
+
+test "the keys of a grid become the events of its cells" {
+    // Arrange
+    let (none, shift, ctrl) = (ui.Mods {}, ui.Mods { shift: true }, ui.Mods { cmd: true })
+    // Act
+    let seen = [
+        cell_pick_key(.Char('a'), ctrl, false), cell_pick_key(.Space, shift, false), cell_pick_key(.Space, ctrl, false), cell_pick_key(.Escape, none, true), cell_pick_key(.Escape, none, false),
+        cell_pick_key(.Down, shift, false), cell_pick_key(.Down, ui.Mods { shift: true, cmd: true }, false), cell_pick_key(.PageDown, shift, false), cell_pick_key(.Down, ctrl, false), cell_pick_key(.Left, none, false),
+    ]
+    // Assert
+    assert seen == [
+        .Some(CellPickEvent.All), .Some(CellPickEvent.Rows), .Some(CellPickEvent.Cols), .Some(CellPickEvent.Clear), .None,
+        .Some(CellPickEvent.Grow { step: .Down, far: false }), .Some(CellPickEvent.Grow { step: .Down, far: true }), .Some(CellPickEvent.Go(.PageDown)), .None, .Some(CellPickEvent.Go(.Left)),
+    ]
+}
+
+test "a range is a text of a spreadsheet, and the text is the same cells again" {
+    // Arrange
+    let b = CellBounds { top: 0, left: 0, bottom: 1, right: 1 }
+    // Act
+    let text = b.text { c => if c.row == 1 && c.col == 0 { "say \"hi\"\tnow" } else { "${c.row}${c.col}" } }
+    // Assert
+    assert text == "00\t01\n\"say \"\"hi\"\"\tnow\"\t11"
+    assert text_to_cells(text) == [["00", "01"], ["say \"hi\"\tnow", "11"]]
+    assert text_to_cells("a\tb\r\nc\t\r\n") == [["a", "b"], ["c", ""]] && text_to_cells("") == [[""]]
+}
+
+test "each table of texts goes to one text and back" {
+    verify.property(seed: 17, trials: 300) { mut t =>
+        // Arrange
+        let parts = ["a", "\t", "\n", "\"", "é", " "]
+        let cols = t.uint_span(2, 3)
+        let rows: Vec<Vec<str>> = []
+        for _ in 0..t.uint_span(1, 3) {
+            let row: Vec<str> = []
+            for _ in 0..cols {
+                let cell: str = ""
+                for _ in 0..t.uint_span(0, 4) { cell.push(parts[t.pick(6)]) }
+                row.push(cell)
+            }
+            rows.push(row)
+        }
+        // Act
+        let back = text_to_cells(cells_to_text(rows))
+        // Assert
+        back == rows
+    }
+}
+
+// Every order of the events of a range
+
+@derive(Eq, std.Hash, std.Show)
+priv struct CellsState { at: Option<GridCell>, range: Option<(GridCell, GridCell)>, held: Option<GridCell>, down: bool, moves: u64, wrong: bool = false }
+
+@derive(Eq, std.Show, Copy)
+priv enum CellsAct { Press { cell: GridCell }, More { cell: GridCell }, Over { cell: GridCell }, Release, Go, Grow, Rows, Clear }
+
+/// `lose_drop` does not send the event when the button goes up.
+priv struct CellsModel { lose_drop: bool = false }
+
+impl verify.Named<CellsAct> for CellsModel {
+    fn action_name(_m: Self, a: CellsAct) -> str { match a { .Press(_) => "press", .More(_) => "more", .Over(_) => "over", .Release => "release", .Go => "go", .Grow => "grow", .Rows => "rows", .Clear => "clear" } }
+}
+
+impl verify.Model<CellsState, CellsAct> for CellsModel {
+    fn init(_m: Self, mut out: Vec<CellsState>) { out.push(CellsState { at: .None, range: .None, held: .None, down: false, moves: 6 }) }
+
+    fn actions(_m: Self, s: CellsState, mut out: Vec<CellsAct>) {
+        if s.moves == 0 { return }
+        for i in 0..4u64 {
+            let cell = GridCell { row: i / 2, col: i % 2 }
+            if !s.down {
+                out.push(.Press(cell))
+                out.push(.More(cell))
+            }
+            out.push(.Over(cell))
+        }
+        if s.down { out.push(.Release) }
+        for a in [CellsAct.Go, .Grow, .Rows, .Clear] { out.push(a) }
+    }
+
+    fn step(m: Self, old: CellsState, act: CellsAct) -> Option<CellsState> {
+        let s = old.clone()
+        s.moves -= 1
+        let size = GridSize { rows: 2, cols: 2 }
+        let nav = GridNav { at: s.at }
+        let p = CellPick { range: if s.range is .Some(r) { .Some(CellRange { anchor: r.0, end: r.1 }) } else { .None }, held: s.held }
+        let event: CellPickEvent = match act {
+            .Press(cell) => .Press { cell, more: false }
+            .More(cell) => .Press { cell, more: true }
+            .Over(cell) => .Paint(cell)
+            .Release => .Drop
+            .Go => .Go(.Down)
+            .Grow => .Grow { step: .Right, far: false }
+            .Rows => .Rows
+            .Clear => .Clear
+        }
+        if act is .Press(_) | .More(_) { s.down = true }
+        if act is .Release { s.down = false }
+        if !(m.lose_drop && act is .Release) { let _ = p.hear(mut nav, event, size) { _ => true } }
+        s.at = nav.at
+        s.held = p.held
+        s.range = if p.range is .Some(r) { .Some((r.anchor, r.end)) } else { .None }
+        s.wrong = act is .Over(_) && !old.down && s.range != old.range
+        .Some(s)
+    }
+
+    fn check(_m: Self, s: CellsState, mut out: Vec<verify.FailureId>) {
+        if s.wrong { out.push(verify.FailureId.invariant("state", .Custom("only_a_button_that_is_down_paints"))) }
+        if !s.down && s.held is .Some(_) { out.push(verify.FailureId.invariant("state", .Custom("no_cell_is_held_without_a_button"))) }
+        if s.range is .Some(r) { if r.0.row > 1 || r.0.col > 1 || r.1.row > 1 || r.1.col > 1 { out.push(verify.FailureId.invariant("state", .Custom("the_range_is_in_the_grid"))) } }
+    }
+}
+
+test "model: a range changes with the pointer only while its button is down" {
+    let spec = verify.spec<CellsModel, CellsState, CellsAct>(CellsModel {})
+    let space = spec.explore(.{ name: "cells", deadlock: false })
+    assert space.states_len() > 300
+}
+
+test "model: the check finds a range that does not hear the end of a drag" {
+    let broken = verify.spec<CellsModel, CellsState, CellsAct>(CellsModel { lose_drop: true })
+    let proof = broken.try_explore(.{ name: "cells", deadlock: false }).verdict
+    verify.breaks("the_drop_is_lost", proof, op: .Some("state")).assert_caught()
+}
+
+// The cells in a window
+
+@derive(Eq, Copy)
+priv enum CellsMsg { Hear(CellPickEvent) }
+priv struct CellsApp { nav: GridNav = GridNav {}, pick: CellPick = CellPick {} }
+
+impl ui.App<CellsMsg> for CellsApp {
+    fn draw(a: Self, mut v: ui.View<CellsMsg>) {
+        v.rect("sheet", ui.Box { w: .Fixed(100.0), h: .Fixed(100.0) })
+        on_cells(mut v, a.pick, { (x: f32, y: f32) -> Option<GridCell> => if x < 0.0 || y < 0.0 { .None } else { .Some(GridCell { row: (y / 20.0).to_u64(), col: (x / 20.0).to_u64() }) } }) { e => .Hear(e) }
+    }
+    fn on(mut a: Self, msg: CellsMsg, mut _cmds: ui.Cmds<CellsMsg>) {
+        match msg { .Hear(e) => { let _ = a.pick.hear(mut a.nav, e, GridSize { rows: 5, cols: 5 }) { _ => true } } }
+    }
+}
+
+test "a drag above the cells selects them, and the keys go on from the active one" {
+    // Arrange
+    let t = stage_of<CellsApp, CellsMsg>(CellsApp {})
+    // Act
+    t.pull(ui.key("sheet"), 30.0, 30.0, 70.0, 50.0)
+    let painted = t.app.pick.bounds(t.app.nav, CELLS_SIZE)
+    t.put(.Move { x: 5.0, y: 5.0 })
+    let same = t.app.pick.bounds(t.app.nav, CELLS_SIZE)
+    t.put(.Key { key: .Up, mods: ui.Mods { shift: true } })
+    let grown = t.app.pick.bounds(t.app.nav, CELLS_SIZE)
+    t.keys([.Escape, .Down])
+    // Assert
+    assert painted == .Some(CellBounds { top: 1, left: 1, bottom: 2, right: 3 }) && same == painted && grown == .Some(CellBounds { top: 1, left: 1, bottom: 1, right: 3 })
+    assert t.app.pick.range is .None && t.app.nav.at == .Some(grid_cell(2, 1))
+}

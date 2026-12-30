@@ -1,0 +1,128 @@
+namespace behave
+
+test "the number of entries is said one time, when the user stops" {
+    // Arrange
+    let s = ListCount {}
+    // Act
+    s.watch("a", false, 0)
+    s.watch("ap", false, 300)
+    let early = s.say(7, true, 799)
+    let wakes = s.wakes_at()
+    let said = s.say(3, true, 800)
+    s.watch("ap", false, 900)
+    let again = s.say(3, true, 5000)
+    // Assert
+    assert early is .Nothing && wakes == .Some(800) && said == .Found(3) && again is .Nothing && s.wakes_at() is .None
+}
+
+test "entries that were loading are said again when they come" {
+    // Arrange
+    let s = ListCount {}
+    // Act
+    s.watch("a", true, 0)
+    let loading = s.say(0, true, 500)
+    s.watch("a", false, 600)
+    let found = s.say(0, true, 1100)
+    // Assert
+    assert loading is .Loading && found == .Found(0)
+}
+
+test "a fast answer is said one time" {
+    // Arrange
+    let s = ListCount {}
+    // Act
+    s.watch("a", true, 0)
+    s.watch("a", false, 100)
+    let said = s.say(4, true, 500)
+    // Assert
+    assert said == .Found(4) && s.wakes_at() is .None
+}
+
+test "an empty query and a list that is closed say nothing" {
+    // Arrange
+    let (empty, closed) = (ListCount {}, ListCount {})
+    empty.watch("a", false, 0)
+    empty.watch(" ", false, 10)
+    closed.watch("a", false, 0)
+    // Act
+    let seen = [empty.say(9, true, 1000), closed.say(9, false, 1000)]
+    // Assert
+    assert seen == [ListCountDone.Nothing, .Nothing]
+}
+
+// Every order of the changes of a query
+
+@derive(Eq, std.Hash, std.Show)
+priv struct CountState { s: ListCount = ListCount {}, query: u64 = 0, loading: bool = false, now: u64 = 0, said: Option<u64> = .None, moves: u64, wrong: bool = false }
+
+@derive(Eq, std.Show, Copy)
+priv enum CountAct { Write { query: u64 }, Load, Arrive, Wait }
+
+/// `deaf` does not hear that the entries came.
+priv struct CountModel { deaf: bool = false }
+
+impl verify.Named<CountAct> for CountModel {
+    fn action_name(_m: Self, a: CountAct) -> str { match a { .Write(_) => "write", .Load => "load", .Arrive => "arrive", .Wait => "wait" } }
+}
+
+priv fn count_query(i: u64) -> str { ["", "a", "ab"][i].clone() }
+
+impl verify.Model<CountState, CountAct> for CountModel {
+    fn init(_m: Self, mut out: Vec<CountState>) { out.push(CountState { moves: 7 }) }
+
+    fn actions(_m: Self, s: CountState, mut out: Vec<CountAct>) {
+        if s.moves == 0 { return }
+        for query in 0..3u64 { out.push(.Write(query)) }
+        out.push(if s.loading { .Arrive } else { .Load })
+        out.push(.Wait)
+    }
+
+    fn step(m: Self, old: CountState, act: CountAct) -> Option<CountState> {
+        let s = old.clone()
+        s.moves -= 1
+        s.wrong = false
+        match act {
+            .Write(query) => {
+                if query != s.query { s.said = .None }
+                s.query = query
+                s.loading = true
+                s.s.watch(count_query(query), true, s.now)
+            }
+            .Load => {
+                s.loading = true
+                s.s.watch(count_query(s.query), true, s.now)
+            }
+            .Arrive => {
+                s.loading = false
+                if !m.deaf { s.s.watch(count_query(s.query), false, s.now) }
+            }
+            .Wait => {
+                s.now += 1000
+                let done = s.s.say(s.query, true, s.now)
+                if done is .Found(n) {
+                    s.wrong = s.loading || n != s.query
+                    s.said = .Some(n)
+                }
+            }
+        }
+        .Some(s)
+    }
+
+    fn check(_m: Self, s: CountState, mut out: Vec<verify.FailureId>) {
+        if s.wrong { out.push(verify.FailureId.invariant("state", .Custom("a_number_is_of_a_list_that_came"))) }
+        let quiet = s.s.wakes_at() is .None && !s.loading && s.query > 0
+        if quiet && s.said is .None { out.push(verify.FailureId.invariant("state", .Custom("each_query_has_its_number"))) }
+    }
+}
+
+test "model: each query that finds entries says its number" {
+    let spec = verify.spec<CountModel, CountState, CountAct>(CountModel {})
+    let space = spec.explore(.{ name: "count", deadlock: false })
+    assert space.states_len() > 100
+}
+
+test "model: the check finds a list that does not hear its entries come" {
+    let broken = verify.spec<CountModel, CountState, CountAct>(CountModel { deaf: true })
+    let proof = broken.try_explore(.{ name: "count", deadlock: false }).verdict
+    verify.breaks("the_entries_are_not_heard", proof, op: .Some("state")).assert_caught()
+}

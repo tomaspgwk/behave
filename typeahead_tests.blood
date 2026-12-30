@@ -1,0 +1,62 @@
+namespace behave
+
+/// Writes the letters without a wait, and answers the text of the last entry found.
+priv fn typed_text(texts: [str], letters: [str], from: Option<u64>) -> str {
+    let all = entries_of(texts)
+    let s = Typeahead {}
+    let at = from
+    for l in letters { if s.hear(l, all, at, 0) is .Some(i) { at = .Some(i) } }
+    if at is .Some(i) { texts[i].clone() } else { "" }
+}
+
+test "a letter finds the next entry that starts with it, in any script and without accents" {
+    // Arrange, Act
+    let seen = [typed_text(["Fichier", "Éditer"], ["e"], .None), typed_text(["Файл", "Журнал"], ["ж"], .None), typed_text(["Date", "Delete"], ["d"], .Some(0)), typed_text(["Date", "Delete"], ["d"], .Some(1))]
+    // Assert
+    assert seen == ["Éditer", "Журнал", "Delete", "Date"]
+}
+
+test "the same letter again goes through the entries, if no entry starts with the two" {
+    // Arrange, Act
+    let seen = [typed_text(["Lamp", "Lock", "Note"], ["l", "l"], .None), typed_text(["Lamp", "llama", "Lock"], ["l", "l"], .None), typed_text(["Lamp", "Lock", "Loop", "Note"], ["l", "l", "l"], .None)]
+    // Assert
+    assert seen == ["Lock", "llama", "Loop"]
+}
+
+test "a longer query can stay on the entry, and without one it starts from the first" {
+    // Arrange
+    let all = entries_of(["Bar", "Car", "Bat"])
+    let s = Typeahead {}
+    // Act
+    let stay = typed_text(["Share", "Show sidebar"], ["s", "h", "a"], .Some(0))
+    let first = [s.hear("b", all, .None, 0), s.hear("a", all, .None, 0)]
+    // Assert
+    assert stay == "Share" && first == [.Some(0u64), .Some(0u64)]
+}
+
+test "a space is a letter only in a query, and the query ends after a wait" {
+    // Arrange
+    let all = entries_of(["Open", "Open file", "Print"])
+    let s = Typeahead {}
+    // Act
+    let before = s.hear(" ", all, .None, 0)
+    for l in ["o", "p", "e", "n"] { let _ = s.hear(l, all, .None, 100) }
+    let inside = s.hear(" ", all, .Some(0), 599)
+    let active = s.active(1098)
+    let late = s.active(1099)
+    let next = s.hear("p", all, .Some(1), 1099)
+    // Assert
+    assert before is .None && inside == .Some(1) && active && !late && next == .Some(2) && s.query == "p"
+}
+
+test "the search goes over the entries that are off or that do not show" {
+    // Arrange
+    let all = [Entry { text: "Ant" }, Entry { text: "Ape", off: true }, Entry { text: "Asp" }, Entry { text: "Auk" }]
+    let (s, t, u) = (Typeahead {}, Typeahead {}, Typeahead {})
+    // Act
+    let on = s.hear("a", all, .Some(0), 0)
+    let shown = t.hear_in("a", all, [3, 1, 0], .Some(0), 0)
+    let none = u.hear_in("a", all, [], .None, 0)
+    // Assert
+    assert on == .Some(2) && shown == .Some(3) && none is .None
+}

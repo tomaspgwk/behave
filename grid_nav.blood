@@ -1,0 +1,139 @@
+/// The active cell of a grid, and the keys that go between the cells.
+namespace behave
+
+@derive(Eq, std.Hash, std.Show, Copy)
+pub struct GridCell { pub row: u64, pub col: u64 }
+
+@derive(Eq, std.Show, Copy)
+pub struct GridSize {
+    pub rows: u64
+    pub cols: u64
+    /// How many rows Page Up and Page Down go: usually the ones that show.
+    pub page: u64 = 10
+    pub rtl: bool = false
+}
+
+/// `Left` and `Right` are the ones of the screen.
+@derive(Eq, std.Show, Copy)
+pub enum GridStep { Up, Down, Left, Right, RowStart, RowEnd, PageUp, PageDown, First, Last }
+
+@derive(Eq, std.Show, Copy)
+pub struct GridNav { pub at: Option<GridCell> = .None }
+
+@derive(Eq, std.Show, Copy)
+pub enum GridNavEvent { Go { step: GridStep }, Focus { cell: GridCell } }
+
+/// `Focus` is a new active cell, which the application puts in view.
+@derive(Eq, std.Show, Copy)
+pub enum GridNavDone { Nothing, Focus { cell: GridCell } }
+
+/// Applies an event. `on` says if a cell can be the active one.
+pub fn GridNav.hear(mut s: GridNav, event: GridNavEvent, size: GridSize, on: |GridCell| -> bool) -> GridNavDone {
+    let to = match event {
+        .Go(step) => {
+            let .Some(from) = s.stop(size, on) else { return .Nothing }
+            grid_step(from, step, size, on)
+        }
+        .Focus(cell) => {
+            if !(cell.row < size.rows && cell.col < size.cols && on(cell)) { return .Nothing }
+            cell
+        }
+    }
+    if s.at == .Some(to) { return .Nothing }
+    s.at = .Some(to)
+    .Focus(to)
+}
+
+/// The cell that has the stop of `Tab`: the active one, or the first one that is on.
+pub fn GridNav.stop(s: GridNav, size: GridSize, on: |GridCell| -> bool) -> Option<GridCell> {
+    if s.at is .Some(c) { if c.row < size.rows && c.col < size.cols && on(c) { return s.at } }
+    grid_corner(size, true, on)
+}
+
+/// The cell where a step goes, over the ones that are off. It answers `from` when there is none.
+pub fn grid_step(from: GridCell, step: GridStep, size: GridSize, on: |GridCell| -> bool) -> GridCell {
+    if size.rows == 0 { return from }
+    let last = size.rows - 1
+    match step {
+        .Up => grid_down_from(from.col, from.row, false, size, on) ?? from
+        .Down => grid_down_from(from.col, from.row + 1, true, size, on) ?? from
+        .Left | .Right => {
+            let forward = (step is .Right) != size.rtl
+            grid_across_from(from.row, if forward { from.col + 1 } else { from.col }, forward, size, on) ?? from
+        }
+        .RowStart => grid_across_from(from.row, 0, true, size, on) ?? from
+        .RowEnd => grid_across_from(from.row, size.cols, false, size, on) ?? from
+        .PageUp => {
+            let row = from.row.saturating_sub(size.page)
+            let back = grid_down_from(from.col, row, true, size, on) ?? from
+            grid_down_from(from.col, row + 1, false, size, on) ?? if back.row < from.row { back } else { from }
+        }
+        .PageDown => {
+            let row = std.num.min(from.row + size.page, last)
+            let back = grid_down_from(from.col, row, false, size, on) ?? from
+            grid_down_from(from.col, row, true, size, on) ?? if back.row > from.row { back } else { from }
+        }
+        .First => grid_corner(size, true, on) ?? from
+        .Last => grid_corner(size, false, on) ?? from
+    }
+}
+
+/// The step of a key. Control or Command with Home and End go to the corners of the grid.
+pub fn grid_key(key: ui.KeyIn, mods: ui.Mods) -> Option<GridStep> {
+    if mods.opt { return .None }
+    let far = mods.cmd || mods.ctrl
+    match key {
+        .Home => .Some(if far { .First } else { .RowStart })
+        .End => .Some(if far { .Last } else { .RowEnd })
+        .PageUp => .Some(.PageUp)
+        .PageDown => .Some(.PageDown)
+        .Up if !far => .Some(.Up)
+        .Down if !far => .Some(.Down)
+        .Left if !far => .Some(.Left)
+        .Right if !far => .Some(.Right)
+        _ => .None
+    }
+}
+
+/// Puts the grid on the node just closed, which is one stop of `Tab`. `at` is the cell at a place of
+/// that node. The cells MUST NOT have a click of their own.
+pub fn on_grid<Msg>(mut v: ui.View<Msg>, at: |f32, f32| -> Option<GridCell>, send: |GridNavEvent| -> Msg) {
+    v.on_input({ move e =>
+        match e.kind {
+            .Down { button: .Left, .. } => if at(e.x, e.y) is .Some(cell) { .Send(send(.Focus(cell))) } else { .Pass }
+            .Key { key, .. } => if grid_key(key, e.mods) is .Some(step) { .Send(send(.Go(step))) } else { .Pass }
+            _ => .Pass
+        }
+    })
+}
+
+/// The first cell that is on in a column: from the row `at` down, or before it up.
+priv fn grid_down_from(col: u64, at: u64, down: bool, size: GridSize, on: |GridCell| -> bool) -> Option<GridCell> {
+    let n = if down { size.rows.saturating_sub(at) } else { std.num.min(at, size.rows) }
+    for i in 0..n {
+        let cell = GridCell { row: if down { at + i } else { n - 1 - i }, col }
+        if on(cell) { return .Some(cell) }
+    }
+    .None
+}
+
+/// The same in a row: from the column `at` forward, or before it back.
+priv fn grid_across_from(row: u64, at: u64, forward: bool, size: GridSize, on: |GridCell| -> bool) -> Option<GridCell> {
+    let n = if forward { size.cols.saturating_sub(at) } else { std.num.min(at, size.cols) }
+    for i in 0..n {
+        let cell = GridCell { row, col: if forward { at + i } else { n - 1 - i } }
+        if on(cell) { return .Some(cell) }
+    }
+    .None
+}
+
+/// The first cell that is on, or the last one, row after row: the first row or the last one can be
+/// not full.
+priv fn grid_corner(size: GridSize, first: bool, on: |GridCell| -> bool) -> Option<GridCell> {
+    for i in 0..size.rows {
+        let row = if first { i } else { size.rows - 1 - i }
+        let found = grid_across_from(row, if first { 0 } else { size.cols }, first, size, on)
+        if found is .Some(_) { return found }
+    }
+    .None
+}

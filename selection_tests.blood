@@ -1,0 +1,204 @@
+namespace behave
+
+priv const SELECT_MANY: SelectionRule = SelectionRule { kind: .Many }
+
+/// Applies the events one after the other to a list of six entries, of which `off` is off.
+priv fn selected_after(start: [u64], events: [SelectionEvent], rule: SelectionRule, off: u64) -> Vec<u64> {
+    let s = Selection {}
+    let value = start.to_vec()
+    for e in events { if s.hear(e, value, [0, 1, 2, 3, 4, 5], rule, { i => i != off }) is .Value(next) { value = next.clone() } }
+    value
+}
+
+test "a range has its two ends, in any direction, without the entries that are off" {
+    // Arrange, Act
+    let down = selected_after([], [.Only(1), .Range { to: 4, from: .None, adds: false }], SELECT_MANY, 3)
+    let up = selected_after([], [.Only(4), .Range { to: 1, from: .None, adds: false }], SELECT_MANY, 9)
+    let one = selected_after([], [.Range { to: 2, from: .None, adds: false }], SELECT_MANY, 9)
+    let from = selected_after([], [.Range { to: 2, from: .Some(0), adds: false }], SELECT_MANY, 0)
+    // Assert
+    assert down == [1u64, 2u64, 4u64] && up == [1u64, 2u64, 3u64, 4u64] && one == [2u64] && from == [1u64, 2u64]
+}
+
+test "a second range replaces the first one, and not what was selected before the anchor" {
+    // Arrange, Act
+    let adds = selected_after([5], [.Toggle(1), .Range { to: 4, from: .None, adds: true }, .Range { to: 2, from: .None, adds: true }], SELECT_MANY, 9)
+    let only = selected_after([5], [.Toggle(1), .Range { to: 4, from: .None, adds: true }, .Range { to: 2, from: .None, adds: false }], SELECT_MANY, 9)
+    // Assert
+    assert adds == [5u64, 1u64, 2u64] && only == [1u64, 2u64]
+}
+
+test "an anchor starts the next range where the focus is, and changes nothing" {
+    // Arrange, Act
+    let value = selected_after([], [.Toggle(1), .Anchor(.Some(4)), .Range { to: 5, from: .None, adds: true }], SELECT_MANY, 9)
+    // Assert
+    assert value == [1u64, 4u64, 5u64]
+}
+
+test "a value from outside ends the range" {
+    // Arrange
+    let s = Selection {}
+    let order: Vec<u64> = [0, 1, 2, 3, 4, 5]
+    let _ = s.hear(.Only(1), [], order, SELECT_MANY) { _ => true }
+    // Act
+    let same = s.hear(.Range { to: 2, from: .Some(5), adds: false }, [1], order, SELECT_MANY) { _ => true }
+    let other = s.hear(.Range { to: 4, from: .Some(5), adds: false }, [0], order, SELECT_MANY) { _ => true }
+    // Assert
+    assert same == .Value([1, 2]) && other == .Value([4, 5])
+}
+
+test "an anchor that does not show any more is not the start of a range" {
+    // Arrange
+    let s = Selection {}
+    let _ = s.hear(.Only(1), [], [0, 1, 2, 3], SELECT_MANY) { _ => true }
+    // Act
+    let done = s.hear(.Range { to: 3, from: .Some(2), adds: true }, [1], [2, 3], SELECT_MANY) { _ => true }
+    // Assert
+    assert done == .Value([1, 2, 3]) && s.anchor == .Some(2)
+}
+
+test "all selects each entry that is on, then none, and does not touch the ones that are off" {
+    // Arrange, Act
+    let all = selected_after([5], [.All], SELECT_MANY, 3)
+    let none = selected_after([3, 5], [.All, .All], SELECT_MANY, 3)
+    // Assert
+    assert all == [5u64, 0u64, 1u64, 2u64, 4u64] && none == [3u64]
+}
+
+test "with one entry, a second press clears it, and a range or a full selection does not add" {
+    // Arrange
+    let one = SelectionRule {}
+    // Act
+    let seen = [selected_after([], [.Toggle(2)], one, 9), selected_after([2], [.Toggle(2)], one, 9), selected_after([2], [.Range { to: 4, from: .Some(1), adds: true }], one, 9), selected_after([2], [.All], one, 9), selected_after([2], [.Only(3)], one, 3)]
+    // Assert
+    assert seen == [[2u64], [], [4u64], [2u64], [2u64]]
+}
+
+test "a limit refuses what goes over it, and permits to take out" {
+    // Arrange
+    let two = SelectionRule { kind: .Many, most: 2 }
+    // Act
+    let seen = [selected_after([0, 1], [.Toggle(2)], two, 9), selected_after([0, 1], [.Toggle(0)], two, 9), selected_after([], [.All], two, 9), selected_after([], [.Toggle(2)], SelectionRule { kind: .None }, 9)]
+    // Assert
+    assert seen == [[0u64, 1u64], [1u64], [], []]
+}
+
+test "the control of all the entries knows if all, some or none are selected" {
+    // Arrange
+    let order: Vec<u64> = [0, 1, 2]
+    // Act
+    let seen = [selection_all([], order, SELECT_MANY, { i => i != 2 }), selection_all([0, 9], order, SELECT_MANY, { i => i != 2 }), selection_all([0, 1], order, SELECT_MANY, { i => i != 2 }), selection_all([], [2], SELECT_MANY, { i => i != 2 }), selection_all([9], order, SelectionRule { kind: .Many, most: 2 }, { i => i != 2 })]
+    // Assert
+    assert seen == [
+        SelectionAll { all: false, some: false, off: false }, SelectionAll { all: false, some: true, off: false }, SelectionAll { all: true, some: false, off: false },
+        SelectionAll { all: false, some: false, off: true }, SelectionAll { all: false, some: false, off: true },
+    ]
+}
+
+test "the text of a value has its first entries and how many more there are" {
+    // Arrange
+    let all = entries_of(["Apple", "Banana", "Pear"])
+    // Act
+    let seen = [selection_text(all, [0, 2], 2, ", ", { n => "$n more" }), selection_text(all, [0, 1, 2], 1, ", ", { n => "$n more" }), selection_text(all, [], 1, ", ", { n => "$n more" })]
+    // Assert
+    assert seen == ["Apple, Pear", "Apple, 2 more", ""]
+}
+
+test "the anchor and its base follow the entries after the list changes" {
+    // Arrange
+    let s = Selection {}
+    let _ = s.hear(.Toggle(2), [0], [0, 1, 2, 3], SELECT_MANY) { _ => true }
+    // Act
+    s.relist { i => if i == 0 { .None } else { .Some(i - 1) } }
+    let done = s.hear(.Range { to: 2, from: .None, adds: true }, [1], [0, 1, 2], SELECT_MANY) { _ => true }
+    // Assert
+    assert done == .Value([1, 2])
+}
+
+// Every order of the events of a selection
+
+@derive(Eq, std.Hash, std.Show)
+priv struct Selectioned { value: Vec<u64>, anchor: Option<u64>, base: Vec<u64>, seen: Vec<u64>, moves: u64, ended: bool = false, range: Option<(u64, u64)> = .None }
+
+@derive(Eq, std.Show, Copy)
+priv enum SelectionAct { Hear { event: SelectionEvent }, Outside }
+
+/// The entry 1 is off. `ended` is a value from outside that is not the last one. `foreign` keeps the
+/// anchor after it.
+priv struct SelectionModel { rule: SelectionRule = SELECT_MANY, foreign: bool = false }
+
+impl verify.Named<SelectionAct> for SelectionModel {
+    fn action_name(_m: Self, a: SelectionAct) -> str { match a { .Outside => "outside", .Hear(e) => match e { .Only(_) => "only", .Toggle(_) => "toggle", .Range { .. } => "range", .All => "all", .Anchor(_) => "anchor" } } }
+}
+
+impl verify.Model<Selectioned, SelectionAct> for SelectionModel {
+    fn init(_m: Self, mut out: Vec<Selectioned>) { out.push(Selectioned { value: [], anchor: .None, base: [], seen: [], moves: 4 }) }
+
+    fn actions(_m: Self, s: Selectioned, mut out: Vec<SelectionAct>) {
+        if s.moves == 0 { return }
+        for at in 0..4u64 {
+            out.push(.Hear(.Only(at)))
+            out.push(.Hear(.Toggle(at)))
+            out.push(.Hear(.Range { to: at, from: .None, adds: true }))
+            out.push(.Hear(.Range { to: at, from: .None, adds: false }))
+        }
+        out.push(.Hear(.All))
+        out.push(.Hear(.Anchor(.Some(3))))
+        out.push(.Outside)
+    }
+
+    fn step(m: Self, old: Selectioned, act: SelectionAct) -> Option<Selectioned> {
+        let s = old.clone()
+        s.moves -= 1
+        s.range = .None
+        match act {
+            .Outside => {
+                s.ended = s.ended || !selection_same(s.value, [2])
+                s.value = [2]
+                if m.foreign { s.seen = [2] }
+            }
+            .Hear(event) => {
+                let p = Selection { anchor: s.anchor, base: s.base.clone(), seen: s.seen.clone() }
+                if p.hear(event, s.value, [0, 1, 2, 3], m.rule, { i => i != 1 }) is .Value(next) { s.value = next.clone() }
+                if event is .Range { to, adds: false, .. } { s.range = .Some((if s.ended { to } else { p.anchor ?? to }, to)) }
+                s.ended = false
+                s.anchor = p.anchor
+                s.base = p.base.clone()
+                s.seen = p.seen.clone()
+            }
+        }
+        .Some(s)
+    }
+
+    fn check(m: Self, s: Selectioned, mut out: Vec<verify.FailureId>) {
+        let has = selection_set(s.value)
+        if has.len() != s.value.len() { out.push(verify.FailureId.invariant("state", .Custom("each_entry_is_there_one_time"))) }
+        if has.contains(1) { out.push(verify.FailureId.invariant("state", .Custom("an_entry_that_is_off_is_never_selected"))) }
+        if s.value.len() > m.rule.most || (m.rule.kind is .One && s.value.len() > 1) { out.push(verify.FailureId.invariant("state", .Custom("the_limit_is_kept"))) }
+        if s.anchor is .Some(_) && selection_same(s.value, s.seen) { for i in s.base { if !selection_set([0, 1, 2, 3]).contains(i) { out.push(verify.FailureId.invariant("state", .Custom("the_base_is_in_the_list"))) } } }
+        if s.range is .Some(r) && m.rule.kind is .Many && m.rule.most > 3 {
+            for i in 0..4u64 {
+                let inside = i != 1 && i >= std.num.min(r.0, r.1) && i <= std.num.max(r.0, r.1)
+                if inside != has.contains(i) { out.push(verify.FailureId.invariant("state", .Custom("a_range_is_only_what_is_between_its_ends"))) }
+            }
+        }
+    }
+}
+
+test "model: a selection of some entries keeps its limits in every order" {
+    let spec = verify.spec<SelectionModel, Selectioned, SelectionAct>(SelectionModel {})
+    let space = spec.explore(.{ name: "selection", deadlock: false })
+    assert space.states_len() > 500
+}
+
+test "model: the check finds an anchor that stays after a value from outside" {
+    let broken = verify.spec<SelectionModel, Selectioned, SelectionAct>(SelectionModel { foreign: true })
+    let proof = broken.try_explore(.{ name: "selection", deadlock: false }).verdict
+    verify.breaks("the_anchor_stays", proof, op: .Some("state")).assert_caught()
+}
+
+test "model: a selection of one entry never has two" {
+    let spec = verify.spec<SelectionModel, Selectioned, SelectionAct>(SelectionModel { rule: SelectionRule {} })
+    let space = spec.explore(.{ name: "selection", deadlock: false })
+    assert space.states_len() > 20
+}

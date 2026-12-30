@@ -1,0 +1,211 @@
+/// The part that a list box, a select, a combobox and a menu share: the entry with the highlight, the
+/// selection, and the search by the first letters.
+namespace behave
+
+@derive(Eq, std.Hash, std.Show)
+pub struct ListNav {
+    /// The entry with the highlight, as its place in the entries.
+    pub at: Option<u64> = .None
+    pub selection: Selection = Selection {}
+    pub typeahead: Typeahead = Typeahead {}
+}
+
+@derive(Eq, std.Show, Copy)
+pub struct ListRule {
+    pub keys: RovingRule = RovingRule { loops: true, page: 10 }
+    pub select: SelectionRule = SelectionRule {}
+    /// The selection goes with the highlight, and a press replaces it. If not, the keys only move the
+    /// highlight, and a press adds an entry or takes it out when there can be many.
+    pub follows: bool = false
+    /// The pointer above an entry gives it the highlight.
+    pub hover: bool = true
+    /// A text field has the focus: the letters, Space, Home and End are for its text.
+    pub field: bool = false
+    /// Command with an arrow goes to the ends, and Control with N and P are arrows.
+    pub mac: bool = false
+}
+
+@derive(Eq, std.Show)
+pub enum ListEvent {
+    Go { step: RovingStep, mods: ui.Mods }
+    /// The user wrote text while the list had the focus.
+    Type { text: str }
+    /// The pointer is above an entry, or above none.
+    Point { at: Option<u64> }
+    /// The pointer uses an entry.
+    Press { at: u64, mods: ui.Mods }
+    /// Enter uses the entry with the highlight.
+    Enter { mods: ui.Mods }
+    /// Space also does it, but not in a search.
+    Space { mods: ui.Mods }
+    All
+}
+
+/// What the application must do after an event. More than one is possible.
+@derive(Eq, std.Show)
+pub struct ListDone {
+    /// Put this entry in view.
+    pub show: Option<u64> = .None
+    /// The new selection.
+    pub value: Option<Vec<u64>> = .None
+    /// The user used this entry: a menu runs it, and a select closes.
+    pub used: Option<u64> = .None
+    /// The highlight is on the last entry: it is time to load more of them.
+    pub last: bool = false
+}
+
+/// Applies an event. `shown` has the places of the entries that show, in their order: a query can
+/// hide some of them. `value` is the present selection.
+pub fn ListNav.hear(mut s: ListNav, event: ListEvent, entries: [Entry], shown: [u64], value: [u64], rule: ListRule, now_ms: u64) -> ListDone {
+    match event {
+        .Go { step, mods } => {
+            let more = mods.shift && rule.select.kind is .Many
+            let keys = RovingRule { loops: rule.keys.loops && !more, ..rule.keys }
+            let old = s.at
+            let from = list_place(shown, old)
+            let .Some(to) = open_step(shown.len(), from, step, keys, { i => !entries[shown[i]].off }) else { return ListDone {} }
+            let at = shown[to]
+            s.at = .Some(at)
+            let done = ListDone { show: .Some(at), last: s.on_last(entries, shown, rule) }
+            if more { done.value = s.select(.Range { to: at, from: old, adds: rule.adds(mods) }, entries, shown, value, rule) } else if rule.follows && !rule.far(mods) { done.value = s.select(.Only(at), entries, shown, value, rule) }
+            done
+        }
+        .Type(text) => s.typed(text, entries, shown, value, rule, now_ms)
+        .Point(at) => {
+            if at is .Some(i) { if i >= entries.len() || (rule.keys.skip_off && entries[i].off) { return ListDone {} } }
+            s.at = at
+            ListDone { last: s.on_last(entries, shown, rule) }
+        }
+        .Press { at, mods } => {
+            if at >= entries.len() || entries[at].off { return ListDone {} }
+            s.at = .Some(at)
+            s.use_entry(at, .None, mods, entries, shown, value, rule)
+        }
+        .Enter(mods) => {
+            let (at, anchor) = (s.at ?? return ListDone {}, s.selection.anchor)
+            s.use_entry(at, anchor, mods, entries, shown, value, rule)
+        }
+        .Space(mods) => {
+            if s.typeahead.active(now_ms) {
+                let old = s.at
+                let done = s.typed(" ", entries, shown, value, rule, now_ms)
+                if done.show is .Some(_) { return done }
+                s.at = old
+                s.typeahead.stop()
+            }
+            let (at, anchor) = (s.at ?? return ListDone {}, s.selection.anchor)
+            s.use_entry(at, anchor, mods, entries, shown, value, rule)
+        }
+        .All => ListDone { value: s.select(.All, entries, shown, value, rule) }
+    }
+}
+
+/// Gives the highlight to the first entry that is on, as after a new query. An empty list has none,
+/// thus Enter never uses an entry that the query hides.
+pub fn ListNav.top(mut s: ListNav, entries: [Entry], shown: [u64]) -> ListDone {
+    s.at = .None
+    for i in shown { if s.at is .None && !entries[i].off { s.at = .Some(i) } }
+    ListDone { show: s.at }
+}
+
+/// Takes the highlight from an entry that does not show any more. Call it when the list changes.
+pub fn ListNav.keep(mut s: ListNav, shown: [u64]) { if list_place(shown, s.at) is .None { s.at = .None } }
+
+/// Follows the entries after the list changes. `place` says where an entry is now.
+pub fn ListNav.relist(mut s: ListNav, place: |u64| -> Option<u64>) {
+    s.at = if s.at is .Some(at) { place(at) } else { .None }
+    s.selection.relist(place)
+}
+
+/// The event of a key. Without a text field, the letters come as text, and not as a key.
+pub fn list_key(key: ui.KeyIn, mods: ui.Mods, rule: ListRule) -> Option<ListEvent> {
+    if mods.opt { return .None }
+    let many = rule.select.kind is .Many
+    match key {
+        .Char('a') if many && !rule.field && rule.far(mods) && !mods.shift => return .Some(.All)
+        .Char('n') if rule.mac && mods == (ui.Mods { ctrl: true }) => return .Some(.Go { step: .Next, mods: ui.Mods {} })
+        .Char('p') if rule.mac && mods == (ui.Mods { ctrl: true }) => return .Some(.Go { step: .Back, mods: ui.Mods {} })
+        .Down if rule.mac && mods.cmd => return .Some(.Go { step: .Last, mods })
+        .Up if rule.mac && mods.cmd => return .Some(.Go { step: .First, mods })
+        .Enter => return .Some(.Enter(mods))
+        .Space if !rule.field => return .Some(.Space(mods))
+        .Home | .End if rule.field => return .None
+        _ => {}
+    }
+    if roving_key(key, ui.Mods {}, rule.keys) is .Some(step) { .Some(.Go { step, mods }) } else { .None }
+}
+
+/// Puts a list on the node just closed, which is one stop of `Tab`. `at` is the entry at a place of
+/// that node. The entries MUST NOT have a click of their own, but a part of one can have it.
+pub fn on_list<Msg>(mut v: ui.View<Msg>, s: ListNav, rule: ListRule, at: |f32, f32| -> Option<u64>, send: |move ListEvent| -> Msg) {
+    v.on_input({ move e =>
+        match e.kind {
+            .Down { button: .Left, .. } => if at(e.x, e.y) is .Some(i) { .Send(send(.Point(.Some(i)))) } else { .Pass }
+            .Up { button: .Left } => {
+                let i = at(e.x, e.y)
+                if i is .Some(i) && s.at == .Some(i) { .Send(send(.Press { at: i, mods: e.mods })) } else { .Pass }
+            }
+            .Move if rule.hover => {
+                let i = at(e.x, e.y)
+                if i is .Some(_) && i != s.at { .Send(send(.Point(i))) } else { .Pass }
+            }
+            .Key { key, .. } => if list_key(key, e.mods, rule) is .Some(event) { .Send(send(event)) } else { .Pass }
+            .Text(text) if !rule.field => .Send(send(.Type(text.clone())))
+            _ => .Pass
+        }
+    })
+}
+
+/// Puts the keys of a list on the text field just closed, which keeps the focus.
+pub fn on_list_field<Msg>(mut v: ui.View<Msg>, rule: ListRule, send: |move ListEvent| -> Msg) {
+    v.on_input_masked(ui.InputMask.keys(), { move e =>
+        match e.kind {
+            .Key { key, .. } => if list_key(key, e.mods, ListRule { field: true, ..rule }) is .Some(event) { .Send(send(event)) } else { .Pass }
+            _ => .Pass
+        }
+    })
+}
+
+/// Says to a screen reader what the node just closed is: an entry, selected or off.
+pub fn describe_entry<Msg>(mut v: ui.View<Msg>, entry: Entry, selected: bool) {
+    v.describe_label(entry.text)
+    v.describe(ui.SELECTABLE | (if selected { ui.SELECTED } else { 0 }) | (if entry.off { ui.DISABLED } else { 0 }), "")
+}
+
+/// Control on Linux and Windows, and Command on a Mac, come as `cmd`.
+priv fn ListRule.far(_r: ListRule, mods: ui.Mods) -> bool { mods.cmd || mods.ctrl }
+
+/// Whether a range keeps what is selected out of it.
+priv fn ListRule.adds(r: ListRule, mods: ui.Mods) -> bool { !r.follows || r.far(mods) }
+
+priv fn ListNav.select(mut s: ListNav, event: SelectionEvent, entries: [Entry], shown: [u64], value: [u64], rule: ListRule) -> Option<Vec<u64>> {
+    if s.selection.hear(event, value, shown, rule.select, { i => i < entries.len() && !entries[i].off }) is .Value(next) { .Some(next.clone()) } else { .None }
+}
+
+priv fn ListNav.use_entry(mut s: ListNav, at: u64, from: Option<u64>, mods: ui.Mods, entries: [Entry], shown: [u64], value: [u64], rule: ListRule) -> ListDone {
+    if list_place(shown, .Some(at)) is .None || entries[at].off { return ListDone {} }
+    let event: SelectionEvent = if rule.select.kind is .Many {
+        if mods.shift { .Range { to: at, from, adds: rule.adds(mods) } } else if rule.adds(mods) { .Toggle(at) } else { .Only(at) }
+    } else { .Only(at) }
+    ListDone { value: s.select(event, entries, shown, value, rule), used: .Some(at), last: s.on_last(entries, shown, rule) }
+}
+
+priv fn ListNav.typed(mut s: ListNav, text: str, entries: [Entry], shown: [u64], value: [u64], rule: ListRule, now_ms: u64) -> ListDone {
+    let .Some(at) = s.typeahead.hear_in(text, entries, shown, s.at, now_ms) else { return ListDone {} }
+    s.at = .Some(at)
+    let done = ListDone { show: .Some(at), last: s.on_last(entries, shown, rule) }
+    if rule.follows { done.value = s.select(.Only(at), entries, shown, value, rule) }
+    done
+}
+
+priv fn ListNav.on_last(s: ListNav, entries: [Entry], shown: [u64], rule: ListRule) -> bool {
+    let n = shown.len()
+    let last = open_step(n, .None, .Last, rule.keys) { i => !entries[shown[i]].off }
+    if last is .Some(i) { s.at == .Some(shown[i]) } else { false }
+}
+
+priv fn list_place(shown: [u64], at: Option<u64>) -> Option<u64> {
+    let .Some(at) = at else { return .None }
+    for i in 0..shown.len() { if shown[i] == at { return .Some(i) } }
+    .None
+}

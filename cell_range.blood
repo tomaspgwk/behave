@@ -1,0 +1,243 @@
+/// A rectangle of cells that the user selects in a grid, with the active cell of `GridNav`.
+namespace behave
+
+/// From the cell where the range starts to the one where the user is.
+@derive(Eq, std.Show, Copy)
+pub struct CellRange { pub anchor: GridCell, pub end: GridCell }
+
+/// The rows and the columns of a range, with both ends.
+@derive(Eq, std.Show, Copy)
+pub struct CellBounds { pub top: u64, pub left: u64, pub bottom: u64, pub right: u64 }
+
+/// The sides of the range where a cell is, to draw its line.
+@derive(Eq, std.Show, Copy)
+pub struct CellEdges { pub top: bool = false, pub right: bool = false, pub bottom: bool = false, pub left: bool = false }
+
+@derive(Eq, std.Show, Copy)
+pub struct CellPick {
+    /// Without one, only the active cell is selected.
+    pub range: Option<CellRange> = .None
+    /// The cell that the pointer pressed, while its button is down.
+    pub held: Option<GridCell> = .None
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum CellPickEvent {
+    /// The pointer is down on a cell. With `more`, the range goes from the active cell to it.
+    Press { cell: GridCell, more: bool }
+    /// The pointer, with its button down, is above this cell. Send it also when the grid scrolls.
+    Paint { cell: GridCell }
+    Drop
+    /// The active cell moves, and there is no range any more.
+    Go { step: GridStep }
+    /// The end of the range moves. With `far`, it goes to the edge of the grid.
+    Grow { step: GridStep, far: bool }
+    /// The full rows, or the full columns, of the range.
+    Rows
+    Cols
+    All
+    /// Back to the active cell.
+    Clear
+}
+
+/// What must be in view after an event. `Range` has the new end of the range.
+@derive(Eq, std.Show, Copy)
+pub enum CellPickDone { Nothing, Focus { cell: GridCell }, Range { end: GridCell }, Cleared }
+
+/// Applies an event to the range and to the active cell of the grid. `on` says which cells can be
+/// the active one; a range has all of them.
+pub fn CellPick.hear(mut s: CellPick, mut nav: GridNav, event: CellPickEvent, size: GridSize, on: |GridCell| -> bool) -> CellPickDone {
+    if size.rows == 0 || size.cols == 0 { return .Nothing }
+    let active = nav.at ?? GridCell { row: 0, col: 0 }
+    let last = GridCell { row: size.rows - 1, col: size.cols - 1 }
+    match event {
+        .Press { cell, more } => {
+            if more && nav.at is .Some(_) { return s.put(.Some(CellRange { anchor: s.anchor(active), end: cell }), size) }
+            s.held = .Some(cell)
+            let done = s.put(.None, size)
+            if nav.hear(.Focus(cell), size, on) is .Focus(to) { .Focus(to) } else { done }
+        }
+        .Paint(cell) => {
+            let .Some(from) = s.held else { return .Nothing }
+            s.put(if from == cell { .None } else { .Some(CellRange { anchor: from, end: cell }) }, size)
+        }
+        .Drop => {
+            s.held = .None
+            .Nothing
+        }
+        .Go(step) => {
+            let done = s.put(.None, size)
+            if nav.hear(.Go(step), size, on) is .Focus(to) { .Focus(to) } else { done }
+        }
+        .Grow { step, far } => {
+            let end = if s.range is .Some(r) { r.end } else { active }
+            let to = cell_grown(end, step, far, size)
+            let anchor = s.anchor(active)
+            s.put(if anchor == to { .None } else { .Some(CellRange { anchor, end: to }) }, size)
+        }
+        .Rows => {
+            let b = s.bounds(nav, size) ?? return .Nothing
+            s.put(.Some(CellRange { anchor: GridCell { row: b.top, col: 0 }, end: GridCell { row: b.bottom, col: last.col } }), size)
+        }
+        .Cols => {
+            let b = s.bounds(nav, size) ?? return .Nothing
+            s.put(.Some(CellRange { anchor: GridCell { row: 0, col: b.left }, end: GridCell { row: last.row, col: b.right } }), size)
+        }
+        .All => s.put(.Some(CellRange { anchor: GridCell { row: 0, col: 0 }, end: last }), size)
+        .Clear => {
+            s.held = .None
+            s.put(.None, size)
+        }
+    }
+}
+
+/// The selected rows and columns: the range, or only the active cell. It is always in the grid, also
+/// after the grid lost some rows.
+pub fn CellPick.bounds(s: CellPick, nav: GridNav, size: GridSize) -> Option<CellBounds> {
+    if size.rows == 0 || size.cols == 0 { return .None }
+    let r = if s.range is .Some(r) { r } else if nav.at is .Some(at) { CellRange { anchor: at, end: at } } else { return .None }
+    let (a, b) = (cell_inside(r.anchor, size), cell_inside(r.end, size))
+    .Some(CellBounds { top: std.num.min(a.row, b.row), left: std.num.min(a.col, b.col), bottom: std.num.max(a.row, b.row), right: std.num.max(a.col, b.col) })
+}
+
+pub fn CellBounds.has(b: CellBounds, cell: GridCell) -> bool { cell.row >= b.top && cell.row <= b.bottom && cell.col >= b.left && cell.col <= b.right }
+
+pub fn CellBounds.edges(b: CellBounds, cell: GridCell) -> CellEdges {
+    let inside = b.has(cell)
+    CellEdges { top: inside && cell.row == b.top, right: inside && cell.col == b.right, bottom: inside && cell.row == b.bottom, left: inside && cell.col == b.left }
+}
+
+/// The text of the cells, as a spreadsheet copies it. `read` gives the text of one cell.
+pub fn CellBounds.text(b: CellBounds, read: |GridCell| -> str) -> str {
+    let rows: Vec<Vec<str>> = []
+    for row in b.top..b.bottom + 1 { rows.push([read(GridCell { row, col }) for col in b.left..b.right + 1]) }
+    cells_to_text(rows)
+}
+
+/// The event of a key. Escape is for the grid only when there is a range.
+pub fn cell_pick_key(key: ui.KeyIn, mods: ui.Mods, picked: bool) -> Option<CellPickEvent> {
+    if mods.opt { return .None }
+    let far = mods.cmd || mods.ctrl
+    match key {
+        .Char('a') if far && !mods.shift => .Some(.All)
+        .Space if mods.shift && !far => .Some(.Rows)
+        .Space if far && !mods.shift => .Some(.Cols)
+        .Escape if picked => .Some(.Clear)
+        _ => {
+            if mods.shift && key is .Up | .Down | .Left | .Right | .Home | .End {
+                let step = grid_key(key, ui.Mods {}) ?? return .None
+                return .Some(.Grow { step, far })
+            }
+            if grid_key(key, mods) is .Some(step) { .Some(.Go(step)) } else { .None }
+        }
+    }
+}
+
+/// Puts the cells on the node just closed, which is one stop of `Tab`. `at` is the cell at a place of
+/// that node. The cells MUST NOT have a click of their own.
+pub fn on_cells<Msg>(mut v: ui.View<Msg>, s: CellPick, at: |f32, f32| -> Option<GridCell>, send: |CellPickEvent| -> Msg) {
+    let held = s.held is .Some(_)
+    v.on_input({ move e =>
+        match e.kind {
+            .Down { button: .Left, .. } => if at(e.x, e.y) is .Some(cell) { .Send(send(.Press { cell, more: e.mods.shift })) } else { .Pass }
+            .Move if held => if at(e.x, e.y) is .Some(cell) { .Send(send(.Paint(cell))) } else { .Take }
+            .Up { .. } | .Cancel if held => .Send(send(.Drop))
+            .Key { key, .. } => if cell_pick_key(key, e.mods, s.range is .Some(_)) is .Some(event) { .Send(send(event)) } else { .Pass }
+            _ => .Pass
+        }
+    })
+}
+
+/// Rows of cells as one text: a tab between two cells, a line for each row, and quotation marks
+/// around a cell that has one of them.
+pub fn cells_to_text(rows: [Vec<str>]) -> str {
+    let out: str = ""
+    for r in 0..rows.len() {
+        if r > 0 { out.push("\n") }
+        for c in 0..rows[r].len() {
+            if c > 0 { out.push("\t") }
+            let cell = rows[r][c]
+            if cell.contains("\t") || cell.contains("\n") || cell.contains("\r") || cell.contains("\"") {
+                let quoted = cell.replace("\"", "\"\"")
+                out.push("\"")
+                out.push(quoted)
+                out.push("\"")
+            } else {
+                out.push(cell)
+            }
+        }
+    }
+    out
+}
+
+/// The rows of a text that a spreadsheet copied. A new line at its end is not one more row.
+pub fn text_to_cells(text: str) -> Vec<Vec<str>> {
+    let rows: Vec<Vec<str>> = []
+    let row: Vec<str> = []
+    let cell: str = ""
+    let quoted = false
+    let i: u64 = 0
+    while i < text.len() {
+        let d = std.text.decode_char(text, i)
+        let next = i + d.len
+        let twin = next < text.len() && text.byte(next) == '"'
+        if quoted {
+            if d.c == '"' && twin {
+                cell.push("\"")
+                next += 1
+            } else if d.c == '"' {
+                quoted = false
+            } else {
+                cell.push(text[i..next])
+            }
+        } else {
+            match d.c {
+                '"' if cell.is_empty() => quoted = true
+                '\t' => row.push(std.mem.replace(mut cell, ""))
+                '\n' | '\r' => {
+                    if d.c == '\r' && next < text.len() && text.byte(next) == '\n' { next += 1 }
+                    row.push(std.mem.replace(mut cell, ""))
+                    rows.push(std.mem.replace(mut row, []))
+                }
+                _ => cell.push(text[i..next])
+            }
+        }
+        i = next
+    }
+    if !row.is_empty() || !cell.is_empty() || rows.is_empty() {
+        row.push(move cell)
+        rows.push(move row)
+    }
+    rows
+}
+
+priv fn CellPick.anchor(s: CellPick, active: GridCell) -> GridCell { if s.range is .Some(r) { r.anchor } else { active } }
+
+priv fn CellPick.put(mut s: CellPick, to: Option<CellRange>, size: GridSize) -> CellPickDone {
+    let .Some(r) = to else {
+        if s.range is .None { return .Nothing }
+        s.range = .None
+        return .Cleared
+    }
+    let next = CellRange { anchor: cell_inside(r.anchor, size), end: cell_inside(r.end, size) }
+    if s.range == .Some(next) { return .Nothing }
+    s.range = .Some(next)
+    .Range(next.end)
+}
+
+priv fn cell_inside(cell: GridCell, size: GridSize) -> GridCell { GridCell { row: std.num.min(cell.row, size.rows - 1), col: std.num.min(cell.col, size.cols - 1) } }
+
+/// A range has all the cells, thus its end does not go over the ones that are off.
+priv fn cell_grown(from: GridCell, step: GridStep, far: bool, size: GridSize) -> GridCell {
+    if !far { return cell_inside(grid_step(cell_inside(from, size), step, size) { _ => true }, size) }
+    let edge: GridStep = match step {
+        .Up => return GridCell { row: 0, col: from.col }
+        .Down => return GridCell { row: size.rows - 1, col: from.col }
+        .Left => if size.rtl { .RowEnd } else { .RowStart }
+        .Right => if size.rtl { .RowStart } else { .RowEnd }
+        .RowStart => .First
+        .RowEnd => .Last
+        other => other
+    }
+    grid_step(from, edge, size) { _ => true }
+}

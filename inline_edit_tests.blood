@@ -1,0 +1,193 @@
+namespace behave
+
+/// Applies the events to the text "Pear", and answers the last thing to do. An empty text is not good.
+priv fn inline_after(events: [InlineEvent]) -> (InlineDone, InlineEdit) {
+    let s = InlineEdit {}
+    let done = InlineDone.Nothing
+    for e in events { done = s.hear(e, "Pear", { t => !t.is_empty() }) }
+    (move done, move s)
+}
+
+test "Enter saves the text, and a text that is the same is not saved" {
+    // Arrange, Act
+    let open = inline_after([.Start(3)])
+    let saved = inline_after([.Start(3), .Change("Plum"), .End(.Enter)])
+    let same = inline_after([.Start(3), .Change("Plum"), .Change("Pear"), .End(.Tab)])
+    // Assert
+    assert open == (.Open(true), InlineEdit { at: .Some(3), text: "Pear" })
+    assert saved == (.Save { at: 3, text: "Plum", by: .Enter }, InlineEdit {}) && same.0 == .Close(.Tab)
+}
+
+test "a letter starts with only itself, and Escape puts the text back" {
+    // Arrange, Act
+    let typed = inline_after([.Type { at: 1, text: "p" }])
+    let escaped = inline_after([.Type { at: 1, text: "p" }, .Change("pl"), .End(.Escape)])
+    // Assert
+    assert typed == (.Open(false), InlineEdit { at: .Some(1), text: "p" }) && escaped == (.Close(.Escape), InlineEdit {})
+}
+
+test "a text that is not good keeps the entry open, and Escape closes it" {
+    // Arrange, Act
+    let bad = inline_after([.Start(1), .Change(""), .End(.Blur)])
+    let escaped = inline_after([.Start(1), .Change(""), .End(.Enter), .End(.Escape)])
+    // Assert
+    assert bad == (.Nothing, InlineEdit { at: .Some(1), text: "" }) && escaped.0 == .Close(.Escape)
+}
+
+test "the focus goes back, but not when it is already in another place" {
+    // Arrange, Act
+    let seen = [by.goes_back() for by in [InlineEnd.Enter, .Tab, .Escape, .Blur]]
+    let twice = inline_after([.Start(1), .Change("a"), .End(.Enter), .End(.Blur)])
+    // Assert
+    assert seen == [true, true, true, false] && twice.0 is .Nothing
+}
+
+test "Enter, F2, a letter and a double click open an entry, and a shortcut does not" {
+    // Arrange
+    let none = ui.Mods {}
+    // Act
+    let seen = [
+        inline_start(.Key { key: .Enter, repeat: false }, none, 1), inline_start(.Key { key: .F(2), repeat: false }, none, 1), inline_start(.Text("x"), none, 1), inline_start(.Down { button: .Left, clicks: 2 }, none, 1),
+        inline_start(.Key { key: .Space, repeat: false }, none, 1), inline_start(.Down { button: .Left, clicks: 1 }, none, 1), inline_start(.Key { key: .Enter, repeat: false }, ui.Mods { cmd: true }, 1),
+    ]
+    // Assert
+    assert seen == [.Some(InlineEvent.Start(1)), .Some(InlineEvent.Start(1)), .Some(InlineEvent.Type { at: 1, text: "x" }), .Some(InlineEvent.Start(1)), .None, .None, .None]
+}
+
+// Every order of the events of an edit
+
+@derive(Eq, std.Hash, std.Show)
+priv struct InlineState { s: InlineEdit = InlineEdit {}, texts: Vec<str> = ["a", "b"], moves: u64, escaped: bool = false, wrong: bool = false }
+
+@derive(Eq, std.Show, Copy)
+priv enum InlineAct { Start { at: u64 }, Letter { at: u64 }, Change { bad: bool }, End { by: InlineEnd } }
+
+/// `stay_open` keeps the entry open after Escape, and the blur of its field saves it.
+priv struct InlineModel { stay_open: bool = false }
+
+impl verify.Named<InlineAct> for InlineModel {
+    fn action_name(_m: Self, a: InlineAct) -> str { match a { .Start(_) => "start", .Letter(_) => "letter", .Change(_) => "change", .End(_) => "end" } }
+}
+
+impl verify.Model<InlineState, InlineAct> for InlineModel {
+    fn init(_m: Self, mut out: Vec<InlineState>) { out.push(InlineState { moves: 6 }) }
+
+    fn actions(_m: Self, s: InlineState, mut out: Vec<InlineAct>) {
+        if s.moves == 0 { return }
+        for at in 0..2u64 {
+            out.push(.Start(at))
+            out.push(.Letter(at))
+        }
+        for bad in [false, true] { out.push(.Change(bad)) }
+        for by in [InlineEnd.Enter, .Tab, .Blur, .Escape] { out.push(.End(by)) }
+    }
+
+    fn step(m: Self, old: InlineState, act: InlineAct) -> Option<InlineState> {
+        let s = old.clone()
+        s.moves -= 1
+        let event: InlineEvent = match act {
+            .Start(at) => .Start(at)
+            .Letter(at) => .Type { at, text: "x" }
+            .Change(bad) => .Change(if bad { "" } else { "new" })
+            .End(by) => .End(by)
+        }
+        let was = match event { .Start(at) => s.texts[at].clone(), _ => if s.s.at is .Some(at) { s.texts[at].clone() } else { "" } }
+        let before = s.s.clone()
+        let done = s.s.hear(event, was, { t => !t.is_empty() })
+        if m.stay_open && act is .End(.Escape) { s.s = move before }
+        if act is .End(.Escape) { s.escaped = true }
+        if act is .Start(_) | .Letter(_) | .Change(_) { s.escaped = false }
+        s.wrong = false
+        if done is .Save { at, text, .. } {
+            s.wrong = s.escaped || text.is_empty() || text == s.texts[at]
+            s.texts[at] = text.clone()
+        }
+        .Some(s)
+    }
+
+    fn check(_m: Self, s: InlineState, mut out: Vec<verify.FailureId>) {
+        if s.wrong { out.push(verify.FailureId.invariant("state", .Custom("only_a_new_and_good_text_is_saved"))) }
+        for t in s.texts { if t.is_empty() { out.push(verify.FailureId.invariant("state", .Custom("no_text_is_lost"))) } }
+        if s.s.at is .None && !s.s.text.is_empty() { out.push(verify.FailureId.invariant("state", .Custom("a_closed_edit_has_no_text"))) }
+    }
+}
+
+test "model: an edit saves only a new and good text, and never after Escape" {
+    let spec = verify.spec<InlineModel, InlineState, InlineAct>(InlineModel {})
+    let space = spec.explore(.{ name: "inline", deadlock: false })
+    assert space.states_len() > 100
+}
+
+test "model: the check finds an edit that stays open after Escape" {
+    let broken = verify.spec<InlineModel, InlineState, InlineAct>(InlineModel { stay_open: true })
+    let proof = broken.try_explore(.{ name: "inline", deadlock: false }).verdict
+    verify.breaks("escape_stays_open", proof, op: .Some("state")).assert_caught()
+}
+
+// The text in a window
+
+@derive(Eq)
+priv enum InlineMsg { Hear(InlineEvent) }
+priv struct InlineApp { s: InlineEdit = InlineEdit {}, name: str = "Pear", saves: u64 = 0 }
+
+impl ui.App<InlineMsg> for InlineApp {
+    fn draw(a: Self, mut v: ui.View<InlineMsg>) {
+        v.col("root", ui.Box { h: .Fill }) { mut v =>
+            if a.s.at is .Some(_) {
+                v.field("field", "Name", a.s.text, ui.FieldSpec {}) { move t => .Hear(.Change(move t)) }
+                on_inline_field(mut v, false) { move e => .Hear(move e) }
+            } else {
+                v.rect("name", ui.Box { w: .Fixed(100.0), h: .Fixed(20.0) })
+                on_inline(mut v, 0) { move e => .Hear(move e) }
+            }
+            v.button("other", "Other", .Hear(.Change("")))
+        }
+    }
+    fn on(mut a: Self, msg: InlineMsg, mut cmds: ui.Cmds<InlineMsg>) {
+        let .Hear(e) = msg
+        let root = ui.key("root")
+        match a.s.hear(e, a.name, { t => !t.is_empty() }) {
+            .Nothing => {}
+            .Open(_) => cmds.focus(root.child("field"))
+            .Save { text, by, .. } => {
+                a.name = text.clone()
+                a.saves += 1
+                if by.goes_back() { cmds.focus(root.child("name")) }
+            }
+            .Close(by) => if by.goes_back() { cmds.focus(root.child("name")) }
+        }
+    }
+}
+
+test "a name opens with a letter, saves with Enter, and closes with Escape" {
+    // Arrange
+    let t = stage_of<InlineApp, InlineMsg>(InlineApp {})
+    let root = ui.key("root")
+    // Act
+    t.keys([.Tab])
+    t.put(.Commit { text: "P" })
+    let open = t.scene.focused() == root.child("field") && t.app.s.text == "P"
+    t.put(.Key { key: .End, mods: ui.Mods {} })
+    t.put(.Commit { text: "lum" })
+    t.keys([.Enter])
+    let saved = t.app.name.clone()
+    let back = t.scene.focused() == root.child("name")
+    t.keys([.Enter])
+    t.put(.Commit { text: "x" })
+    t.keys([.Escape])
+    // Assert
+    assert open && saved == "Plum" && back && t.app.name == "Plum" && t.app.saves == 1 && t.app.s.at is .None
+}
+
+test "a press in another place saves, and the focus stays there" {
+    // Arrange
+    let t = stage_of<InlineApp, InlineMsg>(InlineApp {})
+    let root = ui.key("root")
+    // Act
+    t.keys([.Tab, .Enter])
+    t.put(.Commit { text: "s" })
+    let text = t.app.s.text.clone()
+    t.click(root.child("other"), 10.0, 5.0)
+    // Assert
+    assert t.app.name == text && t.app.saves == 1 && t.scene.focused() == root.child("other")
+}

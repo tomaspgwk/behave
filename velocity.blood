@@ -1,0 +1,83 @@
+/// The speed of the hand when it lets go, how far a thing goes after that, and the resistance of an
+/// edge. Speeds are in points for each millisecond.
+namespace behave
+
+/// The last places of the hand along one axis.
+@derive(Eq, std.Show)
+pub struct Velocity { pub seen: Vec<VelocityPoint> = [] }
+
+@derive(Eq, std.Show, Copy)
+pub struct VelocityPoint { pub ms: u64, pub at: f32 }
+
+/// How far back a place counts. With more, a fast end of a slow drag reads slow.
+priv const VELOCITY_BACK_MS: u64 = 70
+/// A hand that did not move for more than this stopped.
+priv const VELOCITY_STALE_MS: u64 = 40
+priv const VELOCITY_MOST: f32 = 8.0
+priv const VELOCITY_KEPT: u64 = 20
+
+pub fn Velocity.add(mut s: Velocity, at: f32, now_ms: u64) {
+    if s.seen.len() > 0 && now_ms <= s.seen[s.seen.len() - 1].ms { return }
+    if s.seen.len() == VELOCITY_KEPT { let _ = s.seen.remove(0) ?? return }
+    s.seen.push(VelocityPoint { ms: now_ms, at })
+}
+
+/// The speed now, or zero when the hand stopped before it let go.
+pub fn Velocity.now(s: Velocity, now_ms: u64) -> f32 {
+    if s.seen.len() < 2 { return 0.0 }
+    let last = s.seen[s.seen.len() - 1].ms
+    if now_ms > last + VELOCITY_STALE_MS { return 0.0 }
+    let first = 0u64
+    while last - s.seen[first].ms > VELOCITY_BACK_MS { first += 1 }
+    std.num.clamp(speed_at_end(s.seen.view_of()[first..s.seen.len()]), -VELOCITY_MOST, VELOCITY_MOST)
+}
+
+pub fn Velocity.clear(mut s: Velocity) { s.seen.clear() }
+
+/// How far a thing goes until it stops. `rate` is the part of its speed that stays after each
+/// millisecond: 0.998 for a list, 0.99 for a fast stop.
+pub fn thrown(speed: f32, rate: f32) -> f32 { speed * rate / (1.0 - rate) }
+
+/// How far a thing goes on the screen when the hand pulls it `past` its edge. It never gets to
+/// `most`. `give` is how easy the edge is: 0.55 for a list.
+pub fn band(past: f32, most: f32, give: f32) -> f32 { if past <= 0.0 { 0.0 } else { (1.0 - 1.0 / (past * give / most + 1.0)) * most } }
+
+/// How far the hand is past the edge, from what the screen shows.
+pub fn band_pull(shown: f32, most: f32, give: f32) -> f32 {
+    if shown <= 0.0 { return 0.0 }
+    let part = std.f32.min(shown / most, 0.9999)
+    (1.0 / (1.0 - part) - 1.0) * most / give
+}
+
+/// How much slower than the hand a thing goes when the hand is `past` its edge.
+pub fn band_slope(past: f32, most: f32, give: f32) -> f32 {
+    if past <= 0.0 { return 1.0 }
+    let base = past * give / most + 1.0
+    give / (base * base)
+}
+
+/// The slope at the last point of the parabola nearest to the points. Three points or less get a
+/// line, because a parabola through a hard stop can end in the opposite direction.
+priv fn speed_at_end(seen: [VelocityPoint]) -> f32 {
+    let last = seen[seen.len() - 1].ms
+    let (s1, s2, s3, s4) = (0.0f64, 0.0f64, 0.0f64, 0.0f64)
+    let (x0, x1, x2) = (0.0f64, 0.0f64, 0.0f64)
+    let n = seen.len().to_f64()
+    for p in seen {
+        let t = -((last - p.ms).to_f64())
+        let x = p.at.to_f64()
+        s1 += t
+        s2 += t * t
+        s3 += t * t * t
+        s4 += t * t * t * t
+        x0 += x
+        x1 += x * t
+        x2 += x * t * t
+    }
+    let whole = n * (s2 * s4 - s3 * s3) - s1 * (s1 * s4 - s3 * s2) + s2 * (s1 * s3 - s2 * s2)
+    if seen.len() < 4 || std.f64.abs(whole) < 0.000000001 {
+        let line = n * s2 - s1 * s1
+        return if line > 0.0 { ((n * x1 - s1 * x0) / line).to_f32() } else { 0.0 }
+    }
+    ((n * (x1 * s4 - s3 * x2) - x0 * (s1 * s4 - s3 * s2) + s2 * (s1 * x2 - x1 * s2)) / whole).to_f32()
+}

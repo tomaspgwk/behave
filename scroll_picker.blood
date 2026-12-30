@@ -1,0 +1,197 @@
+/// A list that selects the option at its center, as a wheel of hours. The user turns it with the
+/// wheel, a drag, a flick or the keys, and it stops on an option that is on.
+namespace behave
+
+@derive(Eq, std.Show)
+pub struct ScrollPicker {
+    /// The place of the content that is at the center of the window.
+    pub middle: f32 = 0.0
+    /// The last option that was selected.
+    pub at: Option<u64> = .None
+    pub held: Option<ScrollPickerGrab> = .None
+    /// When a turn of the wheel ends.
+    priv rest: Option<u64> = .None
+    priv hand: Velocity = Velocity {}
+}
+
+/// Where the hand took the list. It is a drag when it goes far enough.
+@derive(Eq, std.Show, Copy)
+pub struct ScrollPickerGrab { pub at: f32, pub middle: f32, pub moved: bool = false }
+
+/// The places of the hand go from the center of the window, along the list.
+@derive(Eq, std.Show, Copy)
+pub enum ScrollPickerEvent {
+    Wheel { by: f32 }
+    Grab { at: f32 }
+    Pull { at: f32 }
+    /// A press without a drag selects the option below the hand.
+    Drop
+    Cancel
+    /// A key goes to another option.
+    Go { step: RovingStep }
+    /// The time of `ScrollPicker.wakes_at` is here.
+    Tick
+}
+
+/// `Select` is a new value. The options that go through the center in a turn are values too.
+@derive(Eq, std.Show, Copy)
+pub enum ScrollPickerDone { Nothing, Select { at: u64 } }
+
+/// How long after the wheel the list stops on an option.
+priv const PICKER_REST_MS: u64 = 120
+priv const PICKER_PULL_MIN: f32 = 3.0
+/// The part of its speed that a thrown list keeps after each millisecond.
+priv const PICKER_KEEPS: f32 = 0.998
+
+/// Applies an event. `centers` has the center of each option in the content, from the first to the
+/// last, and `view` is the height of the window.
+pub fn ScrollPicker.hear(mut s: ScrollPicker, event: ScrollPickerEvent, entries: [Entry], centers: [f32], view: f32, now_ms: u64) -> ScrollPickerDone {
+    let n = std.num.min(entries.len(), centers.len())
+    if n == 0 { return .Nothing }
+    match event {
+        .Wheel(by) => {
+            if s.held is .Some(_) { return .Nothing }
+            s.rest = .Some(now_ms + PICKER_REST_MS)
+            s.turn(s.middle + by, entries, centers)
+        }
+        .Grab(at) => {
+            s.rest = .None
+            s.held = .Some(ScrollPickerGrab { at, middle: s.middle })
+            s.hand.clear()
+            s.hand.add(at, now_ms)
+            .Nothing
+        }
+        .Pull(at) => {
+            let .Some(g) = s.held else { return .Nothing }
+            let far = at - g.at
+            if !g.moved && std.num.max(far, -far) < PICKER_PULL_MIN { return .Nothing }
+            s.held = .Some(ScrollPickerGrab { moved: true, ..g })
+            s.hand.add(at, now_ms)
+            s.turn(g.middle - far, entries, centers)
+        }
+        .Drop => {
+            let .Some(g) = s.held else { return .Nothing }
+            s.held = .None
+            if g.moved { return s.settle(picker_position(centers, s.middle - thrown(s.hand.now(now_ms), PICKER_KEEPS)), entries, centers) }
+            let i = picker_round(picker_position(centers, s.middle + g.at), n)
+            // A press during a turn stops it, also when the option is off.
+            if entries[i].off { s.settle(picker_position(centers, s.middle), entries, centers) } else { s.settle(i.to_f32(), entries, centers) }
+        }
+        .Cancel => {
+            if s.held is .None { return .Nothing }
+            s.held = .None
+            s.settle(picker_position(centers, s.middle), entries, centers)
+        }
+        .Go(step) => {
+            let from = s.at ?? picker_round(picker_position(centers, s.middle), n)
+            if step is .PageNext | .PageBack {
+                let space = (centers[n - 1] - centers[0]) / (n - 1).to_f32()
+                let page = if n > 1 && space > 0.0 { std.num.max(std.f32.round(view / space) - 1.0, 1.0) } else { 1.0 }
+                return s.settle(from.to_f32() + if step is .PageNext { page } else { -page }, entries, centers)
+            }
+            let .Some(to) = roving_step(entries, .Some(from), step, RovingRule {}) else { return .Nothing }
+            s.settle(to.to_f32(), entries, centers)
+        }
+        .Tick => {
+            let .Some(rest) = s.rest else { return .Nothing }
+            if now_ms < rest { return .Nothing }
+            s.settle(picker_position(centers, s.middle), entries, centers)
+        }
+    }
+}
+
+/// When to send `Tick`.
+pub fn ScrollPicker.wakes_at(s: ScrollPicker) -> Option<u64> { s.rest }
+
+/// Goes to the value of the application, without a new value. Call it at the start, when the value
+/// changes, and when the options have other places. A turn of the user wins.
+pub fn ScrollPicker.show(mut s: ScrollPicker, at: u64, centers: [f32]) {
+    let busy = s.rest is .Some(_) || (if s.held is .Some(g) { g.moved } else { false })
+    if busy || at >= centers.len() { return }
+    s.at = .Some(at)
+    s.middle = centers[at]
+}
+
+/// The center with the motion of a list that stops. Under the hand it has no motion.
+pub fn ScrollPicker.glide<Msg>(s: ScrollPicker, mut v: ui.View<Msg>, key: str) -> f32 {
+    let busy = s.rest is .Some(_) || s.held is .Some(_)
+    v.spring(key, s.middle, if busy { motion.INSTANT } else { motion.SWIFT })
+}
+
+/// The place of a point between the centers, as the number of an option: 2.5 is the middle between
+/// the third one and the fourth one. After the ends it goes on with the last space.
+pub fn picker_position(centers: [f32], at: f32) -> f32 {
+    if centers.len() < 2 { return 0.0 }
+    let lo: u64 = 0
+    let hi = centers.len() - 2
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2
+        if centers[mid] <= at { lo = mid } else { hi = mid - 1 }
+    }
+    let space = centers[lo + 1] - centers[lo]
+    if space > 0.0 { lo.to_f32() + (at - centers[lo]) / space } else { lo.to_f32() }
+}
+
+/// The option nearest to a position that is on.
+pub fn picker_nearest(position: f32, entries: [Entry]) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0..entries.len() {
+        if entries[i].off { continue }
+        if best is .Some(b) { if picker_far(position, b, entries.len()) <= picker_far(position, i, entries.len()) { continue } }
+        best = .Some(i)
+    }
+    best
+}
+
+/// Puts the behavior on the node just closed, which is the window of the list and one stop of `Tab`.
+/// The options MUST NOT have a click of their own. `across` is for a list that goes to the side.
+pub fn on_scroll_picker<Msg>(mut v: ui.View<Msg>, s: ScrollPicker, across: bool, rtl: bool, send: |ScrollPickerEvent| -> Msg) {
+    let held = s.held is .Some(_)
+    let rule = RovingRule { axis: if across { .Across } else { .Down }, page: 1, rtl }
+    let side: f32 = if across && rtl { -1.0 } else { 1.0 }
+    v.on_input({ move e =>
+        let at = side * if across { e.x - e.rect.w / 2.0 } else { e.y - e.rect.h / 2.0 }
+        match e.kind {
+            .Down { button: .Left, .. } => .Send(send(.Grab(at)))
+            .Move if held => .Send(send(.Pull(at)))
+            .Up { .. } if held => .Send(send(.Drop))
+            .Cancel if held => .Send(send(.Cancel))
+            .Wheel { dx, dy, .. } => {
+                // A wheel with Shift goes to the side only on some systems.
+                let by = if across { if dx == 0.0 && e.mods.shift { dy } else { dx } } else { dy }
+                if by == 0.0 { .Pass } else { .Send(send(.Wheel(side * by))) }
+            }
+            .Key { key, .. } => if roving_key(key, e.mods, rule) is .Some(step) { .Send(send(.Go(step))) } else { .Pass }
+            _ => .Pass
+        }
+    })
+}
+
+/// Moves the content, and selects the option that is now at the center.
+priv fn ScrollPicker.turn(mut s: ScrollPicker, to: f32, entries: [Entry], centers: [f32]) -> ScrollPickerDone {
+    s.middle = std.num.clamp(to, centers[0], centers[centers.len() - 1])
+    let i = picker_round(picker_position(centers, s.middle), std.num.min(entries.len(), centers.len()))
+    if s.at == .Some(i) || entries[i].off { return .Nothing }
+    s.at = .Some(i)
+    .Select(i)
+}
+
+/// Stops on the nearest option that is on.
+priv fn ScrollPicker.settle(mut s: ScrollPicker, position: f32, entries: [Entry], centers: [f32]) -> ScrollPickerDone {
+    s.rest = .None
+    let i = picker_nearest(position, entries) ?? return .Nothing
+    s.middle = centers[i]
+    if s.at == .Some(i) { return .Nothing }
+    s.at = .Some(i)
+    .Select(i)
+}
+
+priv fn picker_round(position: f32, n: u64) -> u64 { std.num.clamp(std.f32.round(position), 0.0, (n - 1).to_f32()).to_u64() }
+
+/// How far an option is from the one nearest to a position. The side where the position is wins.
+priv fn picker_far(position: f32, i: u64, n: u64) -> f32 {
+    let start = picker_round(position, n).to_f32()
+    let d = i.to_f32() - start
+    let lean = if position >= start { d > 0.0 } else { d < 0.0 }
+    std.num.max(d, -d) - if lean { 0.5 } else { 0.0 }
+}

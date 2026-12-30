@@ -1,0 +1,77 @@
+/// A rectangle that the user draws on the empty space of a surface, to select what it touches.
+namespace behave
+
+@derive(Eq, std.Show)
+pub struct Lasso {
+    /// Where the button went down, until it goes up.
+    pub from: Option<(f32, f32)> = .None
+    /// The rectangle, when the pointer went far enough.
+    pub area: Option<Area> = .None
+    /// The entries that it selects, with the ones from before if Shift was down.
+    pub value: Vec<u64> = []
+    priv base: Vec<u64> = []
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum LassoEvent {
+    /// `adds` keeps what is selected.
+    Press { x: f32, y: f32, adds: bool }
+    Pull { x: f32, y: f32 }
+    Drop
+    Cancel
+}
+
+/// `Value` is the new selection, when the button goes up.
+@derive(Eq, std.Show)
+pub enum LassoDone { Nothing, Value { value: Vec<u64> } }
+
+/// How far the pointer goes before a press is a rectangle.
+priv const LASSO_MIN: f32 = 3.0
+
+/// Applies an event. `areas` has the place of each entry on the surface, `value` is the present
+/// selection, and `can` says which entries the user can select.
+pub fn Lasso.hear(mut s: Lasso, event: LassoEvent, areas: [Area], value: [u64], can: |u64| -> bool) -> LassoDone {
+    match event {
+        .Press { x, y, adds } => {
+            s = Lasso { from: .Some((x, y)), base: if adds { value.to_vec() } else { [] } }
+            .Nothing
+        }
+        .Pull { x, y } => {
+            let .Some(from) = s.from else { return .Nothing }
+            let (dx, dy) = (x - from.0, y - from.1)
+            if s.area is .None && dx * dx + dy * dy < LASSO_MIN * LASSO_MIN { return .Nothing }
+            let a = Area { x: std.num.min(x, from.0), y: std.num.min(y, from.1), w: std.num.max(dx, -dx), h: std.num.max(dy, -dy) }
+            s.area = .Some(a)
+            s.value = s.base.clone()
+            let kept = selection_set(s.base)
+            for i in 0..areas.len() { if can(i) && !kept.contains(i) && lasso_touches(a, areas[i]) { s.value.push(i) } }
+            .Nothing
+        }
+        .Drop => {
+            let old = std.mem.replace(mut s, Lasso {})
+            if old.area is .Some(_) { .Value(old.value.clone()) } else { .Nothing }
+        }
+        .Cancel => {
+            s = Lasso {}
+            .Nothing
+        }
+    }
+}
+
+/// Puts the behavior on the node just closed, which is the surface. The entries on it take their own
+/// presses, thus only a press on the empty space starts a rectangle. Escape ends it.
+pub fn on_lasso<Msg>(mut v: ui.View<Msg>, s: Lasso, send: |LassoEvent| -> Msg) {
+    let held = s.from is .Some(_)
+    v.on_input({ move e =>
+        match e.kind {
+            .Down { button: .Left, .. } => .Send(send(.Press { x: e.x, y: e.y, adds: e.mods.shift }))
+            .Move if held => .Send(send(.Pull { x: e.x, y: e.y }))
+            .Up { .. } if held => .Send(send(.Drop))
+            .Cancel if held => .Send(send(.Cancel))
+            .Key { key: .Escape, .. } if held => .Send(send(.Cancel))
+            _ => .Pass
+        }
+    })
+}
+
+priv fn lasso_touches(a: Area, b: Area) -> bool { a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y }
