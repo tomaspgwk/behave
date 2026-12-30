@@ -26,7 +26,7 @@ pub fn Typeahead.hear(mut s: Typeahead, text: str, entries: [Entry], from: Optio
 pub fn Typeahead.hear_in(mut s: Typeahead, text: str, entries: [Entry], shown: [u64], from: Option<u64>, now_ms: u64) -> Option<u64> {
     if !s.active(now_ms) { s.stop() }
     if std.text.char_count(text) != 1 || (text == " " && s.query.is_empty()) { return .None }
-    let fold = folded(text)
+    let fold = fold_text(text)
     let letter = if fold.is_empty() { text.clone() } else { fold }
     let one = std.text.char_count(s.query) == 1
     s.again = letter == s.last && (s.again || one)
@@ -51,7 +51,7 @@ priv fn typeahead_scan(entries: [Entry], shown: [u64], start: str, from: u64) ->
     let n = shown.len()
     for k in 0..n {
         let i = shown[(from + k) % n]
-        if !entries[i].off && folded(entries[i].text).starts_with(start) { return .Some(i) }
+        if !entries[i].off && fold_text(entries[i].text).starts_with(start) { return .Some(i) }
     }
     .None
 }

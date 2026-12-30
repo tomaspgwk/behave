@@ -4,7 +4,7 @@ test "a folded text has no case and no accents, also for letters that Unicode do
     // Arrange
     let texts = ["Łódź", "Smørrebrød", "Crème Brûlée", "İstanbul", "Ångström", "ΑΒΓΆ", "Ёлка Йод", "Đorđe", "  Œuvre "]
     // Act
-    let seen = [folded(t) for t in texts]
+    let seen = [fold_text(t) for t in texts]
     // Assert
     assert seen == ["lodz", "smorrebrod", "creme brulee", "istanbul", "angstrom", "αβγα", "елка йод", "dorde", "œuvre"]
 }

@@ -119,7 +119,7 @@ pub fn match_pieces(text: str, ranges: [MatchRange]) -> Vec<MatchPiece> {
 }
 
 /// A text without its case, its accents and the space around it, to compare it.
-pub fn folded(text: str) -> str {
+pub fn fold_text(text: str) -> str {
     let out: str = ""
     for c in folded_trim(text) { out.push_scalar(c) }
     out
