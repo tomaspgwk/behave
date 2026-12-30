@@ -1,0 +1,255 @@
+/// The menus of an application in a line of buttons with one stop of `Tab`. While a menu is open, the
+/// pointer and the arrows go from it to the next one.
+namespace behave
+
+@derive(Eq, std.Show)
+pub struct MenubarMenu {
+    pub entry: Entry = Entry {}
+    pub items: Vec<MenuItem> = []
+    /// Where its button is in the window.
+    pub area: Area = Area {}
+}
+
+@derive(Eq, std.Show, Copy)
+pub struct MenubarRule {
+    pub menu: MenuRule = MenuRule {}
+    /// The buttons are in a column, and the menus open at their side.
+    pub down: bool = false
+    /// The arrows go from the last menu to the first.
+    pub loops: bool = true
+}
+
+@derive(Eq, std.Show)
+pub struct Menubar {
+    pub menu: Menu = Menu {}
+    /// The menu that opened last.
+    pub at: u64 = 0
+    pub roving: Roving = Roving {}
+    pub typeahead: Typeahead = Typeahead {}
+    /// The pointer closed a menu when it went to a button that is off: the next button opens its menu.
+    pub armed: bool = false
+    pub aim: SafeArea = SafeArea {}
+    /// The button with the pointer.
+    pub over: Option<u64> = .None
+}
+
+@derive(Eq, std.Show)
+pub enum MenubarEvent {
+    /// An event of the open menu.
+    Menu { event: MenuEvent }
+    /// The pointer is on a button, or on none. `sub` is the panel of the open menu.
+    Point { on: Option<u64>, at: Spot, sub: Area }
+    Press { at: u64 }
+    /// The keys on a button, without an open menu.
+    Go { step: RovingStep }
+    Open { end: MenuEnd }
+    Type { text: str }
+    Escape
+    Leave
+    Tick
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum MenubarDone {
+    Nothing
+    /// The menu `at` says this. After `Opened`, its node gets the focus, and after a close, the bar.
+    Menu { at: u64, done: MenuDone }
+    /// The bar gets the focus, with this button. No menu is open.
+    Focus { at: u64 }
+}
+
+pub fn Menubar.hear(mut s: Menubar, event: MenubarEvent, menus: [MenubarMenu], rule: MenubarRule, now_ms: u64) -> MenubarDone {
+    let shown = s.shown()
+    match event {
+        .Menu(e) => {
+            let .Some(i) = shown else { return .Nothing }
+            if e is .Point { on: .Some(_), .. } {
+                s.aim.stop()
+                s.over = .None
+            }
+            let done = s.menu.hear(e, menus[i].items, rule.menu, now_ms)
+            if done is .Side(ahead) { return s.side(i, ahead, menus, rule, now_ms) }
+            if !s.menu.popup.open { s.aim.stop() }
+            if done is .Nothing { .Nothing } else { .Menu { at: i, done } }
+        }
+        .Press(at) => {
+            s.aim.stop()
+            s.roving.at = .Some(at)
+            if menus[at].entry.off { return if shown is .Some(_) { s.close(at, menus, rule, now_ms) } else { .Focus(at) } }
+            // The pointer opened it a moment ago, and the press keeps it.
+            if shown == .Some(at) && s.menu.popup.by is .Hover {
+                s.menu.popup.by = .Press
+                return .Nothing
+            }
+            s.at = at
+            s.armed = false
+            .Menu { at, done: s.menu.hear(.Press { from: "$at", area: menus[at].area }, menus[at].items, rule.menu, now_ms) }
+        }
+        .Point { on, at, sub } => {
+            let was = s.over
+            s.over = on
+            if shown is .Some(o) {
+                let before = s.menu.pointer ?? at
+                if was == .Some(o) && on != was { s.aim.start(before.x, before.y, sub, rule.down, now_ms) }
+                let _ = s.menu.hear(.Point { on: .None, at, sub: Area {} }, menus[o].items, rule.menu, now_ms)
+            }
+            let .Some(k) = on else { return .Nothing }
+            if shown == on {
+                s.aim.stop()
+                return .Nothing
+            }
+            if shown is .None && !s.armed { return .Nothing }
+            if s.aim.ignores(at.x, at.y, now_ms) { return .Nothing }
+            s.switch(k, menus, rule, now_ms)
+        }
+        .Go(step) => {
+            let done = s.roving.hear(.Go(step), menubar_entries(menus), .None, rule.keys())
+            if done is .Focus(at) { .Focus(at) } else { .Nothing }
+        }
+        .Open(end) => {
+            let .Some(at) = s.stop(menus, rule) else { return .Nothing }
+            if menus[at].entry.off { return .Nothing }
+            s.open(at, .Key, end, menus, rule, now_ms)
+        }
+        .Type(text) => {
+            // A button that is off can have the focus, thus the search finds it too.
+            let entries = [Entry { text: m.entry.text.clone() } for m in menus]
+            let at = s.typeahead.hear(text, entries, s.stop(menus, rule), now_ms) ?? return .Nothing
+            s.roving.at = .Some(at)
+            .Focus(at)
+        }
+        .Escape | .Leave => {
+            s.armed = false
+            .Nothing
+        }
+        .Tick => {
+            if s.aim.wakes_at() is .Some(at) && now_ms >= at {
+                s.aim.stop()
+                if s.over is .Some(k) && shown is .Some(o) && k != o { return s.switch(k, menus, rule, now_ms) }
+            }
+            let .Some(i) = shown else { return .Nothing }
+            let done = s.menu.hear(.Tick, menus[i].items, rule.menu, now_ms)
+            if done is .Nothing { .Nothing } else { .Menu { at: i, done } }
+        }
+    }
+}
+
+/// The menu that is open.
+pub fn Menubar.shown(s: Menubar) -> Option<u64> { if s.menu.popup.open { .Some(s.at) } else { .None } }
+
+/// The button that `Tab` gets to: the last one that the user used, or the first one that is on.
+pub fn Menubar.stop(s: Menubar, menus: [MenubarMenu], rule: MenubarRule) -> Option<u64> { s.roving.stop(menubar_entries(menus), .None, rule.keys()) }
+
+/// When the state needs a `Tick`.
+pub fn Menubar.wakes_at(s: Menubar) -> Option<u64> {
+    let aim: Option<u64> = if s.over is .Some(_) { s.aim.wakes_at() } else { .None }
+    let .Some(a) = aim else { return s.menu.wakes_at() }
+    .Some(if s.menu.wakes_at() is .Some(b) { std.num.min(a, b) } else { a })
+}
+
+/// The place of a menu below its button, or at its side in a column.
+pub fn menubar_beside(rule: MenubarRule) -> PlaceWant { if rule.down { PlaceWant { side: .End } } else { PlaceWant {} } }
+
+/// Puts the bar on the node just closed, which is one stop of `Tab`. The buttons MUST NOT have a click
+/// of their own. The other parameters are the ones of `on_menu`, and `panels` is empty without a menu.
+pub fn on_menubar<Msg>(mut v: ui.View<Msg>, s: Menubar, menus: [MenubarMenu], rule: MenubarRule, panels: [Area], at: |u64, f32, f32| -> Option<u64>, send: |move MenubarEvent| -> Msg) {
+    v.on_input({ move e =>
+        let event: Option<MenubarEvent> = match e.kind {
+            .Key { key, .. } => if s.menu.popup.open || has_command(e.mods) { .None } else { menubar_key(key, rule) }
+            .Text(text) => .Some(.Type(text.clone()))
+            .Blur => .Some(.Leave)
+            _ => menubar_input(e, s, menus, rule, panels, at)
+        }
+        if event is .Some(m) { .Send(send(m)) } else { .Pass }
+    })
+}
+
+/// Puts the open menu on the node just closed, which covers the window, also the bar, and gets the
+/// focus. See `on_menu`.
+pub fn on_menubar_menu<Msg>(mut v: ui.View<Msg>, s: Menubar, menus: [MenubarMenu], rule: MenubarRule, panels: [Area], at: |u64, f32, f32| -> Option<u64>, send: |move MenubarEvent| -> Msg) {
+    v.on_input({ move e =>
+        if menubar_input(e, s, menus, rule, panels, at) is .Some(event) { return .Send(send(event)) }
+        menu_rest(e, panels)
+    })
+}
+
+/// Says to a screen reader what the node just closed is: a button of the bar.
+pub fn describe_menubar_button<Msg>(mut v: ui.View<Msg>, entry: Entry, open: bool) {
+    v.describe_label(entry.text)
+    v.describe((if open { ui.EXPANDED } else { 0 }) | (if entry.off { ui.DISABLED } else { 0 }), "")
+}
+
+/// The keys go along the bar with a limit in each end only when it does not go around. A button that is
+/// off gets the focus.
+priv fn MenubarRule.keys(r: MenubarRule) -> RovingRule { RovingRule { axis: if r.down { .Down } else { .Across }, loops: r.loops, skip_off: false, rtl: r.menu.rtl } }
+
+priv fn menubar_entries(menus: [MenubarMenu]) -> Vec<Entry> { [m.entry.clone() for m in menus] }
+
+fn menubar_key(key: ui.KeyIn, rule: MenubarRule) -> Option<MenubarEvent> {
+    if roving_key(key, ui.Mods {}, rule.keys()) is .Some(step) { return .Some(.Go(step)) }
+    match key {
+        .Enter | .Space => .Some(.Open(.First))
+        .Down if !rule.down => .Some(.Open(.First))
+        .Up if !rule.down => .Some(.Open(.Last))
+        .Right if rule.down && !rule.menu.rtl => .Some(.Open(.First))
+        .Left if rule.down && rule.menu.rtl => .Some(.Open(.First))
+        .Escape => .Some(.Escape)
+        _ => .None
+    }
+}
+
+/// The panels are above the bar.
+priv fn menubar_input(e: ui.InputEvent, s: Menubar, menus: [MenubarMenu], rule: MenubarRule, panels: [Area], at: |u64, f32, f32| -> Option<u64>) -> Option<MenubarEvent> {
+    let p = spot_of(e)
+    if menu_spot(p, panels, at) is .None {
+        let button: Option<u64> = .None
+        for i in 0..menus.len() { if menus[i].area.holds(p) { button = .Some(i) } }
+        match e.kind {
+            .Move | .Leave => {
+                let on: Option<u64> = if e.kind is .Move { button } else { .None }
+                if on != s.over || (on is .Some(_) && s.aim.way is .Some(_)) { return .Some(.Point { on, at: p, sub: if panels.is_empty() { Area {} } else { panels[0] } }) }
+                if on is .Some(_) { return .None }
+            }
+            .Down { button: .Left, .. } => if button is .Some(i) { return .Some(.Press(i)) }
+            _ => {}
+        }
+    }
+    if !s.menu.popup.open { return .None }
+    let buttons = [MenuButton { from: "", area: m.area } for m in menus]
+    if menu_input(e, s.menu, buttons, rule.menu, panels, at) is .Some(event) { .Some(.Menu(event.clone())) } else { .None }
+}
+
+priv fn Menubar.open(mut s: Menubar, at: u64, by: PopupBy, end: MenuEnd, menus: [MenubarMenu], rule: MenubarRule, now_ms: u64) -> MenubarDone {
+    s.at = at
+    s.roving.at = .Some(at)
+    s.armed = false
+    s.aim.stop()
+    .Menu { at, done: s.menu.hear(.Open { from: "$at", area: menus[at].area, by, end }, menus[at].items, rule.menu, now_ms) }
+}
+
+/// Closes the open menu, and gives the focus to a button.
+priv fn Menubar.close(mut s: Menubar, to: u64, menus: [MenubarMenu], rule: MenubarRule, now_ms: u64) -> MenubarDone {
+    let _ = s.menu.hear(.Close(.Code), menus[s.at].items, rule.menu, now_ms)
+    s.roving.at = .Some(to)
+    s.aim.stop()
+    .Focus(to)
+}
+
+/// The pointer rests on another button.
+priv fn Menubar.switch(mut s: Menubar, to: u64, menus: [MenubarMenu], rule: MenubarRule, now_ms: u64) -> MenubarDone {
+    s.aim.stop()
+    if menus[to].entry.off {
+        if s.shown() is .None { return .Nothing }
+        s.armed = true
+        return s.close(to, menus, rule, now_ms)
+    }
+    s.open(to, .Hover, .None, menus, rule, now_ms)
+}
+
+/// An arrow to the side in a menu goes to the next one. In a column, the one to the bar closes the menu.
+priv fn Menubar.side(mut s: Menubar, from: u64, ahead: bool, menus: [MenubarMenu], rule: MenubarRule, now_ms: u64) -> MenubarDone {
+    if rule.down { return if ahead { .Nothing } else { s.close(from, menus, rule, now_ms) } }
+    let to = roving_step(menubar_entries(menus), .Some(from), if ahead { .Next } else { .Back }, rule.keys()) ?? from
+    if to == from { return .Nothing }
+    if menus[to].entry.off { s.close(to, menus, rule, now_ms) } else { s.open(to, .Key, .First, menus, rule, now_ms) }
+}

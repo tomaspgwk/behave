@@ -1,0 +1,411 @@
+namespace behave
+
+/// File, Edit with a submenu, Tools (off) and View.
+priv fn app_menus() -> Vec<MenubarMenu> {
+    let area = Area { w: 100.0, h: 30.0 }
+    [
+        MenubarMenu { entry: Entry { text: "File" }, items: [MenuItem { entry: Entry { text: "New" } }, MenuItem { entry: Entry { text: "Open" } }], area }
+        MenubarMenu { entry: Entry { text: "Edit" }, items: [MenuItem { entry: Entry { text: "Share" }, kind: .Sub }, MenuItem { entry: Entry { text: "Mail" }, parent: .Some(0) }], area: Area { x: 100.0, ..area } }
+        MenubarMenu { entry: Entry { text: "Tools", off: true }, area: Area { x: 200.0, ..area } }
+        MenubarMenu { entry: Entry { text: "View" }, items: [MenuItem { entry: Entry { text: "Zoom" }, kind: .Check(.On) }], area: Area { x: 300.0, ..area } }
+    ]
+}
+
+@derive(Eq, std.Show)
+struct MenubarDesk { s: Menubar = Menubar {}, menus: Vec<MenubarMenu> = [], rule: MenubarRule = MenubarRule {}, now: u64 = 0, last: MenubarDone = .Nothing }
+
+fn MenubarDesk.does(mut d: MenubarDesk, move event: MenubarEvent) -> MenubarDone {
+    d.last = d.s.hear(event, d.menus, d.rule, d.now)
+    d.last
+}
+
+fn MenubarDesk.keys(mut d: MenubarDesk, keys: [ui.KeyIn]) {
+    for k in keys {
+        if d.s.menu.popup.open {
+            if menu_key(k, ui.Mods {}, d.rule.menu.rtl) is .Some(e) { let _ = d.does(.Menu(e.clone())) }
+        } else if menubar_key(k, d.rule) is .Some(e) { let _ = d.does(e.clone()) }
+    }
+}
+
+/// The panel of the open menu.
+fn MenubarDesk.panel(d: MenubarDesk) -> Area { Area { x: d.s.at.to_f32() * 100.0, y: 34.0, w: 150.0, h: 40.0 } }
+
+/// The pointer on a button, or on none.
+fn MenubarDesk.over(mut d: MenubarDesk, on: Option<u64>, x: f32, y: f32) { let _ = d.does(.Point { on, at: Spot { x, y }, sub: d.panel() }) }
+
+fn MenubarDesk.waits(mut d: MenubarDesk) {
+    d.now = d.s.wakes_at() ?? d.now
+    let _ = d.does(.Tick)
+}
+
+priv fn menubar_desk() -> MenubarDesk { MenubarDesk { menus: app_menus() } }
+
+test "the arrows go along the bar, also to a button that is off, and Tab comes back to the last one" {
+    // Arrange
+    let d = menubar_desk()
+    let first = d.s.stop(d.menus, d.rule)
+    // Act
+    d.keys([.Right, .Right])
+    let off = d.last
+    d.keys([.Down])
+    let _ = d.does(.Leave)
+    // Assert
+    assert first == .Some(0) && off == .Focus(2) && d.last is .Nothing && d.s.shown() is .None && d.s.stop(d.menus, d.rule) == .Some(2)
+}
+
+test "the arrows go around the bar, if its rule says so" {
+    // Arrange
+    let (d, stops) = (menubar_desk(), menubar_desk())
+    stops.rule.loops = false
+    // Act
+    d.keys([.Left])
+    stops.keys([.Left])
+    // Assert
+    assert d.last == .Focus(3) && stops.last == .Focus(0)
+}
+
+test "Down, Enter and Space open a menu at its first entry, and Up at its last" {
+    // Act
+    let lit: Vec<Option<u64>> = []
+    for k in [ui.KeyIn.Down, .Enter, .Space, .Up] {
+        let d = menubar_desk()
+        d.keys([k])
+        lit.push(d.s.menu.lit(0))
+    }
+    // Assert
+    assert lit == [Option.Some(0u64), .Some(0), .Some(0), .Some(1)]
+}
+
+test "in an open menu the arrows to the side open the next menu at its first entry" {
+    // Arrange
+    let d = menubar_desk()
+    // Act
+    d.keys([.Down, .Right])
+    let edit = (d.s.shown(), d.last)
+    d.keys([.Left, .Left])
+    // Assert
+    assert edit == (Option.Some(1u64), MenubarDone.Menu { at: 1, done: .Moved }) && d.s.shown() == .Some(3) && d.s.menu.lit(0) == .Some(0) && d.s.menu.popup.control.x == 300.0
+}
+
+test "the arrow to a submenu opens it, and from the submenu it goes to the next menu" {
+    // Arrange
+    let d = menubar_desk()
+    // Act
+    d.keys([.Down, .Right, .Right])
+    let inside = (d.s.shown(), d.s.menu.path.len())
+    d.keys([.Left])
+    let back = (d.s.shown(), d.s.menu.path.len())
+    d.keys([.Right, .Right])
+    // Assert
+    assert inside == (Option.Some(1u64), 2u64) && back == (Option.Some(1u64), 1u64) && d.s.shown() is .None && d.last == .Focus(2)
+}
+
+test "an arrow to a menu that is off closes the open one and gives the focus to its button" {
+    // Arrange
+    let d = menubar_desk()
+    d.keys([.Left, .Down])
+    // Act
+    d.keys([.Left])
+    let off = (d.last, d.s.shown())
+    d.keys([.Left])
+    // Assert
+    assert off == (MenubarDone.Focus(2), Option<u64>.None) && d.last == .Focus(1)
+}
+
+test "the Escape in a menu that an arrow opened goes back to its own button" {
+    // Arrange
+    let d = menubar_desk()
+    // Act
+    d.keys([.Down, .Right, .Escape])
+    // Assert
+    assert d.last == .Menu { at: 1, done: .Closed { why: .Escape, focus: true } } && d.s.stop(d.menus, d.rule) == .Some(1)
+}
+
+test "in a text from right to left the next menu is at the left" {
+    // Arrange
+    let d = menubar_desk()
+    d.rule.menu.rtl = true
+    // Act
+    d.keys([.Left])
+    let bar = d.last
+    d.keys([.Down, .Right])
+    // Assert
+    assert bar == .Focus(1) && d.s.shown() == .Some(0)
+}
+
+test "in a column the menus open to the side, and the arrow back closes them" {
+    // Arrange
+    let d = menubar_desk()
+    d.rule.down = true
+    // Act
+    d.keys([.Down])
+    let moved = d.last
+    d.keys([.Up, .Right])
+    let opened = d.s.shown()
+    d.keys([.Right])
+    let same = d.s.shown()
+    d.keys([.Left])
+    // Assert
+    assert moved == .Focus(1) && opened == .Some(0) && same == .Some(0) && d.s.shown() is .None && d.last == .Focus(0) && menubar_beside(d.rule).side is .End
+}
+
+test "the pointer opens the menu of another button only while a menu is open" {
+    // Arrange
+    let d = menubar_desk()
+    // Act
+    d.over(.Some(1), 120.0, 10.0)
+    let closed = d.s.shown()
+    let _ = d.does(.Press(0))
+    d.over(.Some(0), 90.0, 10.0)
+    d.over(.Some(1), 110.0, 8.0)
+    // Assert
+    assert closed is .None && d.s.shown() == .Some(1) && d.s.menu.lit(0) is .None && d.last == .Menu { at: 1, done: .Moved }
+}
+
+test "a press on the button that the pointer opened keeps its menu, and the next one closes it" {
+    // Arrange
+    let d = menubar_desk()
+    let _ = d.does(.Press(0))
+    d.over(.Some(1), 110.0, 10.0)
+    // Act
+    let _ = d.does(.Press(1))
+    let kept = d.s.shown()
+    let _ = d.does(.Press(1))
+    // Assert
+    assert kept == .Some(1) && d.last == .Menu { at: 1, done: .Closed { why: .Control, focus: true } }
+}
+
+test "the pointer goes over another button on its way to the open menu, but not when it rests there" {
+    // Arrange
+    let d = menubar_desk()
+    let _ = d.does(.Press(0))
+    d.over(.Some(0), 95.0, 10.0)
+    // Act
+    d.over(.Some(1), 101.0, 22.0)
+    let way = d.s.shown()
+    let wakes = d.s.wakes_at()
+    d.waits()
+    // Assert
+    assert way == .Some(0) && wakes == .Some(100) && d.s.shown() == .Some(1)
+}
+
+test "the pointer on a button that is off closes the menu, and the next button opens its own" {
+    // Arrange
+    let d = menubar_desk()
+    let _ = d.does(.Press(1))
+    let escaped = menubar_desk()
+    let _ = escaped.does(.Press(1))
+    // Act
+    d.over(.Some(2), 210.0, 10.0)
+    let off = (d.last, d.s.shown())
+    d.over(.Some(3), 310.0, 10.0)
+    escaped.over(.Some(2), 210.0, 10.0)
+    escaped.keys([.Escape])
+    escaped.over(.Some(3), 310.0, 10.0)
+    // Assert
+    assert off == (MenubarDone.Focus(2), Option<u64>.None) && d.last == .Menu { at: 3, done: .Opened } && escaped.s.shown() is .None
+}
+
+test "the letters go to a button" {
+    // Arrange
+    let d = menubar_desk()
+    // Act
+    let _ = d.does(.Type("t"))
+    let off = d.last
+    d.now = 1000
+    let _ = d.does(.Type("v"))
+    // Assert
+    assert off == .Focus(2) && d.last == .Focus(3)
+}
+
+test "a bar with all its buttons off keeps its stop and opens nothing" {
+    // Arrange
+    let d = menubar_desk()
+    for m in mut d.menus { m.entry.off = true }
+    // Act
+    d.keys([.Down])
+    let _ = d.does(.Press(1))
+    // Assert
+    assert d.s.shown() is .None && d.last == .Focus(1) && menubar_desk().s.stop(d.menus, d.rule) == .Some(0)
+}
+
+// The scene
+
+priv struct MenubarApp { d: MenubarDesk, used: Vec<(u64, u64)> = [] }
+
+priv fn MenubarApp.panels(a: MenubarApp) -> Vec<Area> {
+    if a.d.s.shown() is .None { return [] }
+    let first = a.d.panel()
+    [first, Area { x: first.right(), y: first.y, w: 150.0, h: 20.0 }][0..a.d.s.menu.path.len()].to_vec()
+}
+
+priv fn MenubarApp.item_at(a: MenubarApp, level: u64, y: f32) -> Option<u64> {
+    let all = menu_level(a.d.menus[a.d.s.at].items, a.d.s.menu.path[level].of)
+    let i = (y / 20.0).to_u64()
+    if i < all.len() { .Some(all[i]) } else { .None }
+}
+
+impl ui.App<MenubarEvent> for MenubarApp {
+    fn draw(a: Self, mut v: ui.View<MenubarEvent>) {
+        let s = a.d.s
+        let menus = a.d.menus
+        let panels = a.panels()
+        v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.row("bar", ui.Box { w: .Fixed(400.0), h: .Fixed(30.0) }) { mut v =>
+                for i in 0..menus.len() {
+                    v.rect("b$i", ui.Box { w: .Fixed(100.0), h: .Fixed(30.0) })
+                    describe_menubar_button(mut v, menus[i].entry, s.shown() == .Some(i))
+                }
+            }
+            on_menubar(mut v, s, menus, a.d.rule, panels, { l, _, y => a.item_at(l, y) }) { move e => move e }
+            if s.shown() is .Some(_) {
+                v.stack("menu", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true }) }) { mut v =>
+                    for l in 0..panels.len() { float_at(mut v, "level$l", panels[l]) { mut v => v.rect("panel", ui.Box { w: .Fill, h: .Fill }) } }
+                }
+                on_menubar_menu(mut v, s, menus, a.d.rule, panels, { l, _, y => a.item_at(l, y) }) { move e => move e }
+            }
+        }
+    }
+    fn on(mut a: Self, msg: MenubarEvent, mut cmds: ui.Cmds<MenubarEvent>) {
+        let bar = ui.key("root").child("bar")
+        match a.d.does(msg.clone()) {
+            .Focus(_) => cmds.focus(bar)
+            .Menu { at, done } => match done {
+                .Opened => cmds.focus(ui.key("root").child("menu"))
+                .Used { at: item, closed } => {
+                    a.used.push((at, item))
+                    if closed { cmds.focus(bar) }
+                }
+                .Closed { .. } => cmds.focus(bar)
+                _ => {}
+            }
+            .Nothing => {}
+        }
+    }
+}
+
+test "in the scene the pointer goes from one open menu to the next and uses an entry" {
+    // Arrange
+    let d = hand_stage<MenubarApp, MenubarEvent>(MenubarApp { d: menubar_desk() })
+    let says = d.scene.a11y.speak(ui.key("root").child("bar").child("b2"))
+    // Act
+    d.down(150.0, 10.0)
+    d.up(150.0, 10.0)
+    let first = d.app.d.s.shown()
+    d.pull(60.0, 10.0)
+    let next = d.app.d.s.shown()
+    d.pull(60.0, 65.0)
+    d.down(60.0, 65.0)
+    d.up(60.0, 65.0)
+    // Assert
+    assert first == .Some(1) && next == .Some(0) && says.contains("Tools") && says.contains("dimmed") && d.app.used == [(0u64, 1u64)] && d.app.d.s.shown() is .None && d.scene.focused() == ui.key("root").child("bar")
+}
+
+test "in the scene the keys go through the bar, a submenu and back" {
+    // Arrange
+    let d = hand_stage<MenubarApp, MenubarEvent>(MenubarApp { d: menubar_desk() })
+    // Act
+    d.key(.Tab)
+    d.key(.Down)
+    d.key(.Right)
+    d.key(.Right)
+    let inside = (d.app.d.s.shown(), d.app.d.s.menu.path.len())
+    d.key(.Escape)
+    d.key(.Escape)
+    let closed = (d.app.d.s.shown(), d.scene.focused())
+    d.key(.Left)
+    d.put(.Commit { text: "v" })
+    d.key(.Space)
+    d.key(.Enter)
+    // Assert
+    assert inside == (Option.Some(1u64), 2u64) && closed == (Option<u64>.None, ui.key("root").child("bar")) && d.app.used == [(3u64, 0u64)] && d.app.d.s.shown() == .Some(3)
+}
+
+test "in the scene the pointer on a button that is off closes the menu, and the next one opens" {
+    // Arrange
+    let d = hand_stage<MenubarApp, MenubarEvent>(MenubarApp { d: menubar_desk() })
+    // Act
+    d.down(150.0, 10.0)
+    d.up(150.0, 10.0)
+    d.pull(250.0, 10.0)
+    let off = d.app.d.s.shown()
+    d.pull(350.0, 10.0)
+    // Assert
+    assert off is .None && d.app.d.s.shown() == .Some(3)
+}
+
+// Every order of the pointer and of the keys
+
+@derive(Eq, std.Show)
+priv struct MenubarWorld { d: MenubarDesk, focus_in_menu: bool, turns: u64, wrong: str }
+
+impl std.Hash for MenubarWorld { fn hash(w: Self) -> u64 { shown_hash(w) } }
+
+@derive(Eq, std.Show, Copy)
+priv enum MenubarAct { Press { at: u64 }, Over { at: u64 }, Away, InMenu, Key { key: ui.KeyIn }, Wait }
+
+priv struct MenubarModel { turns: u64 = 5, down: bool = false, forget_off: bool = false }
+
+impl verify.Named<MenubarAct> for MenubarModel { fn action_name(_m: Self, a: MenubarAct) -> str { std.text.show(a) } }
+
+impl verify.Model<MenubarWorld, MenubarAct> for MenubarModel {
+    fn init(m: Self, mut out: Vec<MenubarWorld>) { out.push(MenubarWorld { d: MenubarDesk { menus: app_menus(), rule: MenubarRule { down: m.down } }, focus_in_menu: false, turns: m.turns, wrong: "" }) }
+
+    fn actions(_m: Self, w: MenubarWorld, mut out: Vec<MenubarAct>) {
+        if w.turns == 0 { return }
+        for at in 0..4u64 {
+            out.push(.Press(at))
+            out.push(.Over(at))
+        }
+        for key in [ui.KeyIn.Left, .Right, .Down, .Escape, .Enter] { out.push(.Key(key)) }
+        out.push(.Away)
+        if w.d.s.shown() is .Some(_) { out.push(.InMenu) }
+        if w.d.s.wakes_at() is .Some(_) { out.push(.Wait) }
+    }
+
+    fn step(m: Self, old: MenubarWorld, a: MenubarAct) -> Option<MenubarWorld> {
+        let w = MenubarWorld { d: MenubarDesk { last: .Nothing, ..old.d.clone() }, focus_in_menu: old.focus_in_menu, turns: old.turns - 1, wrong: "" }
+        let was = old.d.s.shown()
+        match a {
+            .Press(at) => { let _ = w.d.does(.Press(at)) }
+            .Over(at) => w.d.over(.Some(at), at.to_f32() * 100.0 + 5.0, 10.0)
+            .Away => w.d.over(.None, 700.0, 500.0)
+            .InMenu => { let _ = w.d.does(.Menu(.Point { on: .Some(MenuSpot { level: 0, item: .Some(0) }), at: Spot { x: 10.0, y: 40.0 }, sub: Area {} })) }
+            .Key(key) => w.d.keys([key])
+            .Wait => w.d.waits()
+        }
+        if m.forget_off && a is .Over(2) && was is .Some(_) { w.d.s.menu.popup.open = true }
+        w.d.s.menu.press = .None
+        w.d.now = 0
+        let done = w.d.last
+        let now = w.d.s.shown()
+        if done is .Menu { done: .Opened, .. } { w.focus_in_menu = true }
+        if done is .Focus(_) | .Menu { done: .Closed { .. }, .. } | .Menu { done: .Used { closed: true, .. }, .. } { w.focus_in_menu = false }
+        if a is .Over(_) && was is .None && !old.d.s.armed && now is .Some(_) { w.wrong = "the_pointer_alone_opens_nothing" }
+        if a is .Over(2) && now is .Some(_) && now == was && w.d.s.aim.way is .None { w.wrong = "a_button_that_is_off_closes_the_menu" }
+        .Some(w)
+    }
+
+    fn check(_m: Self, w: MenubarWorld, mut out: Vec<verify.FailureId>) {
+        must(w.wrong.is_empty(), w.wrong, mut out)
+        let s = w.d.s
+        must(w.focus_in_menu == s.menu.popup.open, "the_focus_is_in_the_open_menu_or_in_the_bar", mut out)
+        if s.shown() is .Some(at) {
+            must(!w.d.menus[at].entry.off, "a_menu_that_is_off_never_opens", mut out)
+            must(s.roving.at == .Some(at), "the_bar_goes_back_to_the_open_menu", mut out)
+            must(!s.armed, "an_open_menu_needs_no_help_of_the_pointer", mut out)
+        }
+    }
+}
+
+test "model: in every order of events the focus is in the open menu or in the bar" {
+    for down in [false, true] {
+        let space = verify.spec<MenubarModel, MenubarWorld, MenubarAct>(MenubarModel { down }).explore(.{ name: "menubar", deadlock: false })
+        assert space.states_len() > 300
+    }
+}
+
+test "model: the check finds a menu that stays open below a button that is off" {
+    let proof = verify.spec<MenubarModel, MenubarWorld, MenubarAct>(MenubarModel { turns: 3, forget_off: true }).try_explore(.{ name: "menubar", deadlock: false }).verdict
+    verify.breaks("the_menu_stays", proof, op: .Some("state")).assert_caught()
+}
