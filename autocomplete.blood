@@ -301,7 +301,7 @@ priv fn Autocomplete.key(s: Autocomplete, key: ui.KeyIn, mods: ui.Mods, filled: 
 
 priv fn AutocompleteRule.list(r: AutocompleteRule) -> ListRule { ListRule { keys: RovingRule { loops: r.loops, page: 10 }, select: SelectionRule { kind: .None }, field: true, mac: r.mac } }
 
-priv fn AutocompleteRule.popup(r: AutocompleteRule) -> PopupRules { PopupRules { focus_out: true, takes_focus: false, tab_closes: false, closable: r.closable, ..PopupKind.List.rules() } }
+priv fn AutocompleteRule.popup(r: AutocompleteRule) -> PopupRules { PopupRules { closable: r.closable, ..PopupKind.FieldList.rules() } }
 
 /// A text with the caret at its end.
 priv fn autocomplete_ends(text: str) -> AutocompleteText { AutocompleteText { text: text.clone(), select: .Some(TextRange { start: text.len(), end: text.len() }) } }

@@ -572,4 +572,4 @@ priv fn trigger_argument(t: TriggerList, entry: u64, which: u64) -> Option<Trigg
 
 priv fn TriggerMenuRule.list(r: TriggerMenuRule) -> ListRule { ListRule { keys: RovingRule { loops: r.loops, page: 10 }, select: SelectionRule { kind: .None }, field: true, mac: r.mac } }
 
-priv fn TriggerMenuRule.popup(r: TriggerMenuRule) -> PopupRules { PopupRules { focus_out: true, takes_focus: false, tab_closes: false, closable: r.closable, ..PopupKind.List.rules() } }
+priv fn TriggerMenuRule.popup(r: TriggerMenuRule) -> PopupRules { PopupRules { closable: r.closable, ..PopupKind.FieldList.rules() } }

@@ -536,4 +536,4 @@ priv fn ComboboxRule.selection(r: ComboboxRule) -> SelectionRule { SelectionRule
 
 priv fn ComboboxRule.list(r: ComboboxRule) -> ListRule { ListRule { keys: RovingRule { loops: r.loops, page: 10 }, select: r.selection(), field: true, mac: r.mac } }
 
-priv fn ComboboxRule.popup(r: ComboboxRule) -> PopupRules { PopupRules { focus_out: true, takes_focus: r.inside, closable: r.closable, ..PopupKind.List.rules() } }
+priv fn ComboboxRule.popup(r: ComboboxRule) -> PopupRules { PopupRules { takes_focus: r.inside, closable: r.closable, ..PopupKind.FieldList.rules() } }
