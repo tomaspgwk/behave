@@ -1,0 +1,520 @@
+/// A menu with submenus, of a button or of an area: the entries with the highlight, the way of the
+/// pointer to a submenu, and what closes. The entries of all the levels are one list.
+namespace behave
+
+@derive(Eq, std.Show, Copy)
+pub enum MenuKind {
+    /// It runs, and the menu closes.
+    Action
+    /// It changes its value, and the menu stays.
+    Check { on: Checked }
+    Radio { on: bool }
+    /// It opens the entries that have it as `parent`.
+    Sub
+}
+
+@derive(Eq, std.Show)
+pub struct MenuItem {
+    pub entry: Entry = Entry {}
+    /// The entry that opens the submenu where this one is. None: it is in the menu.
+    pub parent: Option<u64> = .None
+    pub kind: MenuKind = .Action
+    /// Whether the menu stays open after its use, when it is not as its kind says.
+    pub stays: Option<bool> = .None
+}
+
+@derive(Eq, std.Show, Copy)
+pub struct MenuRule {
+    pub loops: bool = true
+    /// How long the pointer rests on an entry before its submenu opens.
+    pub delay_ms: u64 = 100
+    pub rtl: bool = false
+    /// A submenu shows in the place of its parent, below its entry, which goes back.
+    pub sheet: bool = false
+    /// See `PopupRules.closable`.
+    pub closable: bool = true
+}
+
+/// An open level: the entry that opened it, and the one with the highlight.
+@derive(Eq, std.Hash, std.Show, Copy)
+pub struct MenuLevel { pub of: Option<u64> = .None, pub at: Option<u64> = .None }
+
+/// Where the pointer is: a level, and an entry of it or a space between two.
+@derive(Eq, std.Hash, std.Show, Copy)
+pub struct MenuSpot { pub level: u64, pub item: Option<u64> }
+
+@derive(Eq, std.Show, Copy)
+pub struct MenuWait { pub at_ms: u64, pub item: u64 }
+
+@derive(Eq, std.Show)
+pub struct Menu {
+    /// The button or the area that opened it, and where it is.
+    pub popup: Popup = Popup {}
+    /// The open levels, the menu first. They stay after the close, while the menu goes away.
+    pub path: Vec<MenuLevel> = []
+    /// The level that gets the keys.
+    pub focus: u64 = 0
+    pub typeahead: Typeahead = Typeahead {}
+    /// The submenu that opens if the pointer rests.
+    pub wait: Option<MenuWait> = .None
+    pub safe: SafeArea = SafeArea {}
+    pub over: Option<MenuSpot> = .None
+    pub pointer: Option<Spot> = .None
+    /// When the hand opened the menu, while the button of the mouse is down.
+    pub press: Option<u64> = .None
+    /// How many times it opened. A task of an entry closes the menu at its end only when this is still
+    /// the same.
+    pub turn: u64 = 0
+}
+
+/// Which entry has the highlight when the menu opens.
+@derive(Eq, std.Show, Copy)
+pub enum MenuEnd { None, First, Last }
+
+@derive(Eq, std.Show)
+pub enum MenuEvent {
+    /// The button `from` has the focus, and is at `area`.
+    Near { from: str, area: Area }
+    /// A click of a key or of a screen reader on a button.
+    Click { from: str }
+    /// The hand goes down on a button: it opens the menu, or closes it. Then it can go to an entry.
+    Press { from: str, area: Area }
+    /// The hand leaves that press. `out`: it is not on the button and not on the menu.
+    Release { item: Option<u64>, out: bool }
+    /// Opens the menu, or moves it to another control. For an area, `area` is the pointer, without a size.
+    Open { from: str, area: Area, by: PopupBy, end: MenuEnd }
+    /// Where the pointer is, in the window. `sub` is the panel of the level after it.
+    Point { on: Option<MenuSpot>, at: Spot, sub: Area }
+    /// A click on an entry.
+    Use { item: u64 }
+    Go { step: RovingStep }
+    /// The arrow to a submenu, and the arrow back.
+    In
+    Out
+    Enter
+    Space
+    Type { text: str }
+    Tab
+    Escape
+    Close { why: PopupWhy }
+    /// It is time to do what waits: see `Menu.wakes_at`.
+    Tick
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum MenuDone {
+    Nothing
+    /// Give the focus to the node of the menu.
+    Opened
+    /// Another control has the open menu.
+    Moved
+    /// Put this entry in view.
+    Show { at: u64 }
+    /// Run this entry, or change its value. `closed`: the menu closed, thus give the focus back to its
+    /// control, if the entry does not take it.
+    Used { at: u64, closed: bool }
+    Closed { why: PopupWhy, focus: bool }
+    Refused { why: PopupWhy }
+    /// An arrow to the side that no submenu used. A menu bar goes to the next menu.
+    Side { ahead: bool }
+}
+
+/// How long the hand holds a press on a button before its release uses an entry.
+priv const MENU_HOLD_MS: u64 = 200
+
+/// The place of a submenu beside its entry, for `place_beside`. `pad` is the space above its first entry.
+pub fn menu_beside(pad: f32) -> PlaceWant { PlaceWant { side: .End, gap: 0.0, shift: -pad } }
+
+/// The entries of a level, in their order.
+pub fn menu_level(items: [MenuItem], of: Option<u64>) -> Vec<u64> { [i for i in 0..items.len() if items[i].parent == of] }
+
+pub fn Menu.hear(mut s: Menu, event: MenuEvent, items: [MenuItem], rule: MenuRule, now_ms: u64) -> MenuDone {
+    match event {
+        .Near { from, area } => {
+            let _ = s.popup.hear(.Focus { from: from.clone(), area }, rule.popup(), now_ms)
+            return .Nothing
+        }
+        .Click(from) => return if s.popup.shows(from) { s.shut(.Control, rule, now_ms) } else { s.start(from, s.popup.place_of(from), .Key, .First, items, rule, now_ms) }
+        .Press { from, area } => {
+            if s.popup.shows(from) { return s.shut(.Control, rule, now_ms) }
+            let done = s.start(from, area, .Press, .None, items, rule, now_ms)
+            s.press = .Some(now_ms)
+            return done
+        }
+        .Open { from, area, by, end } => return s.start(from, area, by, end, items, rule, now_ms)
+        _ => {}
+    }
+    if !s.popup.open { return .Nothing }
+    match event {
+        .Release { item, out } => {
+            // A click only opens the menu, also when the menu covers the button.
+            if now_ms < (std.mem.replace(mut s.press, .None) ?? return .Nothing) + MENU_HOLD_MS { return .Nothing }
+            if item is .Some(i) { return if items[i].kind is .Sub { .Nothing } else { s.use_item(i, false, items, rule, now_ms) } }
+            if out { s.shut(.PressOut, rule, now_ms) } else { .Nothing }
+        }
+        .Point { on, at, sub } => {
+            s.point(on, at, sub, items, rule, now_ms)
+            .Nothing
+        }
+        .Use(item) => s.use_item(item, false, items, rule, now_ms)
+        .Go(step) => {
+            let all = menu_level(items, s.path[s.focus].of)
+            let to = open_step(all.len(), list_place(all, s.path[s.focus].at), step, RovingRule { loops: rule.loops, skip_off: false }, { _ => true }) ?? return .Nothing
+            s.light(s.focus, all[to])
+            .Show(all[to])
+        }
+        .In => {
+            let .Some(i) = s.path[s.focus].at else { return .Side(true) }
+            if !(items[i].kind is .Sub) || items[i].entry.off { return .Side(true) }
+            s.enter(s.focus, i, true, items)
+        }
+        .Out => if s.focus == 0 { .Side(false) } else { s.back() }
+        .Escape => {
+            // A submenu that the pointer opened closes before the level with the keys.
+            if s.path.len() > s.focus + 1 {
+                s.fold(s.focus + 1)
+                return .Nothing
+            }
+            if s.focus > 0 { s.back() } else { s.shut(.Escape, rule, now_ms) }
+        }
+        .Enter => if s.path[s.focus].at is .Some(i) { s.use_item(i, true, items, rule, now_ms) } else { .Nothing }
+        .Space => {
+            if s.typeahead.active(now_ms) {
+                let done = s.typed(" ", items, now_ms)
+                if !(done is .Nothing) { return done }
+                s.typeahead.stop()
+            }
+            if s.path[s.focus].at is .Some(i) { s.use_item(i, true, items, rule, now_ms) } else { .Nothing }
+        }
+        .Type(text) => s.typed(text, items, now_ms)
+        .Tab => s.closed(s.popup.hear(.Tab, rule.popup(), now_ms))
+        .Close(why) => s.shut(why, rule, now_ms)
+        .Tick => {
+            if s.wait is .Some(w) && now_ms >= w.at_ms {
+                s.wait = .None
+                let l = s.level_of(items[w.item].parent) ?? return .Nothing
+                if s.path[l].at == .Some(w.item) && !items[w.item].entry.off { let _ = s.enter(l, w.item, false, items) }
+            }
+            if s.safe.wakes_at() is .Some(at) && now_ms >= at {
+                s.safe.stop()
+                if s.over is .Some(o) && o.item is .Some(i) { s.hover(o.level, i, items, rule, now_ms) }
+            }
+            .Nothing
+        }
+        _ => .Nothing
+    }
+}
+
+/// When the state needs a `Tick`.
+pub fn Menu.wakes_at(s: Menu) -> Option<u64> {
+    let rest: Option<u64> = if s.over is .Some(o) && o.item is .Some(_) { s.safe.wakes_at() } else { .None }
+    let .Some(w) = s.wait else { return rest }
+    .Some(if rest is .Some(at) { std.num.min(at, w.at_ms) } else { w.at_ms })
+}
+
+/// The entry with the highlight in a level.
+pub fn Menu.lit(s: Menu, level: u64) -> Option<u64> { if level < s.path.len() { s.path[level].at } else { .None } }
+
+/// Follows the entries after the list changes. `place` says where an entry is now. A submenu whose
+/// entry is gone closes.
+pub fn Menu.relist(mut s: Menu, place: |u64| -> Option<u64>) {
+    let kept: Vec<MenuLevel> = []
+    for l in s.path {
+        let of: Option<u64> = if l.of is .Some(i) { place(i) } else { .None }
+        if l.of is .Some(_) && of is .None { break }
+        kept.push(MenuLevel { of, at: if l.at is .Some(i) { place(i) } else { .None } })
+    }
+    s.focus = std.num.min(s.focus, kept.len().saturating_sub(1))
+    s.path = move kept
+    s.wait = .None
+    s.over = .None
+    s.safe.stop()
+}
+
+/// A control that stays in use while the menu is open: a press on it takes the open menu.
+@derive(Eq, std.Show)
+pub struct MenuButton {
+    pub from: str
+    /// Where it is in the window.
+    pub area: Area
+    /// It opens the menu at the pointer, with the right button.
+    pub context: bool = false
+}
+
+/// Puts an open menu on the node just closed, which covers the window, has the panels in it and gets
+/// the focus. `panels` has the areas of the levels of `Menu.path` in the window, and `at` is the entry
+/// at a place of the panel of a level.
+pub fn on_menu<Msg>(mut v: ui.View<Msg>, s: Menu, buttons: [MenuButton], rule: MenuRule, panels: [Area], at: |u64, f32, f32| -> Option<u64>, send: |move MenuEvent| -> Msg) {
+    v.on_input({ move e =>
+        if menu_input(e, s, buttons, rule, panels, at) is .Some(event) { return .Send(send(event)) }
+        menu_rest(e, panels)
+    })
+}
+
+/// Makes the node just closed a button that opens a menu. The hand can go down on it, move to an entry
+/// and leave it there. The other parameters are the ones of `on_menu`.
+pub fn on_menu_button<Msg>(mut v: ui.View<Msg>, s: Menu, from: str, rule: MenuRule, off: bool, panels: [Area], at: |u64, f32, f32| -> Option<u64>, send: |move MenuEvent| -> Msg) {
+    v.describe((if s.popup.shows(from) { ui.EXPANDED } else { 0 }) | (if off { ui.DISABLED } else { 0 }), "")
+    if off { return }
+    v.on_click(send(.Click(from.clone())))
+    v.on_input({ move e =>
+        let area = area_of(e.rect)
+        let event: Option<MenuEvent> = match e.kind {
+            .Down { button: .Left, .. } => .Some(.Press { from: from.clone(), area })
+            .Move | .Up { .. } | .Cancel if s.press is .Some(_) => menu_input(e, s, [MenuButton { from: from.clone(), area }], rule, panels, at)
+            .Focus => .Some(.Near { from: from.clone(), area })
+            .Key { key, .. } => if key is .Down | .Up && e.mods == (ui.Mods {}) { .Some(.Open { from: from.clone(), area, by: .Key, end: if key is .Up { .Last } else { .First } }) } else { .None }
+            _ => .None
+        }
+        if event is .Some(m) { .Send(send(m)) } else { .Pass }
+    })
+}
+
+/// Makes the node just closed an area with a menu: the right button opens it at the pointer, and Shift
+/// with F10 at the area, which then needs the focus.
+pub fn on_menu_area<Msg>(mut v: ui.View<Msg>, from: str, send: |move MenuEvent| -> Msg) {
+    v.on_input_masked(ui.InputMask.of(.Down).with(.Key), { move e =>
+        match e.kind {
+            .Down { button: .Right, .. } => .Send(send(.Open { from: from.clone(), area: Area { x: e.rect.x + e.x, y: e.rect.y + e.y }, by: .Press, end: .None }))
+            .Key { key, .. } => if key == .F(10) && e.mods == (ui.Mods { shift: true }) { .Send(send(.Open { from: from.clone(), area: area_of(e.rect), by: .Key, end: .First })) } else { .Pass }
+            _ => .Pass
+        }
+    })
+}
+
+/// The event of a key in an open menu.
+pub fn menu_key(key: ui.KeyIn, mods: ui.Mods, rtl: bool) -> Option<MenuEvent> {
+    if has_command(mods) { return .None }
+    match key {
+        .Down => .Some(.Go(.Next))
+        .Up => .Some(.Go(.Back))
+        .Home | .PageUp => .Some(.Go(.First))
+        .End | .PageDown => .Some(.Go(.Last))
+        .Right => .Some(if rtl { .Out } else { .In })
+        .Left => .Some(if rtl { .In } else { .Out })
+        .Enter => .Some(.Enter)
+        .Space => .Some(.Space)
+        .Escape => .Some(.Escape)
+        .Tab => .Some(.Tab)
+        _ => .None
+    }
+}
+
+/// Says to a screen reader what the node just closed is: an entry, its value, and its open submenu.
+pub fn describe_menu_item<Msg>(mut v: ui.View<Msg>, item: MenuItem, open: bool, said: str) {
+    match item.kind {
+        .Check(on) => describe_toggle(mut v, item.entry, on, said)
+        .Radio(on) => describe_segment(mut v, item.entry, on)
+        .Action | .Sub => {
+            v.describe_label(item.entry.text)
+            v.describe((if open { ui.EXPANDED } else { 0 }) | (if item.entry.off { ui.DISABLED } else { 0 }), said)
+        }
+    }
+}
+
+/// The event of an input while the menu is open, on its node or on the button that has the press.
+fn menu_input(e: ui.InputEvent, s: Menu, buttons: [MenuButton], rule: MenuRule, panels: [Area], at: |u64, f32, f32| -> Option<u64>) -> Option<MenuEvent> {
+    let p = spot_of(e)
+    let on = menu_spot(p, panels, at)
+    match e.kind {
+        .Move => {
+            let same = on == s.over && if on is .Some(o) && o.item is .Some(_) { s.focus == o.level && s.lit(o.level) == o.item } else { true }
+            if same && s.safe.way is .None { return .None }
+            let level = if s.over is .Some(o) { o.level } else { 0 }
+            .Some(.Point { on, at: p, sub: if level + 1 < panels.len() { panels[level + 1] } else { Area {} } })
+        }
+        .Leave => if s.over is .Some(_) { .Some(.Point { on: .None, at: p, sub: Area {} }) } else { .None }
+        .Down { button, .. } => {
+            if on is .Some(_) { return .None }
+            for b in buttons {
+                if !b.area.holds(p) { continue }
+                if b.context && button is .Right { return .Some(.Open { from: b.from.clone(), area: Area { x: p.x, y: p.y }, by: .Press, end: .None }) }
+                if !b.context && button is .Left { return .Some(.Press { from: b.from.clone(), area: b.area }) }
+            }
+            .Some(.Close(.PressOut))
+        }
+        .Up { .. } => {
+            let item: Option<u64> = if on is .Some(o) { o.item } else { .None }
+            if s.press is .Some(_) {
+                let out = on is .None
+                for b in buttons { if b.area.holds(p) { out = false } }
+                return .Some(.Release { item, out })
+            }
+            if item is .Some(i) { .Some(.Use(i)) } else { .None }
+        }
+        .Cancel => if s.press is .Some(_) { .Some(.Release { item: .None, out: false }) } else { .None }
+        .Key { key, .. } => menu_key(key, e.mods, rule.rtl)
+        .Text(text) => .Some(.Type(text.clone()))
+        _ => .None
+    }
+}
+
+/// What the node of a menu answers to an input that has no event: the page below gets nothing, and a
+/// panel can scroll.
+fn menu_rest<Msg>(e: ui.InputEvent, panels: [Area]) -> ui.Reply<Msg> {
+    match e.kind {
+        .Down { .. } | .Move | .Up { .. } => .Take
+        .Wheel { .. } => if menu_spot(spot_of(e), panels, { _, _, _ => .None }) is .Some(_) { .Pass } else { .Take }
+        _ => .Pass
+    }
+}
+
+/// The last panel is above the others.
+fn menu_spot(p: Spot, panels: [Area], at: |u64, f32, f32| -> Option<u64>) -> Option<MenuSpot> {
+    for k in 0..panels.len() {
+        let level = panels.len() - 1 - k
+        if panels[level].holds(p) { return .Some(MenuSpot { level, item: at(level, p.x - panels[level].x, p.y - panels[level].y) }) }
+    }
+    .None
+}
+
+priv fn MenuRule.popup(r: MenuRule) -> PopupRules { PopupRules { closable: r.closable, ..PopupKind.Menu.rules() } }
+
+priv fn Menu.start(mut s: Menu, from: str, area: Area, by: PopupBy, end: MenuEnd, items: [MenuItem], rule: MenuRule, now_ms: u64) -> MenuDone {
+    let done = s.popup.hear(.Open { from: from.clone(), area }, rule.popup(), now_ms)
+    s.popup.by = by
+    s.rest()
+    let all = menu_level(items, .None)
+    let n = all.len()
+    s.path = [MenuLevel { at: if n == 0 { .None } else { match end { .First => .Some(all[0]), .Last => .Some(all[n - 1]), .None => .None } } }]
+    if done is .Opened(_) {
+        s.turn += 1
+        .Opened
+    } else { .Moved }
+}
+
+priv fn Menu.shut(mut s: Menu, why: PopupWhy, rule: MenuRule, now_ms: u64) -> MenuDone { s.closed(s.popup.hear(.Close(why), rule.popup(), now_ms)) }
+
+priv fn Menu.closed(mut s: Menu, done: PopupDone) -> MenuDone {
+    match done {
+        .Closed { why, focus } => {
+            s.rest()
+            for l in mut s.path { l.at = .None }
+            .Closed { why, focus }
+        }
+        .Refused(why) => .Refused(why)
+        _ => .Nothing
+    }
+}
+
+/// Forgets the pointer, the search and what waits.
+priv fn Menu.rest(mut s: Menu) {
+    s.focus = 0
+    s.typeahead.stop()
+    s.wait = .None
+    s.safe.stop()
+    s.over = .None
+    s.pointer = .None
+    s.press = .None
+}
+
+fn Menu.level_of(s: Menu, of: Option<u64>) -> Option<u64> {
+    for l in 0..s.path.len() { if s.path[l].of == of { return .Some(l) } }
+    .None
+}
+
+/// Closes the levels from `level`.
+priv fn Menu.fold(mut s: Menu, level: u64) {
+    if s.path.len() <= level { return }
+    s.path.truncate(level)
+    s.wait = .None
+    s.safe.stop()
+    s.typeahead.stop()
+}
+
+/// Closes the level with the keys, and goes back to the entry that opened it.
+priv fn Menu.back(mut s: Menu) -> MenuDone {
+    s.fold(s.focus)
+    s.focus -= 1
+    if s.path[s.focus].at is .Some(i) { .Show(i) } else { .Nothing }
+}
+
+/// Gives the highlight and the keys to an entry. The submenu of another entry closes.
+priv fn Menu.light(mut s: Menu, level: u64, item: u64) {
+    if s.path.len() > level + 1 && s.path[level + 1].of != .Some(item) { s.fold(level + 1) }
+    s.path[level].at = .Some(item)
+    s.focus = level
+    s.wait = .None
+}
+
+/// Opens the submenu of an entry. A key goes to its first entry, and the pointer leaves the keys where
+/// they are.
+priv fn Menu.enter(mut s: Menu, level: u64, item: u64, by_key: bool, items: [MenuItem]) -> MenuDone {
+    s.light(level, item)
+    if s.path.len() == level + 1 {
+        s.path.push(MenuLevel { of: .Some(item) })
+        s.typeahead.stop()
+        s.safe.stop()
+    }
+    if !by_key { return .Nothing }
+    let all = menu_level(items, .Some(item))
+    s.focus = level + 1
+    s.path[s.focus].at = if all.is_empty() { .None } else { .Some(all[0]) }
+    if all.is_empty() { .Nothing } else { .Show(all[0]) }
+}
+
+priv fn Menu.use_item(mut s: Menu, item: u64, by_key: bool, items: [MenuItem], rule: MenuRule, now_ms: u64) -> MenuDone {
+    let .Some(level) = s.level_of(items[item].parent) else { return .Nothing }
+    if items[item].entry.off { return .Nothing }
+    if items[item].kind is .Sub {
+        if rule.sheet && !by_key && s.path.len() > level + 1 && s.path[level + 1].of == .Some(item) {
+            s.fold(level + 1)
+            s.light(level, item)
+            return .Nothing
+        }
+        return s.enter(level, item, by_key, items)
+    }
+    if items[item].stays ?? !(items[item].kind is .Action) {
+        s.light(level, item)
+        return .Used { at: item, closed: false }
+    }
+    let _ = s.shut(.Button, rule, now_ms)
+    .Used { at: item, closed: true }
+}
+
+/// Searches in the submenu that the pointer opened, or in the level with the keys.
+priv fn Menu.typed(mut s: Menu, text: str, items: [MenuItem], now_ms: u64) -> MenuDone {
+    let level = std.num.min(s.focus + 1, s.path.len() - 1)
+    // An entry that is off can have the highlight, thus the search finds it too.
+    let entries = [Entry { text: i.entry.text.clone() } for i in items]
+    let found = s.typeahead.hear_in(text, entries, menu_level(items, s.path[level].of), s.path[level].at, now_ms) ?? return .Nothing
+    s.light(level, found)
+    .Show(found)
+}
+
+priv fn Menu.point(mut s: Menu, on: Option<MenuSpot>, at: Spot, sub: Area, items: [MenuItem], rule: MenuRule, now_ms: u64) {
+    let still = s.pointer == .Some(at)
+    let before = s.pointer ?? at
+    s.pointer = .Some(at)
+    // The entries moved below a pointer that rests.
+    if still && s.path[s.focus].at is .Some(_) { return }
+    let was = s.over
+    s.over = if on is .Some(o) && o.level < s.path.len() { on } else { .None }
+    if was is .Some(w) {
+        let left = s.over != was
+        if left && w.item is .Some(i) {
+            if s.path.len() > w.level + 1 && s.path[w.level + 1].of == .Some(i) { s.safe.start(before.x, before.y, sub, true, now_ms) } else if s.wait is .Some(p) && p.item == i { s.wait = .None }
+        }
+        // The last level has no submenu that keeps its highlight.
+        let out = if s.over is .Some(o) { o.level != w.level } else { true }
+        if out && w.level + 1 == s.path.len() {
+            s.path[w.level].at = .None
+            if s.over is .None { s.focus = w.level }
+        }
+        if s.over is .Some(o) && o.level > w.level { s.safe.stop() }
+    }
+    if s.over is .Some(o) && o.item is .Some(i) {
+        let away = s.path.len() > o.level + 1 && s.path[o.level + 1].of != .Some(i)
+        if away && s.safe.ignores(at.x, at.y, now_ms) { return }
+        if away || !(s.over == was) || s.path[o.level].at != .Some(i) || s.focus != o.level { s.hover(o.level, i, items, rule, now_ms) }
+    }
+}
+
+/// The pointer is on an entry, and not on its way to a submenu.
+priv fn Menu.hover(mut s: Menu, level: u64, item: u64, items: [MenuItem], rule: MenuRule, now_ms: u64) {
+    if level >= s.path.len() { return }
+    s.safe.stop()
+    s.light(level, item)
+    let opens = items[item].kind is .Sub && !items[item].entry.off && !rule.sheet
+    if opens && s.path.len() == level + 1 { s.wait = .Some(MenuWait { at_ms: now_ms + rule.delay_ms, item }) }
+}

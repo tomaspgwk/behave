@@ -1,0 +1,512 @@
+namespace behave
+
+priv const MENU_UNDO: u64 = 0
+priv const MENU_REDO: u64 = 1
+priv const MENU_FIND: u64 = 2
+priv const MENU_WRAP: u64 = 3
+priv const MENU_NEXT: u64 = 5
+priv const MENU_PREVIOUS: u64 = 6
+priv const MENU_MORE: u64 = 7
+priv const MENU_REGEX: u64 = 8
+
+/// Undo, Redo (off), Find with Next, Previous and More with Regex, Wrap and Ruler.
+fn edit_menu() -> Vec<MenuItem> {
+    [
+        MenuItem { entry: Entry { text: "Undo" } }
+        MenuItem { entry: Entry { text: "Redo", off: true } }
+        MenuItem { entry: Entry { text: "Find" }, kind: .Sub }
+        MenuItem { entry: Entry { text: "Wrap" }, kind: .Check(.Off) }
+        MenuItem { entry: Entry { text: "Ruler" }, kind: .Radio(true) }
+        MenuItem { entry: Entry { text: "Next" }, parent: .Some(MENU_FIND) }
+        MenuItem { entry: Entry { text: "Previous" }, parent: .Some(MENU_FIND) }
+        MenuItem { entry: Entry { text: "More" }, parent: .Some(MENU_FIND), kind: .Sub }
+        MenuItem { entry: Entry { text: "Regex" }, parent: .Some(MENU_MORE) }
+    ]
+}
+
+priv const MENU_BUTTON: Area = Area { x: 0.0, y: 0.0, w: 100.0, h: 30.0 }
+/// The panels, with rows of 20 points.
+priv const MENU_PANEL: Area = Area { x: 0.0, y: 34.0, w: 150.0, h: 100.0 }
+priv const MENU_SUB_PANEL: Area = Area { x: 150.0, y: 74.0, w: 150.0, h: 60.0 }
+
+struct MenuDesk { s: Menu = Menu {}, items: Vec<MenuItem> = edit_menu(), rule: MenuRule = MenuRule {}, now: u64 = 0, last: MenuDone = .Nothing }
+
+fn MenuDesk.does(mut d: MenuDesk, move event: MenuEvent) -> MenuDone {
+    let done = d.s.hear(event, d.items, d.rule, d.now)
+    // The focus that comes back to the button says nothing.
+    if !(event is .Near { .. }) { d.last = done }
+    done
+}
+
+fn MenuDesk.keys(mut d: MenuDesk, keys: [ui.KeyIn]) { for k in keys { if menu_key(k, ui.Mods {}, d.rule.rtl) is .Some(e) { let _ = d.does(e.clone()) } } }
+
+/// The pointer on an entry of a level, or in the space between two.
+fn MenuDesk.over(mut d: MenuDesk, level: u64, item: Option<u64>, x: f32, y: f32) { let _ = d.does(.Point { on: .Some(MenuSpot { level, item }), at: Spot { x, y }, sub: MENU_SUB_PANEL }) }
+
+fn MenuDesk.out(mut d: MenuDesk) { let _ = d.does(.Point { on: .None, at: Spot { x: 700.0, y: 500.0 }, sub: MENU_SUB_PANEL }) }
+
+/// Goes to the time of the next `Tick`, and does it.
+fn MenuDesk.waits(mut d: MenuDesk) {
+    d.now = d.s.wakes_at() ?? d.now
+    let _ = d.does(.Tick)
+}
+
+fn MenuDesk.open_now(d: MenuDesk) -> Vec<Option<u64>> { if d.s.popup.open { [l.at for l in d.s.path] } else { [] } }
+
+priv fn menu_desk(end: MenuEnd) -> MenuDesk {
+    let d = MenuDesk {}
+    let _ = d.does(.Open { from: "edit", area: MENU_BUTTON, by: if end is .None { .Press } else { .Key }, end })
+    d
+}
+
+/// The pointer opened the submenu Find.
+priv fn menu_hovered() -> MenuDesk {
+    let d = menu_desk(.None)
+    d.over(0, .Some(MENU_FIND), 100.0, 84.0)
+    d.waits()
+    d
+}
+
+test "a menu opens at its first or its last entry with the keys, and without a highlight with a press" {
+    // Act
+    let all = [menu_desk(e) for e in [MenuEnd.First, .Last, .None]]
+    // Assert
+    assert [d.open_now() for d in all] == [[Option.Some(MENU_UNDO)], [Option.Some(4u64)], [Option<u64>.None]] && all[0].last is .Opened && all[0].s.popup.control == MENU_BUTTON
+}
+
+test "the arrows go to each entry, also to one that is off, and around the ends" {
+    // Arrange
+    let (d, stops) = (menu_desk(.First), menu_desk(.First))
+    stops.rule.loops = false
+    // Act
+    d.keys([.Down])
+    let off = d.s.lit(0)
+    d.keys([.Up, .Up])
+    stops.keys([.Up])
+    // Assert
+    assert off == .Some(MENU_REDO) && d.s.lit(0) == .Some(4) && d.last == .Show(4) && stops.s.lit(0) == .Some(MENU_UNDO)
+}
+
+test "Page Up and Page Down go to the ends of a menu" {
+    // Arrange
+    let d = menu_desk(.First)
+    // Act
+    d.keys([.PageDown])
+    let last = d.s.lit(0)
+    d.keys([.PageUp])
+    // Assert
+    assert last == .Some(4) && d.s.lit(0) == .Some(MENU_UNDO)
+}
+
+test "Enter runs an entry and closes the menu, and does nothing on one that is off" {
+    // Arrange
+    let d = menu_desk(.First)
+    // Act
+    d.keys([.Down, .Enter])
+    let off = d.last
+    d.keys([.Up, .Enter])
+    // Assert
+    assert off is .Nothing && d.last == .Used { at: MENU_UNDO, closed: true } && !d.s.popup.open && d.s.lit(0) is .None
+}
+
+test "a check and a radio keep the menu open, and an entry can say another thing" {
+    // Arrange
+    let d = menu_desk(.Last)
+    // Act
+    d.keys([.Enter])
+    let radio = d.last
+    d.keys([.Up, .Space])
+    let check = d.last
+    d.items[MENU_UNDO].stays = .Some(true)
+    d.items[MENU_WRAP].stays = .Some(false)
+    d.keys([.Enter])
+    let closes = d.last
+    let _ = d.does(.Open { from: "edit", area: MENU_BUTTON, by: .Key, end: .First })
+    d.keys([.Enter])
+    // Assert
+    assert radio == .Used { at: 4, closed: false } && check == .Used { at: MENU_WRAP, closed: false } && closes == .Used { at: MENU_WRAP, closed: true } && d.last == .Used { at: MENU_UNDO, closed: false }
+}
+
+test "the arrow to the side opens a submenu at its first entry, and the other one goes back" {
+    // Arrange
+    let d = menu_desk(.First)
+    // Act
+    d.keys([.Down, .Down, .Right])
+    let inside = d.open_now()
+    d.keys([.Left])
+    // Assert
+    assert inside == [Option.Some(MENU_FIND), .Some(MENU_NEXT)] && d.open_now() == [Option.Some(MENU_FIND)] && d.last == .Show(MENU_FIND)
+}
+
+test "in a text from right to left the arrows of a submenu change" {
+    // Arrange
+    let d = menu_desk(.First)
+    d.rule.rtl = true
+    // Act
+    d.keys([.Down, .Down, .Left])
+    let inside = d.open_now().len()
+    d.keys([.Right])
+    // Assert
+    assert inside == 2 && d.open_now().len() == 1
+}
+
+test "an arrow that no submenu uses is for the menu bar" {
+    // Arrange
+    let d = menu_desk(.First)
+    // Act
+    d.keys([.Right])
+    let ahead = d.last
+    d.keys([.Left])
+    // Assert
+    assert ahead == .Side(true) && d.last == .Side(false) && d.s.popup.open
+}
+
+test "the Escape closes one level at a time" {
+    // Arrange
+    let d = menu_desk(.First)
+    d.keys([.Down, .Down, .Right, .End, .Right])
+    let deep = d.open_now()
+    // Act
+    d.keys([.Escape])
+    let two = d.open_now()
+    d.keys([.Escape, .Escape])
+    // Assert
+    assert deep == [Option.Some(MENU_FIND), .Some(MENU_MORE), .Some(MENU_REGEX)] && two == [Option.Some(MENU_FIND), .Some(MENU_MORE)] && d.last == .Closed { why: .Escape, focus: true }
+}
+
+test "an entry of a submenu closes all the levels, and so does Tab" {
+    // Arrange
+    let (d, tab) = (menu_desk(.First), menu_desk(.First))
+    // Act
+    d.keys([.Down, .Down, .Enter, .Enter])
+    tab.keys([.Down, .Down, .Enter, .Tab])
+    // Assert
+    assert d.last == .Used { at: MENU_NEXT, closed: true } && tab.last == .Closed { why: .FocusOut, focus: true } && !tab.s.popup.open
+}
+
+test "the letters find an entry, also one that is off, and Space can be one of them" {
+    // Arrange
+    let d = menu_desk(.First)
+    d.items[MENU_WRAP].entry.text = "Re wrap"
+    // Act
+    let _ = d.does(.Type("r"))
+    let off = d.s.lit(0)
+    let _ = d.does(.Type("e"))
+    d.keys([.Space])
+    let again = d.s.lit(0)
+    d.now = 2000
+    d.keys([.Space])
+    // Assert
+    assert off == .Some(MENU_REDO) && again == .Some(MENU_WRAP) && d.last == .Used { at: MENU_WRAP, closed: false }
+}
+
+test "a menu that opens again starts a new search" {
+    // Arrange
+    let d = menu_desk(.First)
+    let _ = d.does(.Type("w"))
+    d.keys([.Escape])
+    // Act
+    let _ = d.does(.Open { from: "edit", area: MENU_BUTTON, by: .Key, end: .First })
+    let _ = d.does(.Type("r"))
+    // Assert
+    assert d.s.lit(0) == .Some(MENU_REDO)
+}
+
+test "a submenu opens when the pointer rests on its entry, and the keys stay on the entry" {
+    // Arrange
+    let d = menu_desk(.None)
+    // Act
+    d.over(0, .Some(MENU_FIND), 20.0, 80.0)
+    let waits = d.s.wakes_at()
+    d.now = 99
+    let _ = d.does(.Tick)
+    let early = d.open_now().len()
+    d.waits()
+    // Assert
+    assert waits == .Some(100) && early == 1 && d.open_now() == [Option.Some(MENU_FIND), .None] && d.s.focus == 0 && d.s.wakes_at() is .None
+}
+
+test "the pointer that leaves the entry before the wait opens nothing" {
+    // Arrange
+    let (gap, out) = (menu_desk(.None), menu_desk(.None))
+    // Act
+    gap.over(0, .Some(MENU_FIND), 20.0, 80.0)
+    gap.over(0, .None, 20.0, 95.0)
+    out.over(0, .Some(MENU_FIND), 20.0, 80.0)
+    out.out()
+    // Assert
+    assert gap.s.wakes_at() is .None && gap.s.lit(0) == .Some(MENU_FIND) && out.s.wakes_at() is .None && out.s.lit(0) is .None
+}
+
+test "the pointer goes over other entries on its way to a submenu" {
+    // Arrange
+    let d = menu_hovered()
+    // Act
+    d.over(0, .Some(MENU_WRAP), 120.0, 95.0)
+    let first = d.open_now()
+    d.over(0, .Some(MENU_WRAP), 140.0, 105.0)
+    d.over(1, .Some(MENU_PREVIOUS), 160.0, 105.0)
+    // Assert
+    assert first == [Option.Some(MENU_FIND), .None] && d.open_now() == [Option.Some(MENU_FIND), .Some(MENU_PREVIOUS)] && d.s.focus == 1 && d.s.wakes_at() is .None
+}
+
+test "the pointer that rests on the way to a submenu takes the entry below it" {
+    // Arrange
+    let d = menu_hovered()
+    d.over(0, .Some(MENU_WRAP), 120.0, 95.0)
+    // Act
+    let wakes = d.s.wakes_at()
+    d.waits()
+    // Assert
+    assert wakes == .Some(200) && d.open_now() == [Option.Some(MENU_WRAP)] && d.s.wakes_at() is .None
+}
+
+test "the pointer that goes away from a submenu closes it at once" {
+    // Arrange
+    let d = menu_hovered()
+    // Act
+    d.over(0, .Some(MENU_REDO), 60.0, 65.0)
+    // Assert
+    assert d.open_now() == [Option.Some(MENU_REDO)]
+}
+
+test "the pointer that goes back to the entry keeps its submenu open" {
+    // Arrange
+    let d = menu_hovered()
+    d.over(1, .Some(MENU_NEXT), 160.0, 84.0)
+    // Act
+    d.over(0, .Some(MENU_FIND), 140.0, 84.0)
+    // Assert
+    assert d.open_now() == [Option.Some(MENU_FIND), .None] && d.s.focus == 0
+}
+
+test "the keys work in a submenu that the pointer opened" {
+    // Arrange
+    let (d, typed, escape) = (menu_hovered(), menu_hovered(), menu_hovered())
+    // Act
+    d.keys([.Right])
+    let _ = typed.does(.Type("p"))
+    escape.keys([.Escape])
+    // Assert
+    assert d.open_now() == [Option.Some(MENU_FIND), .Some(MENU_NEXT)] && typed.open_now() == [Option.Some(MENU_FIND), .Some(MENU_PREVIOUS)] && typed.s.focus == 1
+    assert escape.open_now() == [Option.Some(MENU_FIND)] && escape.last is .Nothing
+}
+
+test "a click opens a submenu without its first entry, and an Escape before the wait keeps it closed" {
+    // Arrange
+    let d = menu_desk(.None)
+    d.over(0, .Some(MENU_FIND), 20.0, 80.0)
+    // Act
+    let _ = d.does(.Use(MENU_FIND))
+    let opened = d.open_now()
+    d.keys([.Escape])
+    // Assert
+    assert opened == [Option.Some(MENU_FIND), .None] && d.open_now() == [Option.Some(MENU_FIND)] && d.s.wakes_at() is .None
+}
+
+test "a submenu that is off never opens" {
+    // Arrange
+    let d = menu_desk(.None)
+    d.items[MENU_FIND].entry.off = true
+    // Act
+    d.over(0, .Some(MENU_FIND), 20.0, 80.0)
+    let waits = d.s.wakes_at()
+    let _ = d.does(.Use(MENU_FIND))
+    d.keys([.Right, .Enter])
+    // Assert
+    assert waits is .None && d.open_now() == [Option.Some(MENU_FIND)]
+}
+
+test "a pointer that does not move does not take the highlight from the keys" {
+    // Arrange
+    let d = menu_desk(.None)
+    d.over(0, .Some(MENU_UNDO), 20.0, 40.0)
+    d.keys([.Down, .Down])
+    // Act
+    d.over(0, .Some(MENU_REDO), 20.0, 40.0)
+    let still = d.s.lit(0)
+    d.over(0, .Some(MENU_REDO), 20.0, 41.0)
+    // Assert
+    assert still == .Some(MENU_FIND) && d.s.lit(0) == .Some(MENU_REDO)
+}
+
+test "the hand that goes from the button to an entry uses it, and out of the menu closes it, but a click does not" {
+    // Arrange
+    let d = MenuDesk {}
+    let _ = d.does(.Press { from: "edit", area: MENU_BUTTON })
+    d.now = 50
+    // Act
+    let quick = d.does(.Release { item: .Some(MENU_UNDO), out: false })
+    let _ = d.does(.Press { from: "edit", area: MENU_BUTTON })
+    let closed = d.s.popup.open
+    let _ = d.does(.Press { from: "edit", area: MENU_BUTTON })
+    d.now = 300
+    let on_sub = d.does(.Release { item: .Some(MENU_FIND), out: false })
+    let _ = d.does(.Close(.Code))
+    let _ = d.does(.Press { from: "edit", area: MENU_BUTTON })
+    d.now = 600
+    let used = d.does(.Release { item: .Some(MENU_UNDO), out: false })
+    let _ = d.does(.Press { from: "edit", area: MENU_BUTTON })
+    d.now = 900
+    let out = d.does(.Release { item: .None, out: true })
+    // Assert
+    assert quick is .Nothing && !closed && on_sub is .Nothing && used == .Used { at: MENU_UNDO, closed: true } && out == .Closed { why: .PressOut, focus: true }
+}
+
+test "another control takes the open menu, which starts again" {
+    // Arrange
+    let d = menu_desk(.First)
+    d.keys([.Down, .Down, .Right])
+    // Act
+    let done = d.does(.Press { from: "row 2", area: Area { x: 0.0, y: 200.0, w: 50.0, h: 20.0 } })
+    // Assert
+    assert done is .Moved && d.s.popup.shows("row 2") && d.open_now() == [Option<u64>.None] && d.s.popup.control.y == 200.0 && d.s.turn == 1
+}
+
+test "a menu that the user cannot close still closes with its entries" {
+    // Arrange
+    let d = menu_desk(.First)
+    d.rule.closable = false
+    // Act
+    let escape = d.does(.Escape)
+    let out = d.does(.Close(.PressOut))
+    d.keys([.Enter])
+    // Assert
+    assert escape == .Refused(.Escape) && out == .Refused(.PressOut) && d.last == .Used { at: MENU_UNDO, closed: true }
+}
+
+test "in a sheet only a press opens a submenu, and a press on its entry goes back" {
+    // Arrange
+    let d = menu_desk(.None)
+    d.rule.sheet = true
+    // Act
+    d.over(0, .Some(MENU_FIND), 20.0, 80.0)
+    let waits = d.s.wakes_at()
+    let _ = d.does(.Use(MENU_FIND))
+    let inside = d.open_now().len()
+    let _ = d.does(.Use(MENU_FIND))
+    // Assert
+    assert waits is .None && inside == 2 && d.open_now() == [Option.Some(MENU_FIND)]
+}
+
+test "a submenu closes when its entry goes away" {
+    // Arrange
+    let d = menu_desk(.First)
+    d.keys([.Down, .Down, .Right, .End, .Right])
+    let moved = d.s.clone()
+    // Act
+    moved.relist({ i => if i == MENU_UNDO { .None } else { .Some(i - 1) } })
+    d.s.relist({ i => if i == MENU_MORE { .None } else { .Some(i) } })
+    // Assert
+    assert moved.path[2] == (MenuLevel { of: .Some(MENU_MORE - 1), at: .Some(MENU_REGEX - 1) }) && moved.focus == 2 && d.open_now() == [Option.Some(MENU_FIND), .None] && d.s.focus == 1
+}
+
+test "a submenu goes beside its entry, and to the other side without space" {
+    // Arrange
+    let view = Area { w: 400.0, h: 300.0 }
+    // Act
+    let right = place_beside(Area { x: 10.0, y: 60.0, w: 150.0, h: 20.0 }, 150.0, 60.0, view, menu_beside(5.0), false)
+    let left = place_beside(Area { x: 200.0, y: 60.0, w: 150.0, h: 20.0 }, 150.0, 60.0, view, menu_beside(5.0), false)
+    let rtl = place_beside(Area { x: 200.0, y: 60.0, w: 150.0, h: 20.0 }, 150.0, 60.0, view, menu_beside(5.0), true)
+    // Assert
+    assert right.area.x == 160.0 && right.area.y == 55.0 && left.area.x == 50.0 && rtl.area.x == 50.0
+}
+
+// Every order of the pointer, the keys and the time
+
+@derive(Eq, std.Show)
+priv struct MenuWorld { s: Menu, now: u64, turns: u64, wrong: str }
+
+impl std.Hash for MenuWorld { fn hash(w: Self) -> u64 { shown_hash(w) } }
+
+@derive(Eq, std.Show, Copy)
+priv enum MenuAct { Press, Over { item: u64 }, Gap, Out, Use { item: u64 }, Down, In, Back, Escape, Enter, Letter, Tab, Wait }
+
+priv struct MenuModel { turns: u64 = 8, sheet: bool = false, forget_fold: bool = false }
+
+/// Find with Next, and Wrap.
+priv fn menu_short() -> Vec<MenuItem> { [MenuItem { entry: Entry { text: "Find" }, kind: .Sub }, MenuItem { entry: Entry { text: "Wrap", off: true } }, MenuItem { entry: Entry { text: "Next" }, parent: .Some(0), kind: .Sub }, MenuItem { entry: Entry { text: "Now" }, parent: .Some(2) }] }
+
+/// Where the pointer is for each entry: Wrap is on the way from Find to its submenu.
+priv const MENU_SHORT_AT: [Spot; 4] = [Spot { x: 100.0, y: 44.0 }, Spot { x: 120.0, y: 60.0 }, Spot { x: 160.0, y: 60.0 }, Spot { x: 320.0, y: 60.0 }]
+
+impl verify.Named<MenuAct> for MenuModel { fn action_name(_m: Self, a: MenuAct) -> str { std.text.show(a) } }
+
+impl verify.Model<MenuWorld, MenuAct> for MenuModel {
+    fn init(m: Self, mut out: Vec<MenuWorld>) { out.push(MenuWorld { s: Menu {}, now: 0, turns: m.turns, wrong: "" }) }
+
+    fn actions(_m: Self, w: MenuWorld, mut out: Vec<MenuAct>) {
+        if w.turns == 0 { return }
+        out.push(.Press)
+        if !w.s.popup.open { return }
+        let items = menu_short()
+        for i in 0..items.len() { if w.s.level_of(items[i].parent) is .Some(_) { out.push(.Over(i)) } }
+        if w.s.over is .Some(o) && o.item is .Some(i) { out.push(.Use(i)) }
+        for a in [MenuAct.Gap, .Out, .Down, .In, .Back, .Escape, .Enter, .Letter, .Tab] { out.push(a) }
+        if w.s.wakes_at() is .Some(_) { out.push(.Wait) }
+    }
+
+    fn step(m: Self, old: MenuWorld, a: MenuAct) -> Option<MenuWorld> {
+        let items = menu_short()
+        let w = old.clone()
+        w.turns -= 1
+        w.wrong = ""
+        w.now = if a is .Wait { old.s.wakes_at() ?? old.now } else { old.now }
+        let sub = Area { x: 150.0, y: 30.0, w: 150.0, h: 60.0 }
+        let event: MenuEvent = match a {
+            .Press => .Press { from: "find", area: MENU_BUTTON }
+            .Over(i) => .Point { on: .Some(MenuSpot { level: old.s.level_of(items[i].parent) ?? 0, item: .Some(i) }), at: MENU_SHORT_AT[i], sub }
+            .Gap => .Point { on: .Some(MenuSpot { level: 0, item: .None }), at: Spot { x: 10.0, y: 70.0 }, sub }
+            .Out => .Point { on: .None, at: Spot { x: 700.0, y: 500.0 }, sub }
+            .Use(item) => .Use(item)
+            .Down => .Go(.Next)
+            .In => .In
+            .Back => .Out
+            .Escape => .Escape
+            .Enter => .Enter
+            .Letter => .Type("n")
+            .Tab => .Tab
+            .Wait => .Tick
+        }
+        let done = w.s.hear(event, items, MenuRule { sheet: m.sheet }, w.now)
+        if m.forget_fold && a is .Down && old.s.path.len() > 1 { w.s.path = [if l == old.s.focus { w.s.path[l] } else { old.s.path[l] } for l in 0..old.s.path.len()] }
+        // The times that have passed do not matter.
+        if w.s.press is .Some(_) { w.s.press = .None }
+        if done is .Used { at, .. } && (items[at].entry.off || items[at].kind is .Sub) { w.wrong = "only_an_entry_that_runs_is_used" }
+        if a is .Escape && old.s.popup.open && w.s.popup.open && w.s.path.len() >= old.s.path.len() { w.wrong = "the_escape_closes_a_level" }
+        if (done is .Closed { .. } || done is .Used { closed: true, .. }) != (old.s.popup.open && !w.s.popup.open) { w.wrong = "the_answer_says_each_close" }
+        if a is .Wait && w.s.wakes_at() is .Some(at) && at <= w.now { w.wrong = "the_time_goes_on" }
+        .Some(w)
+    }
+
+    fn check(_m: Self, w: MenuWorld, mut out: Vec<verify.FailureId>) {
+        must(w.wrong.is_empty(), w.wrong, mut out)
+        if !w.s.popup.open {
+            must(w.s.wakes_at() is .None && w.s.over is .None, "a_closed_menu_waits_for_nothing", mut out)
+            return
+        }
+        let items = menu_short()
+        must(w.s.focus < w.s.path.len(), "the_keys_are_in_an_open_level", mut out)
+        for l in 0..w.s.path.len() {
+            let level = w.s.path[l]
+            if l > 0 { must(level.of is .Some(i) && !items[i].entry.off && w.s.path[l - 1].at == .Some(i), "each_submenu_has_its_entry_with_the_highlight", mut out) }
+            if level.at is .Some(i) { must(items[i].parent == level.of, "the_highlight_is_in_its_level", mut out) }
+        }
+        if w.s.wait is .Some(p) { must(w.s.path[w.s.path.len() - 1].at == .Some(p.item), "only_the_last_highlight_waits", mut out) }
+    }
+}
+
+test "model: in every order of events each open submenu has its entry" {
+    let space = verify.spec<MenuModel, MenuWorld, MenuAct>(MenuModel {}).explore(.{ name: "menu", deadlock: false })
+    assert space.states_len() > 1000
+}
+
+test "model: a menu in a sheet opens and closes one level at a time" {
+    let space = verify.spec<MenuModel, MenuWorld, MenuAct>(MenuModel { sheet: true }).explore(.{ name: "menu", deadlock: false })
+    assert space.states_len() > 500
+}
+
+test "model: the check finds a submenu that stays when the highlight goes away" {
+    let proof = verify.spec<MenuModel, MenuWorld, MenuAct>(MenuModel { forget_fold: true, turns: 5 }).try_explore(.{ name: "menu", deadlock: false }).verdict
+    verify.breaks("the_submenu_stays", proof, op: .Some("state")).assert_caught()
+}
