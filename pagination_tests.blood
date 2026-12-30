@@ -1,0 +1,64 @@
+namespace behave
+
+priv fn shown(items: Vec<PageItem>) -> str {
+    let out: Vec<str> = [match i { .Page { page } => "$page", .GapBefore => "<", .GapAfter => ">" } for i in items]
+    std.text.join(out, " ")
+}
+
+test "a line shows all the pages when they fit, and gaps when they do not" {
+    // Arrange
+    // Act
+    let seen = [shown(page_range(1, 0, 1, 1)), shown(page_range(1, 1, 1, 1)), shown(page_range(4, 7, 1, 1)), shown(page_range(1, 8, 1, 1)), shown(page_range(5, 10, 1, 1)), shown(page_range(4, 10, 1, 1)), shown(page_range(10, 10, 1, 1)), shown(page_range(99, 10, 1, 1)), shown(page_range(0, 10, 1, 1))]
+    // Assert
+    assert seen == ["", "1", "1 2 3 4 5 6 7", "1 2 3 4 5 > 8", "1 < 4 5 6 > 10", "1 2 3 4 5 > 10", "1 < 6 7 8 9 10", "1 < 6 7 8 9 10", "1 2 3 4 5 > 10"]
+}
+
+test "a line can show more pages around the current one and at its ends" {
+    // Arrange
+    // Act
+    let seen = [shown(page_range(10, 20, 2, 1)), shown(page_range(10, 20, 1, 2)), shown(page_range(10, 20, 0, 0)), shown(page_range(1, 20, 0, 0)), shown(page_range(500000, 1000000, 1, 1))]
+    // Assert
+    assert seen == ["1 < 8 9 10 11 12 > 20", "1 2 < 9 10 11 > 19 20", "< 10 >", "1 2 >", "1 < 499999 500000 500001 > 1000000"]
+}
+
+test "each line has the same length, its pages in order, and the current one" {
+    // Arrange
+    let good = true
+    for count in 1..26u64 {
+        for around in 0..4u64 {
+            for ends in 0..4u64 {
+                let long = page_range(1, count, around, ends).len()
+                for page in 1..count + 1 {
+                    // Act
+                    let items = page_range(page, count, around, ends)
+                    // Assert
+                    let last: u64 = 0
+                    let gap = false
+                    let current = false
+                    for i in items {
+                        if i is .Page { page: p } {
+                            good = good && (if gap { p > last + 2 } else { p == last + 1 })
+                            current = current || p == page
+                            last = p
+                            gap = false
+                        } else {
+                            good = good && !gap && (i is .GapBefore) == !current
+                            gap = true
+                        }
+                    }
+                    good = good && current && items.len() == long && (if gap { last + 1 < count } else { last == count })
+                }
+            }
+        }
+    }
+    assert good
+}
+
+test "a page stays in the count, and the items need as many pages as they fill" {
+    // Arrange
+    // Act
+    let pages = [clamp_page(0, 5), clamp_page(9, 5), clamp_page(3, 5), clamp_page(3, 0)]
+    let counts = [page_count(0, 10), page_count(10, 10), page_count(11, 10), page_count(5, 0)]
+    // Assert
+    assert pages == [1, 5, 3, 1] && counts == [1, 1, 2, 1]
+}
