@@ -104,3 +104,19 @@ test "a box shows all the image, and a frame shows the region as large as it can
     assert box == CropLayout { scale: 1.0, image: Area { x: 10.0, y: 110.0, w: 400.0, h: 200.0 }, cut: Area { x: 110.0, y: 110.0, w: 200.0, h: 200.0 } }
     assert frame == CropLayout { scale: 2.0, image: Area { x: -190.0, y: 10.0, w: 800.0, h: 400.0 }, cut: space }
 }
+
+test "in an image smaller than the least size, the region is the largest one with its ratio" {
+    // Arrange
+    let small = CropRule { w: 200.0, h: 150.0, min_w: 256.0, min_h: 256.0 }
+    let bad: Vec<str> = []
+    // Act
+    for mode in [CropMode.Box, .Frame] {
+        for (ratio, w, h) in [(0.0f32, 200.0f32, 150.0f32), (1.0f32, 150.0f32, 150.0f32), (2.0f32, 200.0f32, 100.0f32)] {
+            let rule = CropRule { mode, ratio, ..small }
+            let first = rule.start()
+            for c in [first, rule.zoomed(first, 5.0, .None), rule.limited(cut(50.0, 50.0, 20.0, 20.0)), rule.pulled(first, .Nw, Spot { x: 90.0, y: 90.0 }, true), rule.turned(rule.turned(first, true), false)] { if c.area.w != w || c.area.h != h || c.area.right() > 200.0 || c.area.bottom() > 150.0 { bad.push(std.text.show(c)) } }
+        }
+    }
+    // Assert
+    assert bad == []
+}

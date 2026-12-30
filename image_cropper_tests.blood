@@ -168,13 +168,14 @@ impl std.Hash for CutterWorld { fn hash(w: Self) -> u64 { shown_hash(w) } }
 @derive(Eq, std.Show, Copy)
 priv enum CutterAct { Does { event: CropEvent }, Wait }
 
-priv struct CutterModel { mode: CropMode, lose_rest: bool = false }
+priv struct CutterModel { mode: CropMode, ratio: f32 = 0.0, least: f32 = 40.0, lose_rest: bool = false }
 
 impl verify.Named<CutterAct> for CutterModel { fn action_name(_m: Self, a: CutterAct) -> str { std.text.show(a) } }
 
 impl verify.Model<CutterWorld, CutterAct> for CutterModel {
     fn init(m: Self, mut out: Vec<CutterWorld>) {
-        let app = cutter(CropRule { mode: m.mode, min_w: 40.0, min_h: 40.0, ..PICTURE })
+        let app = cutter(CropRule { mode: m.mode, ratio: m.ratio, min_w: m.least, min_h: m.least, ..PICTURE })
+        if m.least > 100.0 { app.crop = app.rule.start() }
         out.push(CutterWorld { saved: app.crop, app, down: false, turns: 5 })
     }
 
@@ -209,11 +210,12 @@ impl verify.Model<CutterWorld, CutterAct> for CutterModel {
         .Some(w)
     }
 
-    fn check(_m: Self, w: CutterWorld, mut out: Vec<verify.FailureId>) {
+    fn check(m: Self, w: CutterWorld, mut out: Vec<verify.FailureId>) {
         let (s, a) = (w.app.cropper, w.app.crop.area)
         let shown = w.app.rule.shown(w.app.crop)
         must(a.x >= 0.0 && a.y >= 0.0 && a.right() <= shown.x && a.bottom() <= shown.y, "the_region_is_in_the_image", mut out)
-        must(a.w >= 40.0 && a.h >= 40.0, "the_region_is_not_too_small", mut out)
+        let most = if m.ratio > 0.0 { largest_crop(shown, m.ratio) } else { shown }
+        must(a.w >= std.f32.min(m.least, most.x) && a.h >= std.f32.min(m.least, most.y), "the_region_is_not_too_small", mut out)
         must(s.held is .Some(_) == w.down, "a_region_is_held_only_while_the_button_is_down", mut out)
         must(w.down || s.from is .Some(_) || w.app.crop == w.saved, "a_change_that_ends_is_kept", mut out)
     }
@@ -223,6 +225,10 @@ test "model: a region stays in its image, and a change that ends is kept" {
     for mode in [CropMode.Box, .Frame] {
         let space = verify.spec<CutterModel, CutterWorld, CutterAct>(CutterModel { mode }).explore(.{ name: "cropper", deadlock: false })
         assert space.states_len() > 100
+        for (least, ratio) in [(350.0f32, 0.0f32), (500.0f32, 0.0f32), (500.0f32, 1.0f32)] {
+            let small = verify.spec<CutterModel, CutterWorld, CutterAct>(CutterModel { mode, least, ratio }).explore(.{ name: "cropper", deadlock: false })
+            assert small.states_len() > 20
+        }
     }
 }
 

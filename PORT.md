@@ -881,7 +881,7 @@ For all of them: the value, the reset, the first value and the cancel of a chang
 | `image-cropper/image-cropper.ts`, `image-cropper/image-cropper-api.ts` | `image_cropper.blood`: `ImageCropper`, `on_crop`. |
 | `image-cropper-api.ts`: load of the image, and its error | The application loads the image, and then takes `CropRule.start`. |
 | `image-cropper-api.ts`: two fingers | No counterpart: `ui` has one pointer on the desktop. |
-| `image-cropper/image-cropper-geometry.ts` | `crop_rule.blood`: `CropRule`, `CropLayout`. The region never goes out of the image when it goes to whole pixels. |
+| `image-cropper/image-cropper-geometry.ts` | `crop_rule.blood`: `CropRule`, `CropLayout`. The region never goes out of the image when it goes to whole pixels. In an image smaller than the least size, the region is the largest one that fits. |
 | `image-cropper/image-cropper-parts.ts` | `on_crop` for the region, its handles and the frame. The line of the zoom is `on_slider` with `CropEvent.ZoomTo` and `Rest`. The grid, the shape of a circle and the attributes are a look. |
 
 ### waterfall
