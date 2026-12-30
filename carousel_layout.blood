@@ -61,7 +61,7 @@ pub fn CarouselRules.most(r: CarouselRules) -> f32 { std.f32.max(r.turn() - r.ga
 pub fn CarouselRules.turns(r: CarouselRules) -> bool {
     let largest = 0.0f32
     for size in r.slides { largest = std.f32.max(largest, size) }
-    r.loops && r.groups().len() > 1 && r.turn() - largest >= r.view - 0.5
+    r.loops && r.turn() > 0.0 && r.groups().len() > 1 && r.turn() - largest >= r.view - 0.5
 }
 
 /// The pages. In a carousel that has an end, the ones that rest at the same place are one.
