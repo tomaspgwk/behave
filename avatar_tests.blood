@@ -1,0 +1,97 @@
+namespace behave
+
+test "initials show until the picture is there, and when it fails" {
+    // Arrange
+    let s = Avatar { from_ms: 0 }
+    let first = (s.status(), s.shows_fallback(0, 0))
+    // Act
+    s.hear(.Source(.Some(1)))
+    let loading = (s.status(), s.shows_fallback(0, 0))
+    s.hear(.Loaded(1))
+    let loaded = (s.status(), s.shows_fallback(0, 0))
+    s.hear(.Failed(1))
+    let failed = (s.status(), s.shows_fallback(0, 0))
+    // Assert
+    assert first == (.Idle, true) && loading == (.Loading, true) && loaded == (.Loaded, false) && failed == (.Failed, true)
+}
+
+test "the old picture stays while the next one loads" {
+    // Arrange
+    let s = Avatar { from_ms: 0 }
+    s.hear(.Source(.Some(1)))
+    s.hear(.Loaded(1))
+    // Act
+    s.hear(.Source(.Some(2)))
+    let between = (s.shown, s.status())
+    s.hear(.Loaded(2))
+    let next = s.shown
+    s.hear(.Source(.None))
+    // Assert
+    assert between == (.Some(1u64), .Loaded) && next == .Some(2) && s.status() is .Idle && s.shown is .None
+}
+
+test "a late result of an old picture does nothing" {
+    // Arrange
+    let s = Avatar { from_ms: 0 }
+    s.hear(.Source(.Some(1)))
+    s.hear(.Source(.Some(2)))
+    // Act
+    s.hear(.Loaded(1))
+    let after_load = s.status()
+    s.hear(.Failed(1))
+    // Assert
+    assert after_load is .Loading && s.status() is .Loading
+}
+
+test "with a delay, a picture that comes fast does not show the initials before" {
+    // Arrange
+    let s = Avatar { from_ms: 100 }
+    s.hear(.Source(.Some(1)))
+    // Act
+    let early = s.shows_fallback(600, 699)
+    let wakes = s.wakes_at(600, 100)
+    let late = s.shows_fallback(600, 700)
+    // Assert
+    assert !early && wakes == .Some(700) && late && s.wakes_at(600, 700) is .None
+}
+
+@derive(Eq, std.Hash, std.Show)
+priv struct AvatarWorld { avatar: Avatar, turns: u64 }
+
+priv struct AvatarModel { any_result: bool = false }
+
+impl verify.Named<AvatarEvent> for AvatarModel { fn action_name(_m: Self, e: AvatarEvent) -> str { std.text.show(e) } }
+
+impl verify.Model<AvatarWorld, AvatarEvent> for AvatarModel {
+    fn init(_m: Self, mut out: Vec<AvatarWorld>) { out.push(AvatarWorld { avatar: Avatar { from_ms: 0 }, turns: 5 }) }
+
+    fn actions(_m: Self, w: AvatarWorld, mut out: Vec<AvatarEvent>) {
+        if w.turns == 0 { return }
+        out.push(.Source(.None))
+        for i in 0..2u64 { for e in [AvatarEvent.Source(.Some(i)), .Loaded(i), .Failed(i)] { out.push(e) } }
+    }
+
+    fn step(m: Self, old: AvatarWorld, e: AvatarEvent) -> Option<AvatarWorld> {
+        let w = old.clone()
+        w.turns -= 1
+        if e is .Loaded(i) && m.any_result { w.avatar.shown = .Some(i) } else { w.avatar.hear(e) }
+        .Some(w)
+    }
+
+    fn check(_m: Self, w: AvatarWorld, mut out: Vec<verify.FailureId>) {
+        let s = w.avatar
+        must(s.want is .Some(_) || (s.shown is .None && !s.failed), "a_person_without_a_picture_shows_none", mut out)
+        must(!(s.failed && s.shown is .Some(_)), "a_picture_that_failed_does_not_show", mut out)
+        must((s.status() is .Loaded) != s.shows_fallback(0, 0), "one_of_the_two_shows", mut out)
+    }
+}
+
+test "model: the picture or the initials show, and never a picture that the person does not have" {
+    let space = verify.spec<AvatarModel, AvatarWorld, AvatarEvent>(AvatarModel {}).explore(.{ name: "avatar", deadlock: false })
+    assert space.states_len() > 20
+}
+
+test "model: the check finds an avatar that takes the result of an old picture" {
+    let proof = verify.spec<AvatarModel, AvatarWorld, AvatarEvent>(AvatarModel { any_result: true }).try_explore(.{ name: "avatar", deadlock: false }).verdict
+    verify.breaks("old_results", proof, op: .Some("state")).assert_caught()
+}
