@@ -1,0 +1,413 @@
+namespace behave
+
+priv const LIST_FEEL: SheetFeel = SheetFeel { spring_s: 0.5, bounce: 0.15, snap: SnapRules { rate: 0.998, fling_min: 0.3 }, band_most: 874.0, band_give: 0.55, slop: 8.0 }
+priv const MEDIUM: SnapPoint = .Points { size: 400.0 }
+priv const LARGE: SnapPoint = .Points { size: 800.0 }
+priv const TOP: Option<SheetScroll> = .Some(SheetScroll { at_start: true, at_end: false })
+priv const SCROLLED: Option<SheetScroll> = .Some(SheetScroll { at_start: false, at_end: false })
+
+priv fn sheet_box() -> SheetBox { SheetBox { feel: LIST_FEEL, ..SheetBox.new([MEDIUM, LARGE], .Bottom, 874.0, 800.0) } }
+
+/// Pulls a sheet with the hand through `ys`, a step of 8 ms for each one.
+priv fn Sheet.drags(mut s: Sheet, ys: [f32], scroll: Option<SheetScroll>, b: SheetBox, from_ms: u64) -> SheetDone {
+    let last = SheetDone {}
+    for i in 0..ys.len() {
+        let now = from_ms + i * 8
+        last = if i == 0 { s.hear(.Down { x: 100.0, y: ys[0] }, b, now) } else { s.hear(.Move { x: 100.0, y: ys[i], scroll }, b, now) }
+    }
+    last
+}
+
+test "a tap does not move the sheet" {
+    // Arrange
+    let b = sheet_box()
+    let s = Sheet.there(b, MEDIUM)
+    // Act
+    let _ = s.drags([500.0, 503.0], .None, b, 0)
+    let done = s.hear(.Up, b, 16)
+    // Assert
+    assert done == SheetDone {} && s.size == 400.0 && s.phase is .Rest && s.at == .Some(0)
+}
+
+test "the sheet is always the same behind the hand, at each rate of the screen" {
+    // Arrange
+    let b = sheet_box()
+    let (slow, fast) = (Sheet.there(b, MEDIUM), Sheet.there(b, MEDIUM))
+    // Act
+    let _ = slow.drags([500.0, 490.0, 450.0], .None, b, 0)
+    let _ = fast.drags([500.0, 450.0], .None, b, 0)
+    // Assert
+    assert slow.size == 442.0 && fast.size == 442.0
+}
+
+test "a move across the sheet is not for it" {
+    // Arrange
+    let b = sheet_box()
+    let s = Sheet.there(b, MEDIUM)
+    let _ = s.hear(.Down { x: 100.0, y: 500.0 }, b, 0)
+    // Act
+    let _ = s.hear(.Move { x: 130.0, y: 499.0, scroll: .None }, b, 8)
+    let _ = s.hear(.Move { x: 130.0, y: 300.0, scroll: .None }, b, 16)
+    // Assert
+    assert s.phase is .Rest && s.size == 400.0
+}
+
+test "a slow release goes to the nearest place, without a bounce" {
+    // Arrange
+    let b = sheet_box()
+    let s = Sheet.there(b, MEDIUM)
+    let _ = s.drags([500.0, 490.0, 350.0], .None, b, 0)
+    // Act
+    let done = s.hear(.Up, b, 200)
+    // Assert
+    assert done == SheetDone { why: .Swipe } && s.phase is .Settle { way, .. } && way.goal == 400.0 && way.spring.bounce == 0.0
+    assert s.hear(.Tick, b, s.wakes_at() ?? 0) == SheetDone { rested: true } && s.size == 400.0
+}
+
+test "a throw up goes to the largest place, with a bounce" {
+    // Arrange
+    let b = sheet_box()
+    let s = Sheet.there(b, MEDIUM)
+    let _ = s.drags([500.0, 488.0, 476.0, 464.0, 452.0], .None, b, 0)
+    // Act
+    let done = s.hear(.Up, b, 33)
+    // Assert
+    assert done == SheetDone { snapped: .Some(LARGE), why: .Swipe } && s.phase is .Settle { way, .. } && way.goal == 800.0 && way.spring.bounce == 0.15
+    assert s.moves() && !s.closes()
+}
+
+test "a throw down from the smallest place closes the sheet" {
+    // Arrange
+    let b = sheet_box()
+    let s = Sheet.there(b, MEDIUM)
+    let _ = s.drags([500.0, 510.0, 522.0, 534.0, 546.0], .None, b, 0)
+    // Act
+    let done = s.hear(.Up, b, 33)
+    let touched = s.hear(.Down { x: 0.0, y: 700.0 }, b, 60)
+    let gone = s.hear(.Tick, b, s.wakes_at() ?? 0)
+    // Assert
+    assert done == SheetDone { swiped: true, why: .Swipe } && touched == SheetDone {} && gone.rested && s.at is .None && s.size == 0.0 && s.point is .None
+}
+
+test "the application can refuse a close of the hand" {
+    // Arrange
+    let b = sheet_box()
+    let s = Sheet.there(b, MEDIUM)
+    let _ = s.drags([500.0, 510.0, 522.0, 534.0, 546.0], .None, b, 0)
+    let _ = s.hear(.Up, b, 33)
+    // Act
+    let done = s.hear(.To(MEDIUM), b, 40)
+    let _ = s.hear(.Tick, b, s.wakes_at() ?? 0)
+    // Assert
+    assert done.snapped is .None && s.size == 400.0 && s.at == .Some(0) && s.point == .Some(MEDIUM)
+}
+
+test "past the largest place the sheet resists" {
+    // Arrange
+    let b = sheet_box()
+    let ios = SheetBox { feel: SheetFeel {}, ..b.clone() }
+    let (s, t) = (Sheet.there(b, LARGE), Sheet.there(ios, LARGE))
+    // Act
+    let _ = s.drags([200.0, 190.0, 90.0], .None, b, 0)
+    let _ = t.drags([200.0, 190.0, -2000.0], .None, ios, 0)
+    // Assert
+    assert s.size == 800.0 + band(102.0, 874.0, 0.55) && t.size > 820.0 && t.size < 824.0
+}
+
+test "a sheet that the hand cannot close resists, comes back and says it" {
+    // Arrange
+    let b = SheetBox { closable: false, ..sheet_box() }
+    let s = Sheet.there(b, MEDIUM)
+    let _ = s.drags([500.0, 510.0, 600.0, 700.0, 800.0], .None, b, 0)
+    let shown = s.size
+    // Act
+    let done = s.hear(.Up, b, 33)
+    // Assert
+    assert shown == 400.0 - band(292.0, 874.0, 0.55) && done == SheetDone { refused: true, why: .Swipe } && s.phase is .Settle { way, .. } && way.goal == 400.0
+}
+
+test "a tap on a sheet that opens lets it open" {
+    // Arrange
+    let b = sheet_box()
+    let s = Sheet {}
+    let opened = s.hear(.To(MEDIUM), b, 0)
+    // Act
+    let _ = s.drags([500.0, 503.0], .None, b, 100)
+    let held = s.size
+    let done = s.hear(.Up, b, 120)
+    let _ = s.hear(.Tick, b, s.wakes_at() ?? 0)
+    // Assert
+    assert opened.snapped == .Some(MEDIUM) && held > 0.0 && held < 400.0 && done == SheetDone {} && s.size == 400.0 && s.at == .Some(0)
+}
+
+test "a pull that stops a sheet that opens can still close it" {
+    // Arrange
+    let b = sheet_box()
+    let s = Sheet {}
+    let _ = s.hear(.To(MEDIUM), b, 0)
+    let _ = s.drags([500.0, 540.0], .None, b, 4)
+    // Act
+    let done = s.hear(.Up, b, 100)
+    // Assert
+    assert done.swiped && s.closes()
+}
+
+test "a list goes back to its start before the sheet moves, in one drag" {
+    // Arrange
+    let b = sheet_box()
+    let s = Sheet.there(b, LARGE)
+    // Act
+    let _ = s.drags([200.0, 210.0, 260.0], SCROLLED, b, 0)
+    let list = s.size
+    let _ = s.hear(.Move { x: 100.0, y: 270.0, scroll: TOP }, b, 48)
+    let _ = s.hear(.Move { x: 100.0, y: 320.0, scroll: TOP }, b, 80)
+    // Assert
+    assert list == 800.0 && s.size == 750.0
+}
+
+test "a pull up makes the sheet larger, and then scrolls the list" {
+    // Arrange
+    let b = sheet_box()
+    let s = Sheet.there(b, MEDIUM)
+    // Act
+    let _ = s.drags([500.0, 490.0, 100.0], TOP, b, 0)
+    let near = s.size
+    let first = s.hear(.Move { x: 100.0, y: 80.0, scroll: TOP }, b, 108)
+    let more = s.hear(.Move { x: 100.0, y: 30.0, scroll: SCROLLED }, b, 116)
+    let left = s.hear(.Up, b, 118)
+    // Assert
+    assert near == 792.0 && first.scroll == 12.0 && more.scroll == 50.0 && s.size == 800.0
+    assert left.snapped == .Some(LARGE) && left.fling > 0.0 && s.phase is .Rest && s.at == .Some(1)
+}
+
+test "a list that scrolls first keeps the pull" {
+    // Arrange
+    let b = SheetBox { grows_first: false, ..sheet_box() }
+    let s = Sheet.there(b, MEDIUM)
+    // Act
+    let _ = s.drags([500.0, 450.0, 400.0], TOP, b, 0)
+    // Assert
+    assert s.size == 400.0 && s.phase is .Scroll(_)
+}
+
+test "the application moves the sheet, and a place that it does not have changes nothing" {
+    // Arrange
+    let b = sheet_box()
+    let s = Sheet.there(b, MEDIUM)
+    // Act
+    let none = s.hear(.To(.Part(0.3)), b, 0)
+    let done = s.hear(.To(LARGE), b, 0)
+    // Assert
+    assert none == SheetDone {} && done == SheetDone { snapped: .Some(LARGE) } && s.wakes_at() is .Some(_)
+}
+
+test "a refused close moves the sheet a little and brings it back" {
+    // Arrange
+    let b = sheet_box()
+    let (s, closed) = (Sheet.there(b, MEDIUM), Sheet {})
+    // Act
+    let done = s.hear(.Nudge, b, 0)
+    let low = s.size_at(60)
+    let _ = s.hear(.Tick, b, s.wakes_at() ?? 0)
+    let _ = closed.hear(.Nudge, b, 0)
+    // Assert
+    assert done == SheetDone {} && low < 395.0 && low > 340.0 && s.size == 400.0 && closed == Sheet {}
+}
+
+test "a change of the size keeps the place, and a place that is gone gives another" {
+    // Arrange
+    let b = sheet_box()
+    let small = SheetBox { feel: LIST_FEEL, ..SheetBox.new([MEDIUM, LARGE], .Bottom, 874.0, 300.0) }
+    let other = SheetBox { feel: LIST_FEEL, ..SheetBox.new([SnapPoint.Points(200.0), .Points(600.0)], .Bottom, 874.0, 800.0) }
+    let (same, near, wanted) = (Sheet.there(b, LARGE), Sheet.there(b, MEDIUM), Sheet.there(b, MEDIUM))
+    // Act
+    let shrunk = same.hear(.Fit { want: .None, jump: false }, small, 0)
+    let nearest = near.hear(.Fit { want: .None, jump: true }, other, 0)
+    let asked = wanted.hear(.Fit { want: .Some(.Points(600.0)), jump: false }, other, 0)
+    // Assert
+    assert shrunk == SheetDone {} && same.size == 300.0 && same.at == .Some(0) && !same.moves()
+    assert nearest == SheetDone { snapped: .Some(.Points(200.0)), why: .Fit } && near.size == 200.0
+    assert asked == SheetDone { snapped: .Some(.Points(600.0)), why: .Fit } && wanted.moves()
+}
+
+test "a window that changes below the hand moves the sheet after the release" {
+    // Arrange
+    let b = sheet_box()
+    let other = SheetBox { feel: LIST_FEEL, ..SheetBox.new([MEDIUM, LARGE], .Bottom, 874.0, 350.0) }
+    let s = Sheet.there(b, MEDIUM)
+    let _ = s.hear(.Down { x: 0.0, y: 500.0 }, b, 0)
+    // Act
+    let _ = s.hear(.Fit { want: .None, jump: false }, other, 5)
+    let _ = s.hear(.Up, other, 10)
+    let _ = s.hear(.Tick, other, s.wakes_at() ?? 0)
+    // Assert
+    assert s.size == 350.0 && s.at is .Some(_)
+}
+
+test "each side has its own axis and its own place" {
+    // Arrange
+    let window = Area { w: 1000.0, h: 874.0 }
+    let sizes: Vec<f32> = []
+    let areas: Vec<Area> = []
+    // Act
+    for (side, x, y) in [(PlaceSide.Bottom, 0.0f32, -50.0f32), (.Top, 0.0, 50.0), (.Left, 50.0, 0.0), (.Right, -50.0, 0.0)] {
+        let b = SheetBox { side, ..sheet_box() }
+        let s = Sheet.there(b, MEDIUM)
+        let _ = s.hear(.Down { x: 500.0, y: 500.0 }, b, 0)
+        let _ = s.hear(.Move { x: 500.0 + x, y: 500.0 + y, scroll: .None }, b, 8)
+        sizes.push(s.size)
+        areas.push(b.area(100.0, window))
+    }
+    // Assert
+    assert sizes == [442.0, 442.0, 442.0, 442.0]
+    assert areas == [Area { x: 0.0, y: 774.0, w: 1000.0, h: 800.0 }, Area { x: 0.0, y: -700.0, w: 1000.0, h: 800.0 }, Area { x: -700.0, y: 0.0, w: 800.0, h: 874.0 }, Area { x: 900.0, y: 0.0, w: 800.0, h: 874.0 }]
+}
+
+test "the shade and the view below follow the size" {
+    // Arrange
+    let b = SheetBox.new([SnapPoint.Points(160.0), MEDIUM, LARGE], .Bottom, 874.0, 800.0)
+    let one = SheetBox.new([LARGE], .Bottom, 874.0, 800.0)
+    // Act
+    let from_zero = [b.dim(0.0, .None), b.dim(80.0, .None), b.dim(600.0, .None)]
+    let above = [b.dim(400.0, .Some(MEDIUM)), b.dim(600.0, .Some(MEDIUM)), b.dim(800.0, .Some(MEDIUM)), b.dim(800.0, .Some(LARGE))]
+    let back = [b.expand(400.0), b.expand(700.0), one.expand(500.0)]
+    // Assert
+    assert from_zero == [0.0, 0.5, 1.0] && above == [0.0, 0.5, 1.0, 0.0] && back == [0.0, 0.75, 0.625]
+    assert b.page_in_use(MEDIUM, .Some(MEDIUM)) && !b.page_in_use(LARGE, .Some(MEDIUM)) && !b.page_in_use(MEDIUM, .None)
+}
+
+test "a window is a sheet only when a finger uses a narrow one" {
+    // Act
+    let small = [SheetWhen.Small.now(500.0, true), SheetWhen.Small.now(500.0, false), SheetWhen.Small.now(900.0, true), SheetWhen.Always.now(900.0, false), SheetWhen.Never.now(100.0, true)]
+    // Assert
+    assert small == [true, false, false, true, false]
+}
+
+// Every order of the hand, of the application and of the time
+
+@derive(Eq, std.Show, Copy)
+priv enum SheetAct { Down, Move { y: u64, top: bool }, Up, Cancel, To { large: bool }, Close, Nudge, Fit { small: bool }, Wait }
+
+@derive(Eq, std.Show)
+priv struct SheetSeen { s: Sheet, small: bool, down: bool, now: u64, left: u64, wrong: str }
+
+impl std.Hash for SheetSeen { fn hash(v: Self) -> u64 { "$v".hash() } }
+
+priv struct SheetModel { turns: u64 = 5, lose_place: bool = false }
+
+priv fn model_box(small: bool) -> SheetBox { SheetBox.new([MEDIUM, .Content], .Bottom, 874.0, if small { 300.0 } else { 800.0 }) }
+
+impl verify.Named<SheetAct> for SheetModel {
+    fn action_name(_m: Self, a: SheetAct) -> str { match a { .Down => "down", .Move { .. } => "move", .Up => "up", .Cancel => "cancel", .To(_) => "to", .Close => "close", .Nudge => "nudge", .Fit(_) => "fit", .Wait => "wait" } }
+}
+
+impl verify.Model<SheetSeen, SheetAct> for SheetModel {
+    fn init(m: Self, mut out: Vec<SheetSeen>) {
+        for s in [Sheet {}, Sheet.there(model_box(false), MEDIUM)] { out.push(SheetSeen { s: s.clone(), small: false, down: false, now: 0, left: m.turns, wrong: "" }) }
+    }
+
+    fn actions(_m: Self, s: SheetSeen, mut out: Vec<SheetAct>) {
+        if s.left == 0 { return }
+        if s.down {
+            for y in [100u64, 490, 900] { for top in [true, false] { out.push(.Move { y, top }) } }
+            out.push(.Up)
+            out.push(.Cancel)
+        } else { out.push(.Down) }
+        for a in [SheetAct.To(true), .To(false), .Close, .Nudge, .Fit(!s.small)] { out.push(a) }
+        if s.s.moves() { out.push(.Wait) }
+    }
+
+    fn step(m: Self, old: SheetSeen, act: SheetAct) -> Option<SheetSeen> {
+        let now = SheetSeen { s: old.s.clone(), small: old.small, down: old.down, now: old.now + 16, left: old.left - 1, wrong: "" }
+        let event: SheetEvent = match act {
+            .Down => .Down { x: 0.0, y: 500.0 }
+            .Move { y, top } => .Move { x: 0.0, y: y.to_f32(), scroll: .Some(SheetScroll { at_start: top, at_end: false }) }
+            .Up => .Up
+            .Cancel => .Cancel
+            .To(large) => .To(if large { .Content } else { MEDIUM })
+            .Close => .Close
+            .Nudge => .Nudge
+            .Fit(_) => .Fit { want: .None, jump: false }
+            .Wait => .Tick
+        }
+        if act is .Down { now.down = true }
+        if act is .Up | .Cancel { now.down = false }
+        if act is .Fit(small) { now.small = small }
+        if act is .Wait { now.now = old.s.wakes_at() ?? 0 }
+        let b = model_box(now.small)
+        let before = now.s.size_at(now.now)
+        let done = now.s.hear(event, b, now.now)
+        if m.lose_place && act is .Fit(_) { now.s.at = old.s.at }
+        if done.swiped != (old.s.phase is .Drag { .. } && now.s.closes() && act is .Up | .Cancel) { now.wrong = "the_answer_says_when_the_hand_closes" }
+        if !(act is .Move { .. } | .Fit(_) | .Wait) && std.f32.abs(now.s.size_at(now.now) - before) > 0.6 { now.wrong = "the_sheet_does_not_jump" }
+        if done.snapped is .Some(p) && now.s.point != .Some(p) { now.wrong = "the_answer_is_the_place" }
+        .Some(now)
+    }
+
+    fn check(_m: Self, s: SheetSeen, mut out: Vec<verify.FailureId>) {
+        let b = model_box(s.small)
+        if !s.wrong.is_empty() { out.push(verify.FailureId.invariant("state", .Custom(s.wrong.clone()))) }
+        if s.s.phase is .Rest {
+            if s.s.at is .Some(i) {
+                if i >= b.stops.len() || std.f32.abs(s.s.size - b.stops[i].size) > 0.5 { out.push(verify.FailureId.invariant("state", .Custom("a_still_sheet_is_at_a_place"))) }
+            } else if s.s.size != 0.0 { out.push(verify.FailureId.invariant("state", .Custom("a_closed_sheet_is_not_on_the_screen"))) }
+        }
+        if !s.down && s.s.phase is .Press { .. } | .Drag { .. } | .Scroll(_) { out.push(verify.FailureId.invariant("state", .Custom("no_sheet_stays_with_a_hand_that_left"))) }
+        let size = s.s.size_at(s.now)
+        if size < 0.0 || size > 1000.0 { out.push(verify.FailureId.invariant("state", .Custom("the_size_is_good"))) }
+    }
+}
+
+test "model: no order of the hand and of the window leaves the sheet out of its places" {
+    let spec = verify.spec<SheetModel, SheetSeen, SheetAct>(SheetModel {})
+    let space = spec.explore(.{ name: "sheet", deadlock: false })
+    assert space.states_len() > 1000
+}
+
+test "model: the check finds a sheet that loses its place when the window changes" {
+    let broken = verify.spec<SheetModel, SheetSeen, SheetAct>(SheetModel { turns: 4, lose_place: true })
+    let proof = broken.try_explore(.{ name: "sheet", deadlock: false }).verdict
+    verify.breaks("loses_its_place", proof, op: .Some("state")).assert_caught()
+}
+
+priv struct SheetApp { s: Sheet, clicks: u64 = 0, now_ms: u64 = 0 }
+@derive(Eq, std.Show) priv enum SheetMsg { Sheet { event: SheetEvent }, Button }
+
+priv fn scene_box() -> SheetBox { SheetBox.new([SnapPoint.Points(200.0), .Content], .Bottom, 400.0, 300.0) }
+
+priv fn sheet_draw(a: SheetApp, mut v: ui.View<SheetMsg>) {
+    let b = scene_box()
+    v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        float_at(mut v, "sheet", b.area(a.s.size_at(a.now_ms), Area { w: 400.0, h: 400.0 })) { mut v =>
+            v.col("panel", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                on_sheet(mut v, .None) { e => .Sheet(e) }
+                v.button_box("button", "Button", .Fixed(80.0), .Fixed(30.0), ui.StyleId.none(), .Button)
+            }
+        }
+    }
+}
+
+priv fn sheet_on(mut a: SheetApp, move msg: SheetMsg, move cmds: ui.Cmds<SheetMsg>) -> ui.Cmds<SheetMsg> {
+    a.now_ms += 8
+    match msg { .Sheet(event) => { let _ = a.s.hear(event, scene_box(), a.now_ms) }, .Button => a.clicks += 1 }
+    cmds
+}
+
+test "in the scene the hand pulls the sheet, and the buttons in it keep their clicks" {
+    // Arrange
+    let app = SheetApp { s: Sheet.there(scene_box(), .Points(200.0)) }
+    let scene = ui.Scene.open<SheetMsg>(64, 400.0, 400.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(app, mut shell, ui.OutlineText {}, sheet_draw)
+    let act = [ui.Input.Down { x: 40.0, y: 210.0 }, .Up { x: 40.0, y: 210.0 }, .Down { x: 300.0, y: 250.0 }, .Move { x: 300.0, y: 230.0 }, .Move { x: 300.0, y: 190.0 }]
+    // Act
+    for i in act {
+        scene.input_with(mut app, i.clone(), sheet_draw, sheet_on)
+        scene.invalidate()
+        let _ = scene.step_with(app, mut shell, ui.OutlineText {}, sheet_draw)
+    }
+    let pulled = app.s.size
+    scene.input_with(mut app, .Up { x: 300.0, y: 190.0 }, sheet_draw, sheet_on)
+    // Assert
+    assert app.clicks == 1 && pulled == 256.0 && app.s.moves() && app.s.point == .Some(.Content)
+}

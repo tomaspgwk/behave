@@ -1,0 +1,245 @@
+/// What is open above the window, in order: which layer gets the Escape and a press out of it, and
+/// what closes with it.
+namespace behave
+
+/// What a layer does to the rest of the window.
+@derive(Eq, std.Hash, std.Show, Copy)
+pub enum LayerModal {
+    /// The rest stays in use.
+    None
+    /// A press out of the layer only closes it.
+    Pointer
+    /// Nothing out of the layer is in use, and its shortcuts wait.
+    Window
+}
+
+/// `id` is the name that the application gives to the layer.
+@derive(Eq, std.Show)
+pub struct Layer {
+    pub id: str
+    /// The layer from which this one opened. When it closes, this one closes too.
+    pub parent: str = ""
+    pub modal: LayerModal = .Pointer
+    /// Where the layer is, and the control that opened it. A press on one of them is not out of it.
+    pub area: Area = Area {}
+    pub control: Area = Area {}
+    /// A press out of this layer does not go to the ones below, as in a dialog.
+    pub shield: bool = false
+    /// Only its own area holds a press. A press on its control goes to the layers below, as in a
+    /// tooltip.
+    pub passive: bool = false
+    /// Without it, the Escape goes to the layer below.
+    pub takes_escape: bool = true
+    /// It closes when the window loses the focus.
+    pub blurs: bool = false
+    /// It waits until the hand releases the button out of it, thus a selection of text that ends
+    /// out of the layer does not close it.
+    pub on_release: bool = false
+    /// It is always in use, above each layer, and a press in it closes nothing, as in a toast.
+    pub persistent: bool = false
+    /// It closed, but it is still on the screen. True: a press closed it.
+    pub leaving: Option<bool> = .None
+    /// A larger number opened later.
+    pub order: u64 = 0
+}
+
+@derive(Eq, std.Show)
+pub struct Layers {
+    /// The last one is on top.
+    pub open: Vec<Layer> = []
+    pub count: u64 = 0
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum LayersEvent {
+    /// A press that no layer took, at a point of the window.
+    Press { x: f32, y: f32 }
+    Escape
+    /// The window of the application lost the focus.
+    Blur
+}
+
+/// The layers that must close, the top one first. Close each one that agrees with `Layers.close`.
+@derive(Eq, std.Show)
+pub struct LayersDone {
+    pub close: Vec<str> = []
+    /// The event was for a layer, thus the page must not use it.
+    pub taken: bool = false
+}
+
+/// Puts a layer on top. A layer that is already open keeps its place, because the ones that opened
+/// from it are above it. A layer that is still leaving opens again.
+pub fn Layers.push(mut s: Layers, move layer: Layer) {
+    if s.find(layer.id) is .Some(i) && s.open[i].leaving is .None {
+        let order = s.open[i].order
+        s.open[i] = Layer { order, leaving: .None, ..layer }
+        return
+    }
+    s.gone(layer.id)
+    s.count += 1
+    s.open.push(Layer { order: s.count, leaving: .None, ..layer })
+}
+
+/// Tells where a layer and its control are, after a change of the window or of its size.
+pub fn Layers.put(mut s: Layers, id: str, area: Area, control: Area) {
+    for l in mut s.open {
+        if l.id == id {
+            l.area = area
+            l.control = control
+        }
+    }
+}
+
+/// Closes a layer and each one that opened from it. Answers with all of them, the top one first.
+/// They stay as `leaving` until `Layers.gone`.
+pub fn Layers.close(mut s: Layers, id: str, by_press: bool) -> Vec<str> {
+    let closed: Vec<str> = []
+    for k in 0..s.open.len() {
+        let i = s.open.len() - 1 - k
+        if s.open[i].leaving is .None && s.under(s.open[i].id, id) { closed.push(s.open[i].id.clone()) }
+    }
+    for l in mut s.open { if closed.contains(l.id) { l.leaving = .Some(by_press) } }
+    closed
+}
+
+/// The layer is not on the screen.
+pub fn Layers.gone(mut s: Layers, id: str) {
+    while s.find(id) is .Some(i) { let _ = s.open.remove(i) ?? return }
+}
+
+pub fn Layers.hear(s: Layers, event: LayersEvent) -> LayersDone {
+    match event {
+        .Press { x, y } => s.press(x, y)
+        .Escape => if s.escapes_to() is .Some(id) { LayersDone { close: [id], taken: true } } else { LayersDone {} }
+        .Blur => {
+            let done = LayersDone {}
+            for k in 0..s.open.len() {
+                let l = s.open[s.open.len() - 1 - k]
+                if l.leaving is .None && l.blurs { done.close.push(l.id.clone()) }
+            }
+            done
+        }
+    }
+}
+
+/// The layer that gets the Escape now.
+pub fn Layers.escapes_to(s: Layers) -> Option<str> {
+    for k in 0..s.open.len() {
+        let l = s.open[s.open.len() - 1 - k]
+        if l.leaving is .None && l.takes_escape && !l.persistent { return .Some(l.id.clone()) }
+    }
+    .None
+}
+
+pub fn Layers.is_open(s: Layers, id: str) -> bool { s.find(id) is .Some(l) && s.open[l].leaving is .None }
+
+/// The last layer that opened, and is not a persistent one.
+pub fn Layers.top(s: Layers) -> Option<str> {
+    for k in 0..s.open.len() {
+        let l = s.open[s.open.len() - 1 - k]
+        if l.leaving is .None && !l.persistent { return .Some(l.id.clone()) }
+    }
+    .None
+}
+
+/// Whether `id` is `outer`, or opened from it, also with others between the two.
+pub fn Layers.under(s: Layers, id: str, outer: str) -> bool {
+    let at = id.clone()
+    // A parent that opened again from its child makes a circle, thus the way has a limit.
+    for _ in 0..s.open.len() + 1 {
+        if at == outer { return true }
+        let .Some(i) = s.find(at) else { return false }
+        at = s.open[i].parent.clone()
+    }
+    false
+}
+
+/// Whether the shortcuts of a layer can run now. The page is the layer without a name. A layer that
+/// blocks the window stops the ones of the page and of the layers below it.
+pub fn Layers.hears_keys(s: Layers, id: str) -> bool { s.key_order(id) is .Some(_) }
+
+/// The place of a layer among the ones whose shortcuts can run: zero for the page.
+pub fn Layers.key_order(s: Layers, id: str) -> Option<u64> {
+    let order = 0u64
+    if !id.is_empty() {
+        let .Some(i) = s.find(id) else { return .None }
+        if s.open[i].leaving is .Some(_) { return .None }
+        if s.open[i].persistent { return .Some(std.u64.MAX) }
+        order = s.open[i].order
+    }
+    for l in s.open { if l.leaving is .None && l.modal is .Window && l.order > order { return .None } }
+    .Some(order)
+}
+
+/// Whether the shade of a layer keeps the pointer from what is below. A layer that a press closed
+/// keeps it until it is not on the screen, thus a double click does not get to the page.
+pub fn Layers.blocks(s: Layers, id: str) -> bool {
+    let .Some(i) = s.find(id) else { return false }
+    !(s.open[i].modal is .None) && !(s.open[i].leaving is .Some(false))
+}
+
+/// Draws a layer over the window, with the shade `look`. The panel in `body` needs `shield`,
+/// because a press that it does not take is one out of the layer. Draw the layers in the order of
+/// `Layers.open`, as the last things of the window.
+@inline
+pub fn on_layer<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, s: Layers, id: str, look: ui.Style, send: |LayersEvent| -> Msg, body: |mut ui.View<Msg>| -> ()) {
+    v.stack(key, ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: s.blocks(id), ..look }) }) { mut v =>
+        layer_out(mut v, s, id, send)
+        body(mut v)
+    }
+}
+
+/// The part of a layer that is out of its panel. `on_layer` draws it.
+pub fn layer_out<Msg: std.Storable>(mut v: ui.View<Msg>, s: Layers, id: str, send: |LayersEvent| -> Msg) {
+    if s.is_open(id) { v.key(.Escape, ui.Mods {}, send(.Escape)) }
+    if !s.blocks(id) { return }
+    let release = s.find(id) is .Some(i) && s.open[i].on_release
+    v.rect("out", ui.Box { w: .Fill, h: .Fill })
+    v.on_input({ move e =>
+        let press = LayersEvent.Press { x: e.rect.x + e.x, y: e.rect.y + e.y }
+        match e.kind {
+            .Down { .. } => if release { .Take } else { .Send(send(press)) }
+            .Up { .. } => if release { .Send(send(press)) } else { .Take }
+            .Move | .Wheel { .. } => .Take
+            _ => .Pass
+        }
+    })
+}
+
+priv fn Layers.find(s: Layers, id: str) -> Option<u64> {
+    for i in 0..s.open.len() { if s.open[i].id == id { return .Some(i) } }
+    .None
+}
+
+priv fn Layers.press(s: Layers, x: f32, y: f32) -> LayersDone {
+    let done = LayersDone {}
+    for l in s.open { if l.persistent && l.leaving is .None && l.area.holds(x, y) { return done } }
+    for k in 0..s.open.len() {
+        let l = s.open[s.open.len() - 1 - k]
+        if l.persistent { continue }
+        let inside = s.holds(l.id, x, y)
+        if l.leaving is .Some(by_press) {
+            if inside { break }
+            if l.modal is .None { continue }
+            if by_press { done.taken = true }
+            break
+        }
+        if inside && l.passive && !l.area.holds(x, y) { continue }
+        if inside || (l.shield && done.taken) { break }
+        if !(l.modal is .None) { done.taken = true }
+        done.close.push(l.id.clone())
+        if l.shield { break }
+    }
+    done
+}
+
+/// Whether a point is on a layer, on its control, or on a layer that opened from it.
+priv fn Layers.holds(s: Layers, id: str, x: f32, y: f32) -> bool {
+    for l in s.open {
+        let counts = l.id == id || l.leaving is .None
+        if counts && s.under(l.id, id) && (l.area.holds(x, y) || l.control.holds(x, y)) { return true }
+    }
+    false
+}
+
+priv fn Area.holds(a: Area, x: f32, y: f32) -> bool { a.w > 0.0 && a.h > 0.0 && x >= a.x && x <= a.x + a.w && y >= a.y && y <= a.y + a.h }

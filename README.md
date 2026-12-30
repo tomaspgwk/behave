@@ -26,6 +26,17 @@ blood pkg add github:tomaspgwk/behave@v0.1.0
 | `tip.blood` | The wait and the place of the name of a control |
 | `layer.blood` | A menu or a dialog that takes all the input |
 | `area.blood` | A press with a name, a hand without a look, and a shield for what is below |
+| `position.blood` | The place of a window beside its control, with its arrow |
+| `layers.blood` | The windows that are open: which one gets a press out, the Escape and the keys |
+| `popup.blood` | When a menu, a popover, a dialog or a tooltip opens and closes, and where the focus goes |
+| `safe_area.blood` | The way of the pointer from a control to its window |
+| `focus_return.blood` | Where the focus goes when a layer or an item goes away |
+| `sheet.blood` | A panel that the hand moves from an edge, with places where it rests |
+| `velocity.blood`, `snap.blood`, `sector.blood` | The speed, the throw, the rubber band, the places of rest and the direction of a hand |
+| `presence.blood` | What stays on the screen until its motion ends |
+| `disclosure.blood`, `gauge.blood` | The button of a panel, and a bar with a value |
+| `shortcuts.blood` | Keyboard shortcuts and sequences, for each layer and scope, and their text |
+| `color_scheme.blood` | Light, dark or as the system, and a saved choice |
 
 A behavior has three parts:
 
@@ -52,4 +63,4 @@ behave.on_split(mut v, s.side, RANGE, 16.0) { e => .SizeSide(e) }
 blood test --release --timeout=100
 ```
 
-Two tests examine each order of the events of a pane and of a list, with `verify`.
+The tests with `model:` in their name examine each order of the events of a behavior, with `verify`.

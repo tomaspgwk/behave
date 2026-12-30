@@ -1,0 +1,81 @@
+/// Where the focus goes when a layer closes, also when the control that opened it is gone.
+namespace behave
+
+/// What the application knows when a layer opens.
+@derive(Eq, std.Show)
+pub struct FocusMark {
+    pub layer: str
+    /// The layer that had the focus. It can close before this one, as a menu that opens a dialog.
+    pub parent: str = ""
+    /// The control that opened the layer.
+    pub control: ui.Id = ui.Id.none()
+    /// What had the focus. For a shortcut in a text field it is the field, and not the control.
+    pub before: ui.Id = ui.Id.none()
+    /// What gets the focus when the control is gone or is off: the one after it, or the one before it.
+    pub near: ui.Id = ui.Id.none()
+    /// The user opened it with its control. Without it, `before` comes first.
+    pub by_control: bool = true
+    pub open: bool = true
+}
+
+@derive(Eq, std.Show)
+pub struct FocusReturn { pub marks: Vec<FocusMark> = [] }
+
+pub fn FocusReturn.opened(mut s: FocusReturn, move mark: FocusMark) {
+    s.marks.retain({ (m: FocusMark) -> bool => m.layer != mark.layer })
+    s.marks.push(FocusMark { open: true, ..mark })
+}
+
+/// Closes a layer and says where the focus goes, for `cmds.focus`. `takes` says if a node is on the
+/// screen and can have the focus. `None`: leave it where it is, because a layer that opened later
+/// has it, or no node can take it.
+pub fn FocusReturn.closed(mut s: FocusReturn, layer: str, takes: |ui.Id| -> bool) -> Option<ui.Id> {
+    let .Some(i) = s.find(layer) else { return .None }
+    s.marks[i].open = false
+    let covered = false
+    for k in i + 1..s.marks.len() { if s.marks[k].open { covered = true } }
+    let to: Option<ui.Id> = if covered { .None } else { s.first(layer, takes) }
+    s.prune()
+    to
+}
+
+/// The place that gets the focus when the entry `at` of a list goes away, among the `left` that
+/// stay: the one that followed it, or the last one.
+pub fn focus_after_loss(at: u64, left: u64) -> Option<u64> { if left == 0 { .None } else { .Some(std.num.min(at, left - 1)) } }
+
+priv fn FocusReturn.first(s: FocusReturn, layer: str, takes: |ui.Id| -> bool) -> Option<ui.Id> {
+    let at = layer.clone()
+    // The other places of a layer come after all the ones of the layers around it.
+    let rest: Vec<(ui.Id, ui.Id)> = []
+    for _ in 0..s.marks.len() {
+        let .Some(i) = s.find(at) else { break }
+        let m = s.marks[i]
+        for id in if m.by_control { [m.control, m.before] } else { [m.before, ui.Id.none()] } { if !id.is_none() && takes(id) { return .Some(id) } }
+        rest.push((m.control, m.near))
+        at = m.parent.clone()
+    }
+    for k in 0..rest.len() {
+        let (control, near) = rest[rest.len() - 1 - k]
+        for id in [control, near] { if !id.is_none() && takes(id) { return .Some(id) } }
+    }
+    .None
+}
+
+/// A closed layer stays while an open one leads to it.
+priv fn FocusReturn.prune(mut s: FocusReturn) {
+    let kept: Vec<str> = []
+    for m in s.marks {
+        if !m.open { continue }
+        let at = m.layer.clone()
+        while !at.is_empty() && !kept.contains(at) {
+            kept.push(at.clone())
+            at = if s.find(at) is .Some(i) { s.marks[i].parent.clone() } else { "" }
+        }
+    }
+    s.marks.retain({ (m: FocusMark) -> bool => kept.contains(m.layer) })
+}
+
+priv fn FocusReturn.find(s: FocusReturn, layer: str) -> Option<u64> {
+    for i in 0..s.marks.len() { if s.marks[i].layer == layer { return .Some(i) } }
+    .None
+}

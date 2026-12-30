@@ -1,0 +1,42 @@
+namespace behave
+
+priv struct FoldApp { open: bool = false, off: bool = false }
+
+priv fn fold_draw(a: FoldApp, mut v: ui.View<bool>) {
+    v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.row("more", ui.Box { w: .Fixed(100.0), h: .Fixed(30.0) }) { mut v => on_disclosure(mut v, "More", a.open, a.off, !a.open) }
+        if a.open { v.text("panel", "Panel", ui.StyleId.none()) }
+    }
+}
+
+priv fn fold_on(mut a: FoldApp, move msg: bool, move cmds: ui.Cmds<bool>) -> ui.Cmds<bool> {
+    a.open = msg
+    cmds
+}
+
+priv fn folded(move app: FoldApp, inputs: [ui.Input]) -> (bool, str) {
+    let scene = ui.Scene.open<bool>(64, 300.0, 200.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(app, mut shell, ui.OutlineText {}, fold_draw)
+    for i in inputs {
+        scene.input_with(mut app, i.clone(), fold_draw, fold_on)
+        scene.invalidate()
+        let _ = scene.step_with(app, mut shell, ui.OutlineText {}, fold_draw)
+    }
+    (app.open, scene.a11y.speak(ui.key("root").child("more")))
+}
+
+test "in the scene a click and the Enter open and close a panel, and the screen reader knows it" {
+    // Act
+    let (clicked, says) = folded(FoldApp {}, [ui.Input.Down { x: 10.0, y: 10.0 }, .Up { x: 10.0, y: 10.0 }])
+    let (key, after) = folded(FoldApp { open: true }, [ui.Input.Key { key: .Tab }, .Key { key: .Enter }])
+    // Assert
+    assert clicked && says.contains("More") && says.contains("expanded") && !key && !after.contains("expanded")
+}
+
+test "in the scene a panel that is off does not open" {
+    // Act
+    let (open, says) = folded(FoldApp { off: true }, [ui.Input.Down { x: 10.0, y: 10.0 }, .Up { x: 10.0, y: 10.0 }])
+    // Assert
+    assert !open && says.contains("dimmed")
+}

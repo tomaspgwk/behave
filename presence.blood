@@ -1,0 +1,57 @@
+/// A thing that comes in and goes out with a motion: it stays on the screen until the motion ends.
+namespace behave
+
+/// `Presence {}` is not on the screen. `Presence.there()` is, without a motion.
+@derive(Eq, std.Show, Copy)
+pub struct Presence {
+    pub open: bool = false
+    /// How much of it shows at `at_ms`, from 0 to 1.
+    pub from: f32 = 0.0
+    pub at_ms: u64 = 0
+    pub end_ms: u64 = 0
+    pub moving: bool = false
+}
+
+@derive(Eq, std.Hash, std.Show, Copy)
+pub enum PresenceDone {
+    Nothing
+    /// It is all in. Now the application can measure it.
+    Shown
+    /// It is not on the screen: do not draw it.
+    Gone
+}
+
+pub fn Presence.there() -> Presence { Presence { open: true, from: 1.0 } }
+
+/// Starts to come in or to go out. A change in the middle goes back from there, in the time that
+/// the part needs. When some things go out together, use the longest time for all.
+pub fn Presence.set(mut s: Presence, open: bool, long_ms: u64, now_ms: u64) -> PresenceDone {
+    if s.open == open { return .Nothing }
+    s.from = s.part(now_ms)
+    s.open = open
+    s.at_ms = now_ms
+    let rest = if open { 1.0 - s.from } else { s.from }
+    s.end_ms = now_ms + std.f32.ceil(rest * long_ms.to_f32()).to_u64()
+    s.moving = true
+    s.tick(now_ms)
+}
+
+/// Call it at `Presence.wakes_at`. It answers one time for each motion.
+pub fn Presence.tick(mut s: Presence, now_ms: u64) -> PresenceDone {
+    if !s.moving || now_ms < s.end_ms { return .Nothing }
+    s.moving = false
+    if s.open { .Shown } else { .Gone }
+}
+
+/// Whether the application draws it now. While it goes out, it is not in use.
+pub fn Presence.drawn(s: Presence) -> bool { s.open || s.moving }
+
+/// How much of it shows, from 0 to 1, along a line. For a spring, use `v.spring` with `open`.
+pub fn Presence.part(s: Presence, now_ms: u64) -> f32 {
+    let to = if s.open { 1.0f32 } else { 0.0 }
+    if !s.moving || now_ms >= s.end_ms { return to }
+    let along = now_ms.saturating_sub(s.at_ms).to_f32() / (s.end_ms - s.at_ms).to_f32()
+    s.from + (to - s.from) * along
+}
+
+pub fn Presence.wakes_at(s: Presence) -> Option<u64> { if s.moving { .Some(s.end_ms) } else { .None } }

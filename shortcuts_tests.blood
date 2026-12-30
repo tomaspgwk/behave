@@ -1,0 +1,338 @@
+namespace behave
+
+priv fn typed(key: str, mods: ui.Mods) -> ShortcutPress { ShortcutPress { key: key_named(key) ?? ui.KeyIn.Tab, mods } }
+priv fn plain(key: str) -> ShortcutPress { typed(key, ui.Mods {}) }
+priv fn action(name: str, keys: str) -> Shortcut { Shortcut { name: name.clone(), keys: keys.clone() } }
+
+/// What each press does, a step of 100 ms for each one.
+priv fn ran(list: [Shortcut], presses: [ShortcutPress], at: ShortcutsAt) -> Vec<Vec<str>> {
+    let s = Shortcuts {}
+    [s.hear(presses[i], list, Layers {}, at, i * 100) for i in 0..presses.len()]
+}
+
+test "a chord needs its modifiers and no other" {
+    // Arrange
+    let list = [action("find", "mod+k")]
+    // Act
+    let did = ran(list, [typed("k", ui.Mods { cmd: true }), typed("K", ui.Mods { cmd: true }), plain("k"), typed("k", ui.Mods { cmd: true, shift: true })], ShortcutsAt {})
+    // Assert
+    assert did == [["find"], ["find"], [], []]
+}
+
+test "Control is another key on Apple, and the same as mod on the others" {
+    // Arrange
+    let list = [action("a", "ctrl+a"), action("b", "cmd+b")]
+    let (command, control) = (ui.Mods { cmd: true }, ui.Mods { ctrl: true })
+    let presses = [typed("a", command), typed("a", control), typed("b", command), typed("b", control)]
+    // Act
+    let (apple, other) = (ran(list, presses, ShortcutsAt { apple: true }), ran(list, presses, ShortcutsAt {}))
+    // Assert
+    assert apple == [[], ["a"], ["b"], []] && other == [["a"], [], [], ["b"]]
+}
+
+test "a symbol comes with Shift, by its own name or by the one of its key" {
+    // Arrange
+    let list = [action("help", "?"), action("settings", "mod+,")]
+    let shift = ui.Mods { shift: true }
+    // Act
+    let did = ran(list, [plain("?"), typed("?", shift), typed("/", shift), plain("/"), typed(",", ui.Mods { cmd: true }), typed(",", ui.Mods { cmd: true, shift: true })], ShortcutsAt {})
+    // Assert
+    assert did == [["help"], ["help"], ["help"], [], ["settings"], []]
+}
+
+test "each symbol of the keyboard of the USA has its own key" {
+    // Arrange
+    let list = [action(k, k) for k in ["$$", "%", "*", ")", "|", "\"", "<"]]
+    let shift = ui.Mods { shift: true }
+    // Act
+    let did = ran(list, [typed(k, shift) for k in ["4", "5", "8", "0", "\\", "'", ","]], ShortcutsAt {})
+    // Assert
+    assert did == [["$$"], ["%"], ["*"], [")"], ["|"], ["\""], ["<"]]
+}
+
+test "the keys have other names, and a key that does not exist does nothing" {
+    // Arrange
+    let list = [action("close", "esc"), action("go", "return"), action("run", "F5"), action("bad", "mod+hyper"), action("none", "")]
+    // Act
+    let did = ran(list, [plain("escape"), plain("enter"), plain("f5"), plain("h")], ShortcutsAt {})
+    // Assert
+    assert did == [["close"], ["go"], ["run"], []] && key_named("f0") is .None && key_named("f36") is .None
+}
+
+test "one action has more than one shortcut" {
+    // Arrange
+    let list = [action("redo", "mod+shift+z mod+y")]
+    // Act
+    let did = ran(list, [typed("z", ui.Mods { cmd: true, shift: true }), typed("y", ui.Mods { cmd: true })], ShortcutsAt {})
+    // Assert
+    assert did == [["redo"], ["redo"]] && shortcut_text("mod+shift+z mod+y", false) == "Ctrl+Shift+Z"
+}
+
+test "in a field only the shortcuts with a modifier run, unless they say another thing" {
+    // Arrange
+    let list = [action("a", "a"), action("b", "mod+b"), Shortcut { in_fields: .Always, ..action("c", "c") }, Shortcut { in_fields: .Never, ..action("d", "mod+d") }, action("e", "g then e")]
+    let command = ui.Mods { cmd: true }
+    // Act
+    let did = ran(list, [plain("a"), typed("b", command), plain("c"), typed("d", command), plain("g"), plain("e")], ShortcutsAt { typing: true })
+    // Assert
+    assert did == [[], ["b"], ["c"], [], [], []]
+}
+
+test "the Enter is for the button that has the focus" {
+    // Arrange
+    let list = [action("go", "enter"), action("send", "mod+enter")]
+    let presses = [plain("enter"), typed("enter", ui.Mods { cmd: true })]
+    // Act
+    let (on, off) = (ran(list, presses, ShortcutsAt { on_button: true }), ran(list, presses, ShortcutsAt {}))
+    // Assert
+    assert on == [[], ["send"]] && off == [["go"], ["send"]]
+}
+
+test "a key that stays down runs only the shortcut that wants it, and not an older one" {
+    // Arrange
+    let list = [Shortcut { repeats: true, ..action("next", "j") }, Shortcut { repeats: true, ..action("old", "x") }, action("new", "x")]
+    // Act
+    let did = ran(list, [ShortcutPress { repeat: true, ..plain("j") }, ShortcutPress { repeat: true, ..plain("x") }, plain("x")], ShortcutsAt {})
+    // Assert
+    assert did == [["next"], [], ["new"]]
+}
+
+test "a scope and a condition turn a shortcut on and off" {
+    // Arrange
+    let list = [Shortcut { scope: "editor", ..action("bold", "mod+b") }, Shortcut { off: true, ..action("off", "mod+b") }]
+    let s = Shortcuts {}
+    let press = typed("b", ui.Mods { cmd: true })
+    // Act
+    let out = s.hear(press, list, Layers {}, ShortcutsAt {}, 0)
+    s.set_scope("editor", true)
+    let on = s.hear(press, list, Layers {}, ShortcutsAt {}, 0)
+    s.set_scope("editor", false)
+    // Assert
+    assert out.is_empty() && on == ["bold"] && s.scopes.is_empty()
+}
+
+test "a dialog stops the shortcuts of the page, and its own ones run" {
+    // Arrange
+    let list = [action("page", "k"), Shortcut { layer: "ask", ..action("ask", "k") }, Shortcut { layer: "menu", ..action("menu", "m") }]
+    let layers = Layers {}
+    let s = Shortcuts {}
+    // Act
+    let before = s.hear(plain("k"), list, layers, ShortcutsAt {}, 0)
+    layers.push(PopupKind.Dialog.layer("ask", ""))
+    let open = [s.hear(plain("k"), list, layers, ShortcutsAt {}, 0), s.hear(plain("m"), list, layers, ShortcutsAt {}, 0)]
+    let hints = [h.name.clone() for h in s.hints(list, layers, false)]
+    // Assert
+    assert before == ["page"] && open == [["ask"], []] && hints == ["ask"]
+}
+
+test "the Escape closes a layer before it is a shortcut of the page" {
+    // Arrange
+    let list = [action("stop", "escape")]
+    let layers = Layers {}
+    layers.push(PopupKind.Tooltip.layer("tip", ""))
+    let s = Shortcuts {}
+    // Act
+    let open = s.hear(plain("escape"), list, layers, ShortcutsAt {}, 0)
+    let _ = layers.close("tip", false)
+    // Assert
+    assert open.is_empty() && s.hear(plain("escape"), list, layers, ShortcutsAt {}, 0) == ["stop"]
+}
+
+test "a sequence runs when its steps come one after the other" {
+    // Arrange
+    let list = [action("inbox", "g then i"), action("three", "a then b then c")]
+    // Act
+    let did = ran(list, [plain("g"), plain("i"), plain("g"), plain("x"), plain("i"), plain("a"), plain("b"), plain("c")], ShortcutsAt {})
+    // Assert
+    assert did == [[], ["inbox"], [], [], [], [], [], ["three"]]
+}
+
+test "a sequence waits one second for its next step" {
+    // Arrange
+    let list = [action("inbox", "g then i")]
+    let s = Shortcuts {}
+    let _ = s.hear(plain("g"), list, Layers {}, ShortcutsAt {}, 0)
+    let late = s.clone()
+    // Act
+    let wakes = s.wakes_at()
+    let (soon, after) = (s.hear(plain("i"), list, Layers {}, ShortcutsAt {}, 999), late.hear(plain("i"), list, Layers {}, ShortcutsAt {}, 1000))
+    // Assert
+    assert wakes == .Some(1000) && soon == ["inbox"] && after.is_empty() && late.wakes_at() is .None
+}
+
+test "a shortcut that starts a sequence waits, and runs when the sequence does not come" {
+    // Arrange
+    let list = [action("top", "g"), action("inbox", "g then i"), action("other", "x")]
+    let s = Shortcuts {}
+    // Act
+    let first = s.hear(plain("g"), list, Layers {}, ShortcutsAt {}, 0)
+    let waited = s.tick(list, Layers {}, ShortcutsAt {}, 1000)
+    let did = ran(list, [plain("g"), plain("x"), plain("g"), plain("i"), plain("g"), plain("q")], ShortcutsAt {})
+    // Assert
+    assert first.is_empty() && waited == ["top"] && did == [[], ["top", "other"], [], ["inbox"], [], ["top"]]
+}
+
+test "a shortcut that goes away while it waits does not run" {
+    // Arrange
+    let list = [action("top", "g"), action("inbox", "g then i")]
+    let changed = [action("top", "h"), action("inbox", "g then i")]
+    let s = Shortcuts {}
+    let _ = s.hear(plain("g"), list, Layers {}, ShortcutsAt {}, 0)
+    let other = s.clone()
+    // Act
+    let (gone, new) = (s.tick([action("inbox", "g then i")], Layers {}, ShortcutsAt {}, 1000), other.tick(changed, Layers {}, ShortcutsAt {}, 1000))
+    // Assert
+    assert gone.is_empty() && new.is_empty()
+}
+
+test "a longer sequence waits for the longest one, and wins over a shortcut on its last key" {
+    // Arrange
+    let list = [action("i", "i"), action("gi", "g then i"), action("gix", "g then i then x")]
+    // Act
+    let short = ran(list, [plain("g"), plain("i"), plain("q")], ShortcutsAt {})
+    let long = ran(list, [plain("g"), plain("i"), plain("x")], ShortcutsAt {})
+    // Assert
+    assert short == [[], [], ["gi"]] && long == [[], [], ["gix"]]
+}
+
+test "two shortcuts that wait run in the order of their keys" {
+    // Arrange
+    let list = [action("g", "g"), action("h", "h"), action("ghi", "g then h then i"), action("hk", "h then k")]
+    // Act
+    let both = ran(list, [plain("g"), plain("h"), plain("q")], ShortcutsAt {})
+    let later = ran(list, [plain("g"), plain("h"), plain("k")], ShortcutsAt {})
+    // Assert
+    assert both == [[], [], ["g", "h"]] && later == [[], [], ["g", "hk"]]
+}
+
+test "the text of a shortcut follows the system" {
+    // Act
+    let apple = [shortcut_text(k, true) for k in ["mod+shift+n", "shift+ctrl+alt+cmd+k", "mod+enter", "g then i", "pagedown", "f5"]]
+    let other = [shortcut_text(k, false) for k in ["mod+shift+n", "alt+up", "mod+delete", "g then i", "", "mod+,"]]
+    // Assert
+    assert apple == ["⇧⌘N", "⌃⌥⇧⌘K", "⌘↩", "G I", "⇟", "F5"] && other == ["Ctrl+Shift+N", "Alt+Up", "Ctrl+Del", "G I", "", "Ctrl+,"]
+}
+
+test "two actions with the same keys in one place clash" {
+    // Arrange
+    let list = [action("a", "mod+k g then i"), action("b", "ctrl+k"), Shortcut { scope: "editor", ..action("c", "mod+k") }, action("d", "g then i"), Shortcut { off: true, ..action("e", "mod+k") }]
+    // Act
+    let clashes = shortcut_clashes(list, false)
+    // Assert
+    assert clashes == [("a", "b"), ("a", "d")]
+}
+
+// Every order of three keys and of the time
+
+@derive(Eq, std.Show, Copy)
+priv enum TypeAct { Press { which: u64 }, Wait }
+
+@derive(Eq, std.Show)
+priv struct TypeSeen { s: Shortcuts, now: u64, last: str, ran: Vec<str>, left: u64 }
+
+impl std.Hash for TypeSeen { fn hash(v: Self) -> u64 { "$v".hash() } }
+
+priv struct TypeModel { drops: bool = false }
+
+impl verify.Named<TypeAct> for TypeModel {
+    fn action_name(_m: Self, a: TypeAct) -> str { match a { .Press(_) => "press", .Wait => "wait" } }
+}
+
+priv fn type_list() -> Vec<Shortcut> { [action("g", "g"), action("gi", "g then i"), action("i", "i"), action("gig", "g then i then g"), action("x", "x")] }
+
+/// What a person expects: the longest sequence from each place, from the first key to the last one.
+priv fn expected(keys: str) -> Vec<str> {
+    let all: Vec<str> = []
+    let i = 0u64
+    while i < keys.len() {
+        let rest = keys[i..keys.len()]
+        let name = if rest.starts_with("gig") { "gig" } else if rest.starts_with("gi") { "gi" } else { rest[0..1] }
+        i += name.len()
+        if name != "." { all.push(name.clone()) }
+    }
+    all
+}
+
+impl verify.Model<TypeSeen, TypeAct> for TypeModel {
+    fn init(_m: Self, mut out: Vec<TypeSeen>) { out.push(TypeSeen { s: Shortcuts {}, now: 0, last: "", ran: [], left: 7 }) }
+
+    fn actions(_m: Self, s: TypeSeen, mut out: Vec<TypeAct>) {
+        if s.left == 0 { return }
+        for which in 0..3u64 { out.push(.Press(which)) }
+        if s.s.wakes_at() is .Some(_) { out.push(.Wait) }
+    }
+
+    fn step(m: Self, old: TypeSeen, act: TypeAct) -> Option<TypeSeen> {
+        let now = TypeSeen { s: old.s.clone(), now: old.now, last: old.last.clone(), ran: old.ran.clone(), left: old.left - 1 }
+        let list = type_list()
+        let did = match act {
+            .Press(which) => {
+                let key = ["g", "i", "x"][which]
+                now.last.push(key)
+                now.s.hear(plain(key), list, Layers {}, ShortcutsAt {}, now.now)
+            }
+            .Wait => {
+                now.now = old.s.until_ms
+                now.last.push(".")
+                now.s.tick(list, Layers {}, ShortcutsAt {}, now.now)
+            }
+        }
+        if m.drops { now.s.held.clear() }
+        for name in did { now.ran.push(name.clone()) }
+        .Some(now)
+    }
+
+    fn check(_m: Self, s: TypeSeen, mut out: Vec<verify.FailureId>) {
+        if s.s.typed.is_empty() && s.ran != expected(s.last) { out.push(verify.FailureId.invariant("state", .Custom("each_key_does_one_thing"))) }
+        if s.s.held.len() > s.s.typed.len() { out.push(verify.FailureId.invariant("state", .Custom("what_waits_has_its_keys"))) }
+    }
+}
+
+test "model: each key of each order does one thing, in its order" {
+    let spec = verify.spec<TypeModel, TypeSeen, TypeAct>(TypeModel {})
+    let space = spec.explore(.{ name: "shortcuts", deadlock: false })
+    assert space.states_len() > 1000
+}
+
+test "model: the check finds a shortcut that nobody runs" {
+    let broken = verify.spec<TypeModel, TypeSeen, TypeAct>(TypeModel { drops: true })
+    let proof = broken.try_explore(.{ name: "shortcuts", deadlock: false }).verdict
+    verify.breaks("nobody_runs_it", proof, op: .Some("state")).assert_caught()
+}
+
+priv struct KeyApp { s: Shortcuts = Shortcuts {}, field: str = "", did: Vec<str> = [], now_ms: u64 = 0 }
+@derive(Eq, std.Show) priv enum KeyMsg { Pressed { press: ShortcutPress }, Typed { text: str } }
+
+priv fn key_list() -> Vec<Shortcut> { [action("find", "mod+k"), action("inbox", "g then i"), action("help", "?")] }
+
+priv fn key_draw(a: KeyApp, mut v: ui.View<KeyMsg>) {
+    v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        on_shortcuts(mut v, key_list(), "", ShortcutsAt {}) { p => .Pressed(p) }
+        v.field("field", "Field", a.field, ui.FieldSpec { h: .Fixed(30.0) }, { move text => .Typed(text) })
+    }
+}
+
+priv fn key_on(mut a: KeyApp, move msg: KeyMsg, move cmds: ui.Cmds<KeyMsg>) -> ui.Cmds<KeyMsg> {
+    match move msg {
+        .Typed(text) => a.field = move text
+        .Pressed(press) => for name in a.s.hear(press, key_list(), Layers {}, ShortcutsAt {}, a.now_ms) { a.did.push(name.clone()) }
+    }
+    cmds
+}
+
+test "in the scene the keys run the shortcuts, and a field keeps its letters" {
+    // Arrange
+    let app = KeyApp {}
+    let scene = ui.Scene.open<KeyMsg>(64, 300.0, 200.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(app, mut shell, ui.OutlineText {}, key_draw)
+    let keys = [ui.Input.Key { key: .Char('g') }, .Key { key: .Char('i') }, .Key { key: .Char('k'), mods: ui.Mods { cmd: true } }, .Key { key: .Char('/'), mods: ui.Mods { shift: true } }, .Key { key: .Tab }, .Key { key: .Char('g') }, .Key { key: .Char('i') }, .Key { key: .Char('k'), mods: ui.Mods { cmd: true } }]
+    // Act
+    for i in keys {
+        scene.input_with(mut app, i.clone(), key_draw, key_on)
+        scene.invalidate()
+        let _ = scene.step_with(app, mut shell, ui.OutlineText {}, key_draw)
+    }
+    // Assert
+    assert app.did == ["inbox", "find", "help", "find"]
+}

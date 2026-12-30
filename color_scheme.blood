@@ -1,0 +1,36 @@
+/// The choices of a person that the application saves: light or dark, and any other one of a list.
+namespace behave
+
+/// What the person chose. `System` follows the system.
+@derive(Eq, std.Hash, std.Show, Copy)
+pub enum ColorScheme { System, Light, Dark }
+
+/// The names under which an application saves a choice, in the order of `ColorScheme`.
+pub const COLOR_SCHEMES: [str; 3] = ["system", "light", "dark"]
+
+/// Whether the window is dark now. `system` is what the system prefers: dark, light, or not known,
+/// and then the window has the look `unknown`.
+pub fn ColorScheme.dark(s: ColorScheme, system: Option<bool>, unknown: bool) -> bool {
+    match s {
+        .System => system ?? unknown
+        .Light => false
+        .Dark => true
+    }
+}
+
+pub fn ColorScheme.name(s: ColorScheme) -> str {
+    match s { .System => "system", .Light => "light", .Dark => "dark" }
+}
+
+/// The choice with a saved name. A name that does not exist is `System`.
+pub fn color_scheme_saved(name: Option<str>) -> ColorScheme {
+    match saved_choice(COLOR_SCHEMES, name, 0) { 1 => .Light, 2 => .Dark, _ => .System }
+}
+
+/// The place in `choices` of a saved value. A value that is not one of them, as one of an old
+/// version, or no value at all, is `usual`.
+pub fn saved_choice(choices: [str], saved: Option<str>, usual: u64) -> u64 {
+    let .Some(name) = saved else { return usual }
+    for i in 0..choices.len() { if choices[i] == name { return i } }
+    usual
+}

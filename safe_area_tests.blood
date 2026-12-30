@@ -1,0 +1,101 @@
+namespace behave
+
+// A submenu at the right of an entry that ends at 200.
+priv const SUBMENU: Area = Area { x: 200.0, y: 100.0, w: 160.0, h: 200.0 }
+
+priv fn left_at(x: f32, y: f32, to: Area, across: bool) -> SafeArea {
+    let s = SafeArea {}
+    s.start(x, y, to, across, 0)
+    s
+}
+
+test "the way to a submenu goes over the other entries" {
+    // Arrange
+    let s = left_at(190.0, 120.0, SUBMENU, true)
+    // Act
+    let toward = s.ignores(195.0, 140.0, 10)
+    // Assert
+    assert toward && s.active(100)
+}
+
+test "a move away from the submenu, or out of the triangle, changes the entry" {
+    // Arrange
+    let away = left_at(190.0, 120.0, SUBMENU, true)
+    let out = left_at(190.0, 120.0, SUBMENU, true)
+    let down = left_at(195.0, 120.0, SUBMENU, true)
+    // Act
+    let ignored = [away.ignores(150.0, 140.0, 10), out.ignores(195.0, 400.0, 10), down.ignores(195.0, 130.0, 10)]
+    // Assert
+    assert ignored == [false, false, false] && away.wakes_at() is .None
+}
+
+test "a pointer that rests on the way is on the entry below it" {
+    // Arrange
+    let s = left_at(190.0, 120.0, SUBMENU, true)
+    let _ = s.ignores(195.0, 140.0, 10)
+    // Act
+    let wakes = s.wakes_at()
+    let late = s.ignores(196.0, 141.0, 110)
+    // Assert
+    assert wakes == .Some(110) && !late && !s.active(110) && s.active(109)
+}
+
+test "the triangle also goes to a submenu at the left, and to a panel below" {
+    // Arrange
+    let left = left_at(110.0, 120.0, Area { y: 100.0, w: 100.0, h: 200.0 }, true)
+    let panel = Area { x: 80.0, y: 60.0, w: 320.0, h: 100.0 }
+    let below = left_at(170.0, 40.0, panel, false)
+    let sideways = left_at(170.0, 40.0, panel, false)
+    // Act
+    let ignored = [left.ignores(105.0, 140.0, 5), below.ignores(180.0, 50.0, 5), sideways.ignores(200.0, 41.0, 5)]
+    // Assert
+    assert ignored == [true, true, false]
+}
+
+test "a move without a control that opened a window changes the entry" {
+    // Arrange
+    let s = left_at(190.0, 120.0, SUBMENU, true)
+    // Act
+    s.stop()
+    // Assert
+    assert !s.ignores(195.0, 140.0, 10) && !s.active(10) && s.wakes_at() is .None
+}
+
+test "the pointer goes from a control to its window by any edge" {
+    // Arrange
+    let control = Area { x: 100.0, y: 100.0, w: 60.0, h: 30.0 }
+    let below = Area { x: 40.0, y: 150.0, w: 300.0, h: 100.0 }
+    let above = Area { x: 40.0, y: 0.0, w: 300.0, h: 80.0 }
+    // Act
+    let gap = bridged(control, below, 130.0, 140.0)
+    let sideways = bridged(control, below, 170.0, 130.0)
+    let up = bridged(control, above, 130.0, 90.0)
+    let other_way = [bridged(control, below, 130.0, 90.0), bridged(control, below, 300.0, 110.0), bridged(control, below, 400.0, 200.0)]
+    // Assert
+    assert gap && sideways && up && other_way == [false, false, false]
+}
+
+test "the gap between a control and its window has a place on each side" {
+    // Arrange
+    let control = Area { x: 100.0, y: 100.0, w: 50.0, h: 20.0 }
+    let around = [Area { x: 100.0, y: 130.0, w: 80.0, h: 40.0 }, Area { x: 100.0, y: 50.0, w: 80.0, h: 40.0 }, Area { x: 160.0, y: 100.0, w: 80.0, h: 40.0 }, Area { x: 10.0, y: 100.0, w: 80.0, h: 40.0 }]
+    // Act
+    let gaps = [bridge_gap(control, a) for a in around]
+    // Assert
+    assert gaps[0].y == 120.0 && gaps[0].h == 10.0 && gaps[1].y == 90.0 && gaps[1].h == 10.0
+    assert gaps[2].x == 150.0 && gaps[2].w == 10.0 && gaps[3].x == 90.0 && gaps[3].w == 10.0
+    assert bridge_gap(control, control).w == 0.0
+}
+
+test "each point of a control and of its window is on the way" {
+    verify.property(seed: 3, trials: 300) { mut t =>
+        // Arrange
+        let a = Area { x: t.uint_span(0, 300).to_f32(), y: t.uint_span(0, 300).to_f32(), w: 40.0, h: 30.0 }
+        let b = Area { x: t.uint_span(0, 300).to_f32(), y: t.uint_span(0, 300).to_f32(), w: 40.0, h: 30.0 }
+        let part = t.uint_span(0, 10).to_f32() / 10.0
+        // Act
+        let (x, y) = (a.x + 20.0 + (b.x - a.x) * part, a.y + 15.0 + (b.y - a.y) * part)
+        // Assert
+        bridged(a, b, x, y) && !bridged(a, b, -200.0, y)
+    }
+}
