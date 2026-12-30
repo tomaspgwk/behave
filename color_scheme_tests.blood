@@ -1,0 +1,36 @@
+namespace behave
+
+test "a choice of the person wins over the system" {
+    // Arrange
+    let systems: Vec<Option<bool>> = [.Some(true), .Some(false), .None]
+    // Act
+    let light = [ColorScheme.Light.dark(s, true) for s in systems]
+    let dark = [ColorScheme.Dark.dark(s, false) for s in systems]
+    // Assert
+    assert light == [false, false, false] && dark == [true, true, true]
+}
+
+test "without a choice the window follows the system, and has a look when the system says nothing" {
+    // Act
+    let looks = [ColorScheme.System.dark(.Some(true), false), ColorScheme.System.dark(.Some(false), true), ColorScheme.System.dark(.None, true), ColorScheme.System.dark(.None, false)]
+    // Assert
+    assert looks == [true, false, true, false]
+}
+
+test "each choice comes back from its saved name" {
+    // Arrange
+    let all = [ColorScheme.System, ColorScheme.Light, ColorScheme.Dark]
+    // Act
+    let back = [color_scheme_saved(.Some(c.name())) for c in all]
+    // Assert
+    assert back == all
+}
+
+test "a saved value that is not a choice is the usual one" {
+    // Arrange
+    let tones = ["none", "pale", "medium"]
+    // Act
+    let places = [saved_choice(tones, .Some("medium"), 1), saved_choice(tones, .Some("old"), 1), saved_choice(tones, .None, 2)]
+    // Assert
+    assert places == [2, 1, 2] && color_scheme_saved(.Some("sepia")) == .System && color_scheme_saved(.None) == .System
+}
