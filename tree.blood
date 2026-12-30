@@ -1,0 +1,335 @@
+/// A tree of entries with one stop of `Tab`: what is open, selected and checked, the keys, and the
+/// children that come later.
+namespace behave
+
+/// What the application has. Each list has places of `TreeData.nodes`.
+@derive(Eq, std.Hash, std.Show)
+pub struct TreeValue {
+    pub open: Vec<u64> = []
+    pub selected: Vec<u64> = []
+    /// See `TreeCheck` for what it has.
+    pub checked: Vec<u64> = []
+    /// The entry of the page that shows, which `Tab` gets to first.
+    pub current: Option<u64> = .None
+}
+
+@derive(Eq, std.Show, Copy)
+pub struct TreeRule {
+    pub select: SelectionKind = .One
+    /// The selection goes with the keys, when only one entry can be selected.
+    pub follows: bool = false
+    /// A press on the row of a branch opens and closes it. Its mark always does it.
+    pub press_opens: bool = true
+    /// Each entry has a check box, which Space uses.
+    pub check: Option<TreeCheck> = .None
+    /// The keys go over the entries that are off.
+    pub skip_off: bool = false
+    /// A branch without children asks for them the first time that it opens.
+    pub loads: bool = false
+    pub rtl: bool = false
+}
+
+@derive(Eq, std.Hash, std.Show, Copy)
+pub enum TreeLoading { Loading, Failed, Loaded }
+
+@derive(Eq, std.Hash, std.Show, Copy)
+pub struct TreeLoad { pub of: u64, pub now: TreeLoading }
+
+@derive(Eq, std.Hash, std.Show)
+pub struct Tree {
+    /// The entry with the focus.
+    pub at: Option<u64> = .None
+    pub selection: Selection = Selection {}
+    pub typeahead: Typeahead = Typeahead {}
+    pub loads: Vec<TreeLoad> = []
+    /// A branch that loads: the focus goes to its first child when it comes.
+    pub into: Option<u64> = .None
+}
+
+/// The part of a row: the row, the mark that opens a branch, or the check box.
+@derive(Eq, std.Show, Copy)
+pub enum TreePart { Row, Mark, Check }
+
+@derive(Eq, std.Show, Copy)
+pub struct TreeSpot { pub at: u64, pub part: TreePart = .Row }
+
+@derive(Eq, std.Show)
+pub enum TreeEvent {
+    Go { step: RovingStep, shift: bool }
+    /// The arrow to the children, and the one to the parent. `all`: the branch with all that it has.
+    In { all: bool }
+    Out { all: bool }
+    /// Opens the branches beside the entry with the focus.
+    Beside
+    Type { text: str }
+    /// The hand goes down on an entry.
+    Focus { at: u64 }
+    Press { on: TreeSpot, mods: ui.Mods }
+    Enter { mods: ui.Mods }
+    Space { shift: bool }
+    All
+    /// The children of a branch came, or not. `TreeData` already has them.
+    Loaded { of: u64, good: bool }
+}
+
+/// What the application must do after an event. More than one is possible.
+@derive(Eq, std.Show)
+pub struct TreeDone {
+    /// Put this entry in view.
+    pub show: Option<u64> = .None
+    /// The new value of each list.
+    pub open: Option<Vec<u64>> = .None
+    pub selected: Option<Vec<u64>> = .None
+    pub checked: Option<Vec<u64>> = .None
+    /// The user used this entry, as a file to open.
+    pub used: Option<u64> = .None
+    /// Get the children of this branch, and then send `Loaded`.
+    pub load: Option<u64> = .None
+    /// The user does not want them any more.
+    pub stop: Option<u64> = .None
+}
+
+pub fn Tree.hear(mut s: Tree, event: TreeEvent, tree: TreeData, value: TreeValue, rule: TreeRule, now_ms: u64) -> TreeDone {
+    let done = TreeDone {}
+    if event is .Loaded { of, good } {
+        if s.loading(of) is .Some(.Loading) { s.landed(of, good, tree, value, rule, mut done) }
+        return done
+    }
+    let shown = tree.visible(value.open)
+    let old = s.at
+    s.at = s.stop(tree, value, rule)
+    let .Some(i) = s.at else { return done }
+    match event {
+        .Go { step, shift } => {
+            let to = open_step(shown.len(), list_place(shown, s.at), step, RovingRule { skip_off: rule.skip_off }, { k => !tree.nodes[shown[k]].entry.off }) ?? return done
+            if shown[to] == i {
+                // The first key can put the focus on the only place where it can go.
+                if old is .None { done.show = s.at }
+                return done
+            }
+            let range = shift && rule.select is .Many
+            s.go(shown[to], tree, value, rule, !range, mut done)
+            if range { done.selected = s.pick(.Range { to: shown[to], from: .Some(i), adds: true }, tree, value, rule) }
+        }
+        .In(all) => {
+            if !tree.is_branch(i) { return done }
+            let off = tree.nodes[i].entry.off
+            if all {
+                if !off { s.turn_all(i, true, tree, value, rule, mut done) }
+            } else if !has_id(value.open, i) {
+                if off { return done }
+                if s.loading(i) is .Some(.Loading) { s.into = .Some(i) } else { s.turn(i, true, tree, value, rule, mut done) }
+            } else { for kid in tree.children(.Some(i)) { if !(rule.skip_off && tree.nodes[kid].entry.off) {
+                s.go(kid, tree, value, rule, true, mut done)
+                break
+            } } }
+        }
+        .Out(all) => {
+            let on = !tree.nodes[i].entry.off
+            if tree.is_branch(i) && all && on { s.turn_all(i, false, tree, value, rule, mut done) } else if has_id(value.open, i) && tree.is_branch(i) && on { s.turn(i, false, tree, value, rule, mut done) } else if tree.parent(i) is .Some(up) { s.go(up, tree, value, rule, true, mut done) }
+        }
+        .Beside => {
+            let open = value.open.clone()
+            for k in tree.children(tree.parent(i)) { if tree.is_branch(k) && !tree.nodes[k].entry.off && !s.needs(k, tree, rule) && !open.contains(k) { open.push(k) } }
+            if open.len() > value.open.len() { done.open = .Some(move open) }
+        }
+        .Type(text) => {
+            // An entry that is off can have the focus, thus the search finds it too.
+            let entries = [Entry { text: n.entry.text.clone(), off: rule.skip_off && n.entry.off } for n in tree.nodes]
+            if s.typeahead.hear_in(text, entries, shown, s.at, now_ms) is .Some(to) { s.go(to, tree, value, rule, true, mut done) }
+        }
+        .Focus(at) => s.at = .Some(at)
+        .Press { on, mods } => {
+            let off = tree.nodes[on.at].entry.off
+            s.at = .Some(on.at)
+            match on.part {
+                .Row => s.press(on.at, i, mods, tree, value, rule, mut done)
+                .Mark if !off => if mods.opt { s.turn_all(on.at, !has_id(value.open, on.at), tree, value, rule, mut done) } else { s.turn(on.at, !has_id(value.open, on.at), tree, value, rule, mut done) }
+                .Check => done.checked = tree_checked(tree, value, on.at, rule)
+                _ => {}
+            }
+        }
+        .Enter(mods) => s.press(i, i, mods, tree, value, rule, mut done)
+        .Space(shift) => {
+            if s.typeahead.active(now_ms) { return s.hear(.Type(" "), tree, value, rule, now_ms) }
+            if rule.check is .Some(_) { done.checked = tree_checked(tree, value, i, rule) } else { done.selected = s.pick(if shift && rule.select is .Many { .Range { to: i, from: .Some(i), adds: true } } else { .Toggle(i) }, tree, value, rule) }
+        }
+        .All => if rule.select is .Many { done.selected = s.pick(.All, tree, value, rule) }
+        .Loaded { .. } => {}
+    }
+    if done.open is .Some(open) { s.keep(tree, open) }
+    if s.into is .Some(_) && s.into != s.at { s.into = .None }
+    done
+}
+
+/// The entry that `Tab` gets to: the last one with the focus, the current one, the first selected one,
+/// or the first one. It always shows.
+pub fn Tree.stop(s: Tree, tree: TreeData, value: TreeValue, rule: TreeRule) -> Option<u64> {
+    let shown = tree.visible(value.open)
+    if s.at is .Some(at) { if shown.contains(at) && !(rule.skip_off && tree.nodes[at].entry.off) { return .Some(at) } }
+    if value.current is .Some(at) { if shown.contains(at) && !tree.nodes[at].entry.off { return .Some(at) } }
+    for i in shown { if has_id(value.selected, i) && !tree.nodes[i].entry.off { return .Some(i) } }
+    for i in shown { if !tree.nodes[i].entry.off { return .Some(i) } }
+    if shown.is_empty() || rule.skip_off { .None } else { .Some(shown[0]) }
+}
+
+/// Takes the focus out of a branch that closed, to the branch. Call it when the application closes one.
+pub fn Tree.keep(mut s: Tree, tree: TreeData, open: [u64]) {
+    let .Some(at) = s.at else { return }
+    for up in tree.ancestors(at) { if !has_id(open, up) {
+        s.at = .Some(up)
+        s.into = .None
+        return
+    } }
+}
+
+/// Opens all that has an entry, and gives it the focus.
+pub fn Tree.reveal(mut s: Tree, at: u64, tree: TreeData, value: TreeValue) -> TreeDone {
+    let open = tree_reveal(tree, value.open, at)
+    s.at = .Some(at)
+    TreeDone { show: .Some(at), open: if open.len() > value.open.len() { .Some(move open) } else { .None } }
+}
+
+/// Follows the entries after the tree changes. `place` says where an entry is now.
+pub fn Tree.relist(mut s: Tree, place: |u64| -> Option<u64>) {
+    if s.at is .Some(at) { s.at = place(at) }
+    if s.into is .Some(at) { s.into = place(at) }
+    s.selection.relist(place)
+    let loads: Vec<TreeLoad> = []
+    for l in s.loads { if place(l.of) is .Some(of) { loads.push(TreeLoad { of, now: l.now }) } }
+    s.loads = move loads
+}
+
+pub fn Tree.loading(s: Tree, of: u64) -> Option<TreeLoading> {
+    for l in s.loads { if l.of == of { return .Some(l.now) } }
+    .None
+}
+
+/// All the branches that can open now, for a button that opens all.
+pub fn Tree.branches(s: Tree, tree: TreeData, rule: TreeRule) -> Vec<u64> { [i for i in tree.all() if tree.is_branch(i) && !s.needs(i, tree, rule)] }
+
+/// The open branches with the ones that have an entry, as the current one.
+pub fn tree_reveal(tree: TreeData, open: [u64], at: u64) -> Vec<u64> {
+    let out = open.to_vec()
+    for up in tree.ancestors(at) { if !out.contains(up) { out.push(up) } }
+    out
+}
+
+/// Puts the tree on the node just closed, which is one stop of `Tab`. `at` is what is at a place of that
+/// node. The rows MUST NOT have a click of their own.
+pub fn on_tree<Msg>(mut v: ui.View<Msg>, s: Tree, rule: TreeRule, at: |f32, f32| -> Option<TreeSpot>, send: |move TreeEvent| -> Msg) {
+    v.on_input({ move e => if tree_input(e, s, rule, at) is .Some(event) { .Send(send(event)) } else { .Pass } })
+}
+
+/// The event of an input on a tree. A tree that the user can put in order calls it in the `rest` of
+/// `on_tree_sort`.
+pub fn tree_input(e: ui.InputEvent, s: Tree, rule: TreeRule, at: |f32, f32| -> Option<TreeSpot>) -> Option<TreeEvent> {
+    match e.kind {
+        // With Shift, the range starts at the entry that has the focus now.
+        .Down { button: .Left, .. } => if at(e.x, e.y) is .Some(on) { .Some(.Focus(if e.mods.shift { s.at ?? on.at } else { on.at })) } else { .None }
+        .Up { button: .Left } => if at(e.x, e.y) is .Some(on) { if e.mods.shift || s.at == .Some(on.at) { .Some(.Press { on, mods: e.mods }) } else { .None } } else { .None }
+        .Key { key, .. } => tree_key(key, e.mods, rule)
+        .Text(text) => .Some(if text == "*" { .Beside } else { .Type(text.clone()) })
+        _ => .None
+    }
+}
+
+pub fn tree_key(key: ui.KeyIn, mods: ui.Mods, rule: TreeRule) -> Option<TreeEvent> {
+    let far = mods.cmd || mods.ctrl
+    match key {
+        .Right | .Left if !far => .Some(if (key is .Right) != rule.rtl { .In(mods.opt) } else { .Out(mods.opt) })
+        .Char('a') if far && !mods.shift && !mods.opt && rule.select is .Many => .Some(.All)
+        .Enter if !far && !mods.opt => .Some(.Enter(mods))
+        .Space if !far && !mods.opt => .Some(.Space(mods.shift))
+        _ => if roving_key(key, ui.Mods {}, RovingRule {}) is .Some(step) && !mods.opt { .Some(.Go { step, shift: mods.shift }) } else { .None }
+    }
+}
+
+/// Says to a screen reader what the node just closed is: an entry of a tree. `said` has what `ui` does
+/// not know: the level, the place of `TreeData.place`, and a check box with only a part.
+pub fn describe_tree_entry<Msg>(mut v: ui.View<Msg>, tree: TreeData, i: u64, value: TreeValue, rule: TreeRule, mark: TreeMark, said: str) {
+    if rule.check is .Some(_) { v.describe_switch(mark is .On) }
+    let select = if rule.select is .None { 0 } else { ui.SELECTABLE | (if has_id(value.selected, i) { ui.SELECTED } else { 0 }) }
+    let entry = tree.nodes[i].entry
+    v.describe_label(entry.text)
+    v.describe(select | (if tree.is_branch(i) && has_id(value.open, i) { ui.EXPANDED } else { 0 }) | (if entry.off { ui.DISABLED } else { 0 }), said)
+}
+
+/// Gives the focus to an entry, and selects it when the rule says so.
+priv fn Tree.go(mut s: Tree, to: u64, tree: TreeData, value: TreeValue, rule: TreeRule, follow: bool, mut done: TreeDone) {
+    s.at = .Some(to)
+    s.into = .None
+    done.show = .Some(to)
+    if follow && rule.follows && rule.select is .One { done.selected = s.pick(.Only(to), tree, value, rule) }
+}
+
+priv fn Tree.pick(mut s: Tree, event: SelectionEvent, tree: TreeData, value: TreeValue, rule: TreeRule) -> Option<Vec<u64>> {
+    let next = s.selection.hear(event, value.selected, tree.visible(value.open), SelectionRule { kind: rule.select }, { k => !tree.nodes[k].entry.off })
+    if next is .Value(v) { .Some(v.clone()) } else { .None }
+}
+
+/// A press on a row, or Enter: it selects, opens or closes a branch, and uses the entry.
+priv fn Tree.press(mut s: Tree, at: u64, from: u64, mods: ui.Mods, tree: TreeData, value: TreeValue, rule: TreeRule, mut done: TreeDone) {
+    if tree.nodes[at].entry.off { return }
+    let many = rule.select is .Many
+    done.selected = s.pick(if many && mods.shift { .Range { to: at, from: .Some(from), adds: true } } else if many || mods.cmd || mods.ctrl { .Toggle(at) } else { .Only(at) }, tree, value, rule)
+    if tree.is_branch(at) && rule.press_opens { s.turn(at, !has_id(value.open, at), tree, value, rule, mut done) }
+    done.used = .Some(at)
+}
+
+/// Opens or closes a branch. A branch without its children asks for them, and a second time stops that.
+priv fn Tree.turn(mut s: Tree, at: u64, opens: bool, tree: TreeData, value: TreeValue, rule: TreeRule, mut done: TreeDone) {
+    if !tree.is_branch(at) { return }
+    if opens && s.needs(at, tree, rule) {
+        if s.loading(at) is .Some(.Loading) {
+            s.forget(at)
+            done.stop = .Some(at)
+        } else {
+            s.forget(at)
+            s.loads.push(TreeLoad { of: at, now: .Loading })
+            done.load = .Some(at)
+        }
+        return
+    }
+    done.open = .Some(selection_toggle(value.open, at))
+}
+
+priv fn Tree.turn_all(mut s: Tree, at: u64, opens: bool, tree: TreeData, value: TreeValue, rule: TreeRule, mut done: TreeDone) {
+    let all = [k for k in tree.below(at) if tree.is_branch(k)]
+    all.push(at)
+    let out = [k for k in value.open if !all.contains(k)]
+    if opens {
+        for k in all { if has_id(value.open, k) || !s.needs(k, tree, rule) { out.push(k) } }
+        if s.needs(at, tree, rule) && !(s.loading(at) is .Some(.Loading)) { s.turn(at, true, tree, value, rule, mut done) }
+    }
+    if out.len() != value.open.len() { done.open = .Some(move out) }
+}
+
+priv fn Tree.landed(mut s: Tree, of: u64, good: bool, tree: TreeData, value: TreeValue, rule: TreeRule, mut done: TreeDone) {
+    // The focus goes in only if it still waits on the branch.
+    let waits = s.into == .Some(of) && s.at == .Some(of)
+    s.forget(of)
+    s.loads.push(TreeLoad { of, now: if good { .Loaded } else { .Failed } })
+    if good && !has_id(value.open, of) {
+        let open = value.open.clone()
+        open.push(of)
+        done.open = .Some(move open)
+    }
+    if good && waits { for kid in tree.children(.Some(of)) { if !(rule.skip_off && tree.nodes[kid].entry.off) {
+        s.go(kid, tree, value, rule, true, mut done)
+        return
+    } } }
+}
+
+priv fn Tree.needs(s: Tree, i: u64, tree: TreeData, rule: TreeRule) -> bool { rule.loads && tree.children(.Some(i)).is_empty() && !(s.loading(i) is .Some(.Loaded)) }
+
+priv fn Tree.forget(mut s: Tree, of: u64) {
+    s.loads.retain({ (l: TreeLoad) -> bool => l.of != of })
+    if s.into == .Some(of) { s.into = .None }
+}
+
+priv fn tree_checked(tree: TreeData, value: TreeValue, i: u64, rule: TreeRule) -> Option<Vec<u64>> {
+    let .Some(check) = rule.check else { return .None }
+    if tree.nodes[i].entry.off { return .None }
+    .Some(tree.check(value.checked, i, check))
+}
