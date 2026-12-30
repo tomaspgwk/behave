@@ -30,7 +30,11 @@ pub struct FormCheck {
 }
 
 @derive(Eq, std.Hash, std.Show)
-pub struct Form { pub fields: Vec<FormField> = [] }
+pub struct Form {
+    pub fields: Vec<FormField> = []
+    /// The server did not answer yet. A new try to send does nothing.
+    pub sending: bool = false
+}
 
 /// What the form knows of a field that has something to know.
 @derive(Eq, std.Hash, std.Show)
@@ -49,7 +53,7 @@ pub enum FormEvent {
     Leave { name: str }
     Change { name: str }
     Submit
-    /// The server refused the form. No refusals: it took it.
+    /// The server refused the form. No refusals: it took it, or the sending failed.
     Answer { refusals: Vec<FormRefusal> }
     /// The application puts back the first values.
     Reset
@@ -90,15 +94,18 @@ pub fn Form.hear(mut f: Form, event: FormEvent, checks: [FormCheck]) -> FormDone
             .Nothing
         }
         .Submit => {
+            if f.sending { return .Nothing }
             for c in checks {
                 if !c.blocks() { continue }
                 let i = f.place(c.name)
                 f.fields[i].revealed = true
             }
             for c in checks { if c.blocks() { return .Focus { name: c.name.clone() } } }
+            f.sending = true
             .Send
         }
         .Answer { refusals } => {
+            f.sending = false
             for i in 0..f.fields.len() { f.fields[i].forgive() }
             for r in refusals {
                 let i = f.place(r.name)
@@ -108,7 +115,7 @@ pub fn Form.hear(mut f: Form, event: FormEvent, checks: [FormCheck]) -> FormDone
             .Nothing
         }
         .Reset => {
-            f.fields = []
+            f = Form {}
             .Nothing
         }
     }

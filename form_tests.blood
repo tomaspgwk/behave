@@ -56,6 +56,25 @@ test "the first refusal is the first one of the screen, and it does not stop a n
     assert f.shown(checks[0]) is .Nothing
 }
 
+test "a form that sends does not send again before the answer or a reset" {
+    // Arrange
+    let f = Form {}
+    let checks = form_checks(.None, .None)
+    // Act
+    let first = f.hear(.Submit, checks)
+    let sending = f.sending
+    let again = f.hear(.Submit, checks)
+    let bad = f.hear(.Submit, form_checks(FIELD_MISSING, .None))
+    let hidden = f.shown(form_checks(FIELD_MISSING, .None)[0])
+    let _ = f.hear(.Answer { refusals: [] }, checks)
+    let free = !f.sending
+    let answered = f.hear(.Submit, checks)
+    let _ = f.hear(.Reset, checks)
+    // Assert
+    assert first is .Send && sending && again is .Nothing && bad is .Nothing && hidden is .Nothing && free && answered is .Send
+    assert !f.sending && f.hear(.Submit, checks) is .Send
+}
+
 test "after an error of the server, the errors of the field wait for a new try" {
     // Arrange
     let f = Form {}
@@ -123,7 +142,7 @@ priv struct FormWorld { form: Form, bad: [bool; 2], tried: [bool; 2], refused: [
 @derive(Eq, std.Show, Copy)
 priv enum FormAct { Fix { at: u64 }, Spoil { at: u64 }, Leave { at: u64 }, Submit, Refuse { which: u64 }, Take, Reset }
 
-priv struct FormModel { moves: u64 = 6, keep_refusal: bool = false }
+priv struct FormModel { moves: u64 = 6, keep_refusal: bool = false, send_again: bool = false }
 
 priv const FORM_FIELDS: [str; 2] = ["name", "mail"]
 
@@ -147,6 +166,7 @@ impl verify.Model<FormWorld, FormAct> for FormModel {
     fn step(m: Self, old: FormWorld, act: FormAct) -> Option<FormWorld> {
         let s = old.clone()
         s.moves -= 1
+        let waits = s.sent
         let done = match act {
             .Fix(at) | .Spoil(at) => {
                 s.bad[at] = act is .Spoil(_)
@@ -156,8 +176,11 @@ impl verify.Model<FormWorld, FormAct> for FormModel {
             }
             .Leave(at) => s.form.hear(.Leave { name: FORM_FIELDS[at].clone() }, world_checks(s))
             .Submit => {
-                for i in 0..2u64 { s.tried[i] = s.tried[i] || s.bad[i] }
-                s.sent = !s.bad[0] && !s.bad[1]
+                if m.send_again { s.form.sending = false }
+                if !waits {
+                    for i in 0..2u64 { s.tried[i] = s.tried[i] || s.bad[i] }
+                    s.sent = !s.bad[0] && !s.bad[1]
+                }
                 s.form.hear(.Submit, world_checks(s))
             }
             .Refuse(which) => {
@@ -185,9 +208,9 @@ impl verify.Model<FormWorld, FormAct> for FormModel {
                 s.form.hear(.Reset, world_checks(s))
             }
         }
-        let first: u64 = match act { .Submit => if s.bad[0] { 0 } else if s.bad[1] { 1 } else { 9 }, .Refuse(_) => if s.refused[0] { 0 } else { 1 }, _ => 9 }
+        let first: u64 = match act { .Submit => if waits { 9 } else if s.bad[0] { 0 } else if s.bad[1] { 1 } else { 9 }, .Refuse(_) => if s.refused[0] { 0 } else { 1 }, _ => 9 }
         let got: u64 = if done is .Focus { name } { if name == "name" { 0 } else { 1 } } else { 9 }
-        s.wrong = got != first || (done is .Send) != (act is .Submit && s.sent)
+        s.wrong = got != first || (done is .Send) != (act is .Submit && s.sent && !waits)
         .Some(s)
     }
 
@@ -197,6 +220,7 @@ impl verify.Model<FormWorld, FormAct> for FormModel {
             let want: FormShown = if s.refused[i] { .Refusal { text: "no" } } else if !s.tried[i] { .Nothing } else if s.bad[i] { .Problem { problem: .Missing } } else { .Good }
             if s.form.shown(checks[i]) != want { out.push(verify.FailureId.invariant("state", .Custom("an_error_shows_only_after_a_try"))) }
         }
+        if s.form.sending != s.sent { out.push(verify.FailureId.invariant("state", .Custom("a_form_sends_until_its_answer"))) }
         if s.wrong { out.push(verify.FailureId.invariant("state", .Custom("a_try_sends_or_goes_to_the_first_error"))) }
     }
 }
@@ -209,4 +233,9 @@ test "model: an error shows only after a try to send, in any order of events" {
 test "model: the check finds a refusal that stays after its value changes" {
     let proof = verify.spec<FormModel, FormWorld, FormAct>(FormModel { moves: 5, keep_refusal: true }).try_explore(.{ name: "form", deadlock: false }).verdict
     verify.breaks("the_refusal_stays", proof, op: .Some("state")).assert_caught()
+}
+
+test "model: the check finds a form that sends two times" {
+    let proof = verify.spec<FormModel, FormWorld, FormAct>(FormModel { moves: 4, send_again: true }).try_explore(.{ name: "form", deadlock: false }).verdict
+    verify.breaks("the_form_sends_again", proof, op: .Some("state")).assert_caught()
 }

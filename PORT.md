@@ -262,7 +262,7 @@ Paths are from `packages/core/src` of the original. "No counterpart" gives the r
 
 | Original | behave |
 | --- | --- |
-| `form.ts`: order of the first invalid control, reset, component validity | `form.blood`: `Form`, `FormCheck`, `FormProblem`. |
+| `form.ts`: order of the first invalid control, reset, component validity | `form.blood`: `Form`, `FormCheck`, `FormProblem`. `Form.sending` stops a second send before the answer. |
 | `components/field/field.ts`, `field-attrs.ts`, `field-control.ts`: when an error shows | `form.blood`: `Form.shown`. Nothing shows before a try to send, and a refusal of the server shows at once. |
 | Dirty and touched | `form.blood`: `FormCheck.dirty`, `is_form_dirty`, `Form.is_touched`. The original leaves them to the library of the form. The application compares the values, because they are its values. |
 | `form.ts`: hidden inputs, fieldsets, labels, `submitImplicitly`, messages of the browser, text before the hydration | No counterpart: they are of the DOM. `check_key` keeps the rule that Enter on a box sends its form. |
