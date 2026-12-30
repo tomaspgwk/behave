@@ -1,0 +1,171 @@
+namespace behave
+
+priv const DOWN: RovingRule = RovingRule {}
+
+/// Four themes, and the third one is off.
+priv fn themes() -> Vec<Entry> {
+    let all = entries_of(["Light", "Dark", "Contrast", "Sepia"])
+    all[2].off = true
+    all
+}
+
+test "an option shows without a choice, and Enter keeps it" {
+    // Arrange
+    let s = Preview {}
+    let all = themes()
+    // Act
+    let go = s.hear(.Go(.Next), all, .Some(0), DOWN)
+    let shown = s.shown
+    let keep = s.hear(.Keep, all, .Some(0), DOWN)
+    // Assert
+    assert go is .Nothing && shown == .Some(1) && keep is .Choose(1) && s.shown is .None
+}
+
+test "the selected option and one that is off show nothing" {
+    // Arrange
+    let s = Preview {}
+    let all = themes()
+    // Act
+    let _ = s.hear(.Over(.Some(0)), all, .Some(0), DOWN)
+    let selected = s.shown
+    let _ = s.hear(.Over(.Some(2)), all, .Some(0), DOWN)
+    // Assert
+    assert selected is .None && s.shown is .None && s.hear(.Drop(.Some(1)), all, .Some(0), DOWN) is .Nothing
+}
+
+test "Enter without a try selects the option that the keyboard has" {
+    // Arrange
+    let s = Preview {}
+    let all = themes()
+    let _ = s.hear(.Go(.Next), all, .Some(0), DOWN)
+    // Act
+    let _ = s.hear(.Back, all, .Some(0), DOWN)
+    // Assert
+    assert s.shown is .None && s.hear(.Keep, all, .Some(0), DOWN) is .Choose(1)
+}
+
+priv struct Themes { preview: Preview = Preview {}, value: u64 = 0, hover: bool = false, seen: Vec<Option<u64>> = [] }
+
+priv fn theme_areas() -> Vec<Area> { [Area { y: i.to_f32() * 20.0, w: 100.0, h: 20.0 } for i in 0..4u64] }
+
+impl ui.App<PreviewEvent> for Themes {
+    fn draw(a: Self, mut v: ui.View<PreviewEvent>) {
+        v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.col("themes", ui.Box { w: .Fixed(100.0), h: .Fixed(80.0) }) { _ => {} }
+            on_preview(mut v, a.preview, themes(), theme_areas(), .Some(a.value), DOWN, a.hover, "Theme", "") { e => e }
+            v.button("other", "Other", .Leave)
+        }
+    }
+
+    fn on(mut a: Self, e: PreviewEvent, mut _cmds: ui.Cmds<PreviewEvent>) {
+        if a.preview.hear(e, themes(), .Some(a.value), DOWN) is .Choose(at) { a.value = at }
+        a.seen.push(a.preview.shown)
+    }
+}
+
+test "the options show below a button that is down, and the last one is the choice" {
+    // Arrange
+    let d = hand_stage<Themes, PreviewEvent>(Themes {})
+    // Act
+    d.down(50.0, 30.0)
+    let pressed = d.app.preview.shown
+    d.pull(50.0, 50.0)
+    let off = d.app.preview.shown
+    d.pull(50.0, 70.0)
+    let last = d.app.preview.shown
+    d.up(50.0, 70.0)
+    // Assert
+    assert pressed == .Some(1) && off is .None && last == .Some(3) && d.app.value == 3 && d.app.preview.shown is .None
+}
+
+test "a release out of the options, or Escape, changes nothing" {
+    // Arrange
+    let d = hand_stage<Themes, PreviewEvent>(Themes {})
+    // Act
+    d.down(50.0, 30.0)
+    d.pull(300.0, 300.0)
+    d.up(300.0, 300.0)
+    d.down(50.0, 30.0)
+    d.key(.Escape)
+    d.up(50.0, 30.0)
+    // Assert
+    assert d.app.value == 0 && !d.app.preview.sliding && d.app.preview.shown is .None
+}
+
+test "a pointer over the options tries them only when the application wants it" {
+    // Arrange
+    let still = hand_stage<Themes, PreviewEvent>(Themes {})
+    let d = hand_stage<Themes, PreviewEvent>(Themes { hover: true })
+    // Act
+    still.pull(50.0, 30.0)
+    d.pull(50.0, 30.0)
+    let over = d.app.preview.shown
+    d.pull(300.0, 300.0)
+    // Assert
+    assert still.app.seen.is_empty() && over == .Some(1) && d.app.preview.shown is .None
+}
+
+test "the arrows try the options, and a lost focus puts the page back" {
+    // Arrange
+    let d = hand_stage<Themes, PreviewEvent>(Themes {})
+    d.focus(ui.key("root").child("themes"))
+    // Act
+    d.key(.Down)
+    d.key(.Down)
+    let shown = d.app.preview.shown
+    d.focus(ui.key("root").child("other"))
+    d.key(.Tab)
+    // Assert
+    assert shown == .Some(3) && d.app.preview.shown is .None && d.app.value == 0
+}
+
+// Every order of the pointer and of the keys
+
+@derive(Eq, std.Hash, std.Show)
+priv struct TryWorld { shown: Option<u64>, sliding: bool, stop: Option<u64>, value: u64, down: bool, bad: bool }
+
+priv struct PreviewModel { keep_shown: bool = false }
+
+impl verify.Named<PreviewEvent> for PreviewModel { fn action_name(_m: Self, e: PreviewEvent) -> str { std.text.show(e) } }
+
+impl verify.Model<TryWorld, PreviewEvent> for PreviewModel {
+    fn init(_m: Self, mut out: Vec<TryWorld>) { out.push(TryWorld { shown: .None, sliding: false, stop: .None, value: 0, down: false, bad: false }) }
+
+    fn actions(_m: Self, w: TryWorld, mut out: Vec<PreviewEvent>) {
+        for at in [Option<u64>.None, .Some(0), .Some(1), .Some(2), .Some(3)] { out.push(if w.down { .Drop(at) } else { .Press(at) }) ; out.push(.Over(at)) }
+        for e in [PreviewEvent.Go(.Next), .Go(.Back), .Keep, .Back, .Leave] { out.push(e) }
+    }
+
+    fn step(m: Self, old: TryWorld, e: PreviewEvent) -> Option<TryWorld> {
+        let w = old.clone()
+        let s = Preview { shown: w.shown, sliding: w.sliding, stop: Roving { at: w.stop } }
+        if e is .Press(_) { w.down = true }
+        if e is .Drop(_) { w.down = false }
+        let shown = s.shown
+        if s.hear(e, themes(), .Some(w.value), DOWN) is .Choose(at) {
+            w.bad = at == 2 || at == w.value
+            w.value = at
+            if m.keep_shown { s.shown = shown }
+        }
+        w.shown = s.shown
+        w.sliding = s.sliding
+        w.stop = s.stop.at
+        .Some(w)
+    }
+
+    fn check(_m: Self, w: TryWorld, mut out: Vec<verify.FailureId>) {
+        must(!w.bad, "the_choice_is_new_and_is_not_off", mut out)
+        must(w.shown != .Some(2) && w.shown != .Some(w.value), "a_try_is_not_the_value_and_is_not_off", mut out)
+        must(w.down || !w.sliding, "the_options_do_not_follow_a_hand_that_left", mut out)
+    }
+}
+
+test "model: no order of the pointer and of the keys tries or selects an option that is off" {
+    let space = verify.spec<PreviewModel, TryWorld, PreviewEvent>(PreviewModel {}).explore(.{ name: "preview", deadlock: false })
+    assert space.states_len() > 30
+}
+
+test "model: the check finds a choice that does not end the try" {
+    let proof = verify.spec<PreviewModel, TryWorld, PreviewEvent>(PreviewModel { keep_shown: true }).try_explore(.{ name: "preview", deadlock: false }).verdict
+    verify.breaks("the_try_stays", proof, op: .Some("state")).assert_caught()
+}
