@@ -1,0 +1,192 @@
+/// The keyboard of a list that the user orders. The pointer is in `behave_tests.blood`.
+namespace behave
+
+priv const SONG: Area = Area { x: 0.0, y: 20.0, w: 200.0, h: 10.0 }
+
+priv fn songs_at(scroll: f32) -> SortBox { SortBox { first: 1, end: 5, row: 10.0, top: 0.0, bottom: 30.0, scroll, most: 20.0 } }
+
+test "the keyboard takes a row, moves it between the ends, and drops it in one change" {
+    // Arrange
+    let s = Sort {}
+    let b = songs_at(0.0)
+    // Act
+    let _ = s.hear(.Take { from: 2, area: SONG }, b)
+    let taken = s.note
+    let _ = s.hear(.Step(true), b)
+    let moved_note = s.note
+    let _ = s.hear(.End(true), b)
+    let _ = s.hear(.Step(true), b)
+    let done = s.hear(.Drop, b)
+    // Assert
+    assert taken == .Some(SortNote { step: .Take, place: 2, total: 4 }) && moved_note == .Some(SortNote { step: .Move, place: 3, total: 4 })
+    assert done == SortDone.Move { from: 2, to: 4 } && s.held is .None && s.note == .Some(SortNote { step: .Drop, place: 4, total: 4 })
+}
+
+test "a cancel puts the row back, and a drop in the same place changes nothing" {
+    // Arrange
+    let s = Sort {}
+    let b = songs_at(0.0)
+    let _ = s.hear(.Take { from: 2, area: SONG }, b)
+    let _ = s.hear(.End(false), b)
+    // Act
+    let _ = s.hear(.Cancel, b)
+    let back = s.note
+    let _ = s.hear(.Take { from: 3, area: SONG }, b)
+    let same = s.hear(.Drop, b)
+    // Assert
+    assert back == .Some(SortNote { step: .Cancel, place: 2, total: 4 }) && same is .Nothing && s.held is .None
+}
+
+test "a row that does not move cannot be taken" {
+    // Arrange
+    let s = Sort {}
+    // Act
+    let _ = s.hear(.Take { from: 0, area: SONG }, songs_at(0.0))
+    // Assert
+    assert s.held is .None
+}
+
+test "the list scrolls to the row that the keyboard has" {
+    // Arrange
+    let s = Sort {}
+    let _ = s.hear(.Take { from: 2, area: SONG }, songs_at(0.0))
+    // Act
+    let _ = s.hear(.End(true), songs_at(0.0))
+    let down = s.seek(songs_at(0.0))
+    let there = s.seek(songs_at(down))
+    // Assert
+    assert down == 20.0 && there == 0.0 && s.edge(songs_at(0.0)) == 0.0
+}
+
+priv struct Songs { sort: Sort = Sort {}, list: Vec<u64> = [0, 1, 2, 3, 4], active: u64 = 2, arrows: u64 = 0 }
+
+@derive(Eq, std.Show, Copy)
+priv enum SongMsg { Sort { event: SortEvent }, Arrow, Play }
+
+impl ui.App<SongMsg> for Songs {
+    fn draw(a: Self, mut v: ui.View<SongMsg>) {
+        v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.col("songs", ui.Box { w: .Fixed(200.0), h: .Fixed(50.0) }) { mut v =>
+                for i in 0..a.list.len() {
+                    v.col_ix(i, ui.Box { w: .Fill, h: .Fixed(10.0) }) { mut v =>
+                        v.col("row", ui.Box { w: .Fill, h: .Fill }) { _ => {} }
+                        on_sort(mut v, a.sort, i, .Play) { event => .Sort(event) }
+                    }
+                }
+            }
+            on_sort_keys(mut v, a.sort, .Some(a.active), Area { y: a.active.to_f32() * 10.0, w: 200.0, h: 10.0 }, "Songs", "", { event => .Sort(event) }) { move e => if e.kind is .Key { key: .Down, .. } { .Send(.Arrow) } else { .Pass } }
+            v.button("other", "Other", .Play)
+        }
+    }
+
+    fn on(mut a: Self, m: SongMsg, mut _cmds: ui.Cmds<SongMsg>) {
+        match m {
+            .Sort(event) => match a.sort.hear(event, SortBox { bottom: 50.0, top: 0.0, first: 0, end: a.list.len(), row: 10.0 }) {
+                .Move { from, to } => {
+                    moved(mut a.list, from, to)
+                    a.active = to
+                }
+                _ => {}
+            }
+            .Arrow => a.arrows += 1
+            .Play => {}
+        }
+    }
+}
+
+test "Space takes the active row, the arrows move it, and Enter drops it" {
+    // Arrange
+    let d = hand_stage<Songs, SongMsg>(Songs {})
+    d.focus(ui.key("root").child("songs"))
+    // Act
+    d.key(.Down)
+    d.key(.Space)
+    d.key(.Up)
+    d.key(.Up)
+    d.key(.Up)
+    d.key(.Char(120))
+    d.key(.Enter)
+    // Assert
+    assert d.app.arrows == 1 && d.app.list == [2, 0, 1, 3, 4] && d.app.active == 0 && d.app.sort.held is .None
+}
+
+test "Escape, Tab and a click on another row put the row back" {
+    // Arrange
+    let d = hand_stage<Songs, SongMsg>(Songs {})
+    let back: Vec<bool> = []
+    // Act
+    for way in 0..3u64 {
+        d.focus(ui.key("root").child("songs"))
+        d.key(.Space)
+        d.key(.Down)
+        let held = d.app.sort.held is .Some(_)
+        if way == 0 { d.key(.Escape) } else if way == 1 {
+            d.key(.Tab)
+            d.key(.Tab)
+        } else {
+            d.down(10.0, 5.0)
+            d.up(10.0, 5.0)
+        }
+        back.push(held && d.app.sort.held is .None)
+    }
+    // Assert
+    assert back == [true, true, true] && d.app.list == [0, 1, 2, 3, 4]
+}
+
+// Every order of the pointer and of the keys
+
+@derive(Eq, std.Show)
+priv struct KeysWorld { sort: Sort, list: Vec<u64>, down: bool, press: u64, turns: u64, lost: bool }
+
+impl std.Hash for KeysWorld { fn hash(w: Self) -> u64 { shown_hash(w) } }
+
+priv struct SortKeysModel { turns: u64 = 8, take_always: bool = false }
+
+impl verify.Named<SortEvent> for SortKeysModel { fn action_name(_m: Self, e: SortEvent) -> str { std.text.show(e) } }
+
+impl verify.Model<KeysWorld, SortEvent> for SortKeysModel {
+    fn init(m: Self, mut out: Vec<KeysWorld>) { out.push(KeysWorld { sort: Sort {}, list: [0, 1, 2], down: false, press: 0, turns: m.turns, lost: false }) }
+
+    fn actions(_m: Self, w: KeysWorld, mut out: Vec<SortEvent>) {
+        if w.sort.held is .Some(h) { if h.landed { out.push(.Settle) } }
+        if w.turns == 0 { return }
+        for from in 0..3u64 { out.push(.Take { from, area: Area { y: from.to_f32() * 10.0, h: 10.0 } }) }
+        for e in [SortEvent.Step(true), .Step(false), .End(true), .End(false), .Cancel, .Drop] { out.push(e) }
+        for dy in [-20.0f32, 10.0] { out.push(.Pull { from: w.press, area: Area { y: w.press.to_f32() * 10.0, h: 10.0 }, dy }) }
+    }
+
+    fn step(m: Self, old: KeysWorld, e: SortEvent) -> Option<KeysWorld> {
+        let w = old.clone()
+        if !(e is .Settle) { w.turns -= 1 }
+        let b = SortBox { first: 0, end: 3, row: 10.0, top: 0.0, bottom: 30.0 }
+        let before = w.sort
+        if m.take_always && e is .Take { .. } { w.sort.stop() }
+        let had = w.sort.held
+        if w.sort.hear(e, b) is .Move { from, to } { moved(mut w.list, from, to) }
+        w.lost = e is .Take { .. } && before.held is .Some(_) && w.sort.held != before.held
+        if had is .Some(h) { if h.keys && e is .Pull { .. } { w.lost = w.sort.held != had } }
+        // The serial only grows, and does not change what the list does.
+        w.sort.serial = 0
+        .Some(w)
+    }
+
+    fn check(_m: Self, w: KeysWorld, mut out: Vec<verify.FailureId>) {
+        must(!w.lost, "the_row_of_the_hand_stays_until_its_end", mut out)
+        for i in 0..3u64 { must(w.list.contains(i), "each_entry_is_there", mut out) }
+        if w.sort.held is .Some(h) {
+            must(h.to < 3, "the_place_is_in_the_list", mut out)
+            must(!(h.keys && h.landed), "the_keyboard_does_not_need_a_landing", mut out)
+        }
+        if w.sort.note is .Some(n) { must(n.place >= 1 && n.place <= n.total, "a_screen_reader_says_a_place_of_the_list", mut out) }
+    }
+}
+
+test "model: no order of the pointer and of the keys changes the row in the hand or loses an entry" {
+    let space = verify.spec<SortKeysModel, KeysWorld, SortEvent>(SortKeysModel {}).explore(.{ name: "sort_keys", deadlock: false })
+    assert space.states_len() > 200
+}
+
+test "model: the check finds a key that takes a row while another one is in the hand" {
+    let proof = verify.spec<SortKeysModel, KeysWorld, SortEvent>(SortKeysModel { take_always: true }).try_explore(.{ name: "sort_keys", deadlock: false }).verdict
+    verify.breaks("two_rows_in_the_hand", proof, op: .Some("state")).assert_caught()
+}

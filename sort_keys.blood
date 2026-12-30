@@ -1,0 +1,38 @@
+/// What the lists that the user orders share: the keys that take, move and drop an entry, and what
+/// a screen reader says about it.
+namespace behave
+
+@derive(Eq, std.Show, Copy)
+pub enum SortKey { Take, Drop, Cancel, Up, Down, Left, Right, First, Last }
+
+@derive(Eq, std.Show, Copy)
+pub enum SortStep { Take, Move, Drop, Cancel }
+
+/// The last thing that an entry did. The application makes the text for a screen reader from it.
+@derive(Eq, std.Show, Copy)
+pub struct SortNote {
+    pub step: SortStep
+    /// The place of the entry, from 1.
+    pub place: u64
+    pub total: u64
+    /// How many entries go together.
+    pub count: u64 = 1
+}
+
+/// What a key does with an entry. Space and Enter take it and drop it. Without an entry in the hand,
+/// the other keys are for the application.
+pub fn sort_key(key: ui.KeyIn, mods: ui.Mods, held: bool) -> Option<SortKey> {
+    if !held { return if is_press_key(key) && !has_command(mods) { .Some(.Take) } else { .None } }
+    if key is .Escape { return .Some(.Cancel) }
+    if has_command(mods) { return .None }
+    match key {
+        .Space | .Enter => .Some(.Drop)
+        .Up => .Some(.Up)
+        .Down => .Some(.Down)
+        .Left => .Some(.Left)
+        .Right => .Some(.Right)
+        .Home => .Some(.First)
+        .End => .Some(.Last)
+        _ => .None
+    }
+}
