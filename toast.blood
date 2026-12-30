@@ -69,7 +69,7 @@ pub struct ToastItem {
     waits_say: bool = false
 }
 
-@derive(Eq, std.Show)
+@derive(Eq, std.Show, Copy)
 pub struct ToastRules {
     /// The toasts are at the top of the window, and not at the bottom.
     pub top: bool = false
