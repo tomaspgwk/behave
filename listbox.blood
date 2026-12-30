@@ -1,0 +1,88 @@
+/// A list that is always on the screen, from which the user selects one entry or many of them.
+namespace behave
+
+@derive(Eq, std.Show, Copy)
+pub struct ListboxRule {
+    /// With `follows`, the selection goes with the highlight. `ListRule.select` says how many there are.
+    pub list: ListRule = ListRule { follows: true }
+    /// A press on the selected entry of a list with one value takes it out.
+    pub clears: bool = false
+    pub off: bool = false
+    /// The user can go through the list, but the value does not change.
+    pub read_only: bool = false
+}
+
+@derive(Eq, std.Hash, std.Show)
+pub struct Listbox {
+    pub nav: ListNav = ListNav {}
+    /// The entry that had the highlight when the focus went out.
+    pub last: Option<u64> = .None
+    /// The value at that time. After a change from outside, the focus goes to the selection.
+    priv left: Vec<u64> = []
+}
+
+@derive(Eq, std.Show)
+pub enum ListboxEvent {
+    List { event: ListEvent }
+    Focus
+    Blur
+}
+
+/// Applies an event. `shown` has the places of the entries that show, and `value` is the present one.
+pub fn Listbox.hear(mut s: Listbox, event: ListboxEvent, entries: [Entry], shown: [u64], value: [u64], rule: ListboxRule, now_ms: u64) -> ListDone {
+    if rule.off { return ListDone {} }
+    match event {
+        .Focus => {
+            if s.nav.at is .None { s.nav.at = s.stop(entries, shown, value) }
+            ListDone { show: s.nav.at }
+        }
+        .Blur => {
+            if s.nav.at is .Some(_) { s.last = s.nav.at }
+            s.left = value.to_vec()
+            s.nav.at = .None
+            s.nav.typeahead.stop()
+            ListDone {}
+        }
+        .List(e) => {
+            let done = s.nav.hear(e, entries, shown, value, rule.list, now_ms)
+            if rule.read_only { done.value = .None } else if rule.clears && rule.list.select.kind is .One && done.used is .Some(at) && value == [at] { done.value = .Some([]) }
+            done
+        }
+    }
+}
+
+/// The entry to put in view at the start, and that gets the highlight when the focus comes in: the
+/// last one that had it, then the first selected one, then the first one that is on.
+pub fn Listbox.stop(s: Listbox, entries: [Entry], shown: [u64], value: [u64]) -> Option<u64> {
+    if s.last is .Some(at) && s.left == value.to_vec() && list_place(shown, s.last) is .Some(_) && !entries[at].off { return .Some(at) }
+    let selected = selection_set(value)
+    let first: Option<u64> = .None
+    for i in shown {
+        if entries[i].off { continue }
+        if selected.contains(i) { return .Some(i) }
+        if first is .None { first = .Some(i) }
+    }
+    first
+}
+
+/// Follows the entries after the list changes. `place` says where an entry is now.
+pub fn Listbox.relist(mut s: Listbox, place: |u64| -> Option<u64>) {
+    s.nav.relist(place)
+    s.last = if s.last is .Some(at) { place(at) } else { .None }
+    s.left = relisted(s.left, place)
+}
+
+/// Puts the list on the node just closed, which is one stop of `Tab`. `at` is the entry at a place of
+/// that node. A press out of the entries gives the focus to the list.
+pub fn on_listbox<Msg>(mut v: ui.View<Msg>, s: Listbox, rule: ListboxRule, at: |f32, f32| -> Option<u64>, send: |move ListboxEvent| -> Msg) {
+    if rule.off { return }
+    v.on_input({ move e =>
+        match e.kind {
+            .Focus => return .Send(send(.Focus))
+            .Blur => return .Send(send(.Blur))
+            _ => {}
+        }
+        if list_event(e, s.nav, rule.list, at) is .Some(event) { return .Send(send(.List(event.clone()))) }
+        if e.kind is .Down { button: .Left, .. } { .Take } else { .Pass }
+    })
+}

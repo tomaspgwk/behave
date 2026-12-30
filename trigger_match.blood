@@ -1,0 +1,131 @@
+/// The text that opens a menu, as `@` or `/`: where it is before the caret, and what the user writes
+/// after it.
+namespace behave
+
+/// Where a trigger can start.
+@derive(Eq, std.Hash, std.Show, Copy)
+pub enum TriggerPlace {
+    /// Only at the start of the text.
+    Start
+    /// At the start of a line.
+    Line
+    /// Also after a space, an open bracket, a quote or a token.
+    Word
+    Anywhere
+}
+
+@derive(Eq, std.Show)
+pub struct TriggerRule {
+    /// One letter or more, as "@" or "[[".
+    pub trigger: str
+    pub place: TriggerPlace = .Word
+    /// How many words the query can have. With one, a space ends it.
+    pub words: u64 = 1
+    /// What the query can have, other than letters and digits.
+    pub others: str = "_-."
+    /// The most letters of a query.
+    pub most: u64 = 50
+}
+
+/// A trigger and its query, which ends at the caret. The places are in bytes.
+@derive(Eq, std.Hash, std.Show)
+pub struct TriggerMatch {
+    /// The place of the rule in the rules.
+    pub rule: u64
+    pub start: u64
+    /// Where the query starts.
+    pub from: u64
+    pub end: u64
+    pub query: str
+}
+
+/// A match that the user closed with the Escape. It stays closed until its trigger goes away.
+@derive(Eq, std.Hash, std.Show, Copy)
+pub struct TriggerDismissed { pub rule: u64, pub start: u64, pub from: u64, pub end: u64 }
+
+/// The match that ends at the caret. The nearest trigger comes first.
+pub fn find_trigger(text: str, caret: u64, rules: [TriggerRule]) -> Option<TriggerMatch> {
+    let least = 0u64
+    for r in rules { least = std.num.max(least, r.most + std.text.char_count(r.trigger)) }
+    let at = caret
+    for _ in 0..least {
+        if at == 0 { return .None }
+        at = text.floor_char_boundary(at - 1)
+        for i in 0..rules.len() {
+            let .Some(from) = trigger_ends(text, at, rules[i].trigger) else { continue }
+            if from > caret { continue }
+            let query = text[from..caret].clone()
+            if is_trigger_query(query, rules[i]) && trigger_can_start(text, at, rules[i].place) { return .Some(TriggerMatch { rule: i, start: at, from, end: caret, query }) }
+        }
+        let c = std.text.decode_char(text, at).c
+        let goes_on = false
+        for r in rules { if trigger_letter(c, r) || (c == ' ' && r.words > 1) || narrow_text(r.trigger).contains(narrow_text(std.text.from_scalar(c))) { goes_on = true } }
+        if !goes_on { return .None }
+    }
+    .None
+}
+
+/// Whether the text after a trigger is a query of its rule. A trigger with a space after it is only
+/// text.
+pub fn is_trigger_query(query: str, rule: TriggerRule) -> bool {
+    if std.text.char_count(query) > rule.most { return false }
+    let words = 1u64
+    let (first, spaced) = (true, false)
+    for c in query.chars() {
+        if c == ' ' {
+            if first || spaced || rule.words < 2 { return false }
+            spaced = true
+        } else {
+            if !trigger_letter(c, rule) { return false }
+            if spaced { words += 1 }
+            spaced = false
+        }
+        first = false
+    }
+    words <= rule.words
+}
+
+/// What to write at the caret to open the menu of a rule: its trigger, after a space when it needs
+/// one. Nothing when the menu cannot open there.
+pub fn trigger_insertion(text: str, caret: u64, rules: [TriggerRule], which: u64) -> Option<str> {
+    for insertion in [rules[which].trigger.clone(), " ${rules[which].trigger}"] {
+        let before = "${text[0..caret]}$insertion"
+        if find_trigger(before, before.len(), rules) is .Some(m) && m.rule == which && m.query.is_empty() { return .Some(insertion.clone()) }
+    }
+    .None
+}
+
+/// The closed match after an edit. An edit before it moves it, and one in it changes its end. When
+/// the trigger changes, there is nothing to remember.
+pub fn TriggerDismissed.follow(d: TriggerDismissed, edit: TextDiff) -> Option<TriggerDismissed> {
+    let (lost, came) = (edit.range.end - edit.range.start, edit.inserted.len())
+    if edit.range.end <= d.start { return .Some(TriggerDismissed { rule: d.rule, start: d.start + came - lost, from: d.from + came - lost, end: d.end + came - lost }) }
+    if edit.range.start < d.from { return .None }
+    if edit.range.start > d.end { return .Some(d) }
+    .Some(TriggerDismissed { end: std.num.max(d.from, (d.end + came).saturating_sub(lost)), ..d })
+}
+
+/// Where a trigger that starts at a place ends. The wide letters of an input method also count.
+priv fn trigger_ends(text: str, at: u64, trigger: str) -> Option<u64> {
+    if trigger.is_empty() { return .None }
+    let to = at
+    for c in trigger.chars() {
+        if to >= text.len() { return .None }
+        let next = std.text.decode_char(text, to)
+        if next.c != c && narrow_text(std.text.from_scalar(next.c)) != std.text.from_scalar(c) { return .None }
+        to += next.len
+    }
+    .Some(to)
+}
+
+priv fn trigger_can_start(text: str, at: u64, place: TriggerPlace) -> bool {
+    if at == 0 || place is .Anywhere { return true }
+    let before = std.text.decode_char(text, text.floor_char_boundary(at - 1)).c
+    match place {
+        .Start | .Anywhere => false
+        .Line => before == '\n'
+        .Word => std.text.is_whitespace(before) || "([{\"'${TOKEN_MARK}".contains(std.text.from_scalar(before))
+    }
+}
+
+priv fn trigger_letter(c: std.text.Char, rule: TriggerRule) -> bool { std.text.is_alphanumeric(c) || std.text.mark_kind(c) is .Some(_) || rule.others.contains(std.text.from_scalar(c)) }

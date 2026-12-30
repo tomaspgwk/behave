@@ -1,0 +1,379 @@
+namespace behave
+
+/// A field with suggestions. The third entry is off.
+struct Basket { s: Autocomplete = Autocomplete {}, l: ListSource, field: ui.TextField = ui.TextField {}, rule: AutocompleteRule = AutocompleteRule {}, last: AutocompleteDone = AutocompleteDone {}, now_ms: u64 = 0, sent: Vec<str> = [], refuse: bool = false }
+
+priv const BASKET_INLINE: AutocompleteRule = AutocompleteRule { inline: true }
+
+priv fn basket(rule: AutocompleteRule) -> Basket { Basket { l: ListSource { entries: [Entry { text: "Apple" }, Entry { text: "Pineapple" }, Entry { text: "Apricot", off: true }, Entry { text: "Mango" }] }, rule } }
+
+/// `text` is the one before the event.
+fn Basket.hears(mut b: Basket, event: AutocompleteEvent, text: str) {
+    b.last = b.s.hear(event, b.l, text, b.rule, b.now_ms)
+    if b.last.text is .Some(t) { if b.refuse { AutocompleteText { text: text.clone() }.put(mut b.field) } else { t.put(mut b.field) } }
+    if b.last.submit is .Some(t) { b.sent.push(t.clone()) }
+}
+
+fn Basket.does(mut b: Basket, event: AutocompleteEvent) { b.hears(event, b.field.value.clone()) }
+
+fn Basket.all(mut b: Basket, events: [AutocompleteEvent]) { for e in events { b.does(e.clone()) } }
+
+fn Basket.edit(mut b: Basket, operation: ui.FieldOperation, text: str) {
+    b.changes(ui.FieldChange { operation, selection: b.field.selection, text: text.clone() })
+}
+
+fn Basket.changes(mut b: Basket, change: ui.FieldChange) {
+    let was = b.field.value.clone()
+    if autocomplete_edit(mut b.field, change) is .Some(e) { b.hears(e, was) }
+}
+
+fn Basket.types(mut b: Basket, text: str) { b.edit(.Type, text) }
+
+priv fn auto_go(step: RovingStep) -> AutocompleteEvent { .List(.Go { step, mods: ui.Mods {} }) }
+priv fn auto_enter() -> AutocompleteEvent { .List(.Enter(ui.Mods {})) }
+
+test "a suggestion fills the field, closes the list and sends nothing" {
+    // Arrange
+    let b = basket(AutocompleteRule {})
+    b.types("ap")
+    let open = (b.s.popup.open, b.s.shown(b.l, b.rule), b.s.nav.at, b.last.query.clone())
+    // Act
+    b.all([auto_go(.Next), auto_enter()])
+    // Assert
+    assert open == (true, [0u64, 1u64, 2u64], .Some(0u64), .Some("ap"))
+    assert b.field.value == "Pineapple" && b.last.picked == .Some(1) && !b.s.popup.open && b.sent.is_empty()
+}
+
+test "the Enter without a highlight sends the text and closes the list" {
+    // Arrange
+    let (b, off) = (basket(AutocompleteRule { auto: false }), basket(AutocompleteRule {}))
+    // Act
+    b.types("ap")
+    let nothing = b.s.nav.at
+    b.does(auto_enter())
+    let closed = b.last.popup
+    b.does(auto_enter())
+    off.types("zzz")
+    off.does(auto_enter())
+    // Assert
+    assert nothing is .None && closed == .Closed { why: .Button, focus: false } && b.sent == ["ap", "ap"] && off.sent == ["zzz"]
+}
+
+test "a rule sends the text of the entry that the user selects" {
+    // Arrange
+    let b = basket(AutocompleteRule { submits: true })
+    b.types("ma")
+    // Act
+    b.does(.List(.Press { at: 3, mods: ui.Mods {} }))
+    // Assert
+    assert b.sent == ["Mango"] && b.last.focus && b.field.value == "Mango"
+}
+
+test "a suggestion that is the text comes before an earlier one, and one that is off is never used" {
+    // Arrange
+    let (b, off) = (basket(AutocompleteRule {}), basket(AutocompleteRule {}))
+    b.l = list_source(["JavaScript", "Java"])
+    // Act
+    b.types("java")
+    off.types("apr")
+    let none = off.s.nav.at
+    off.does(.List(.Press { at: 2, mods: ui.Mods {} }))
+    // Assert
+    assert b.s.nav.at == .Some(1) && none is .None && off.field.value == "apr"
+}
+
+test "two entries with the same text are different choices" {
+    // Arrange
+    let b = basket(AutocompleteRule {})
+    b.l = list_source(["Paris", "Paris"])
+    // Act
+    b.types("pa")
+    b.all([auto_go(.Next), auto_enter()])
+    // Assert
+    assert b.last.picked == .Some(1)
+}
+
+test "a field without text has no highlight, thus the Enter sends the empty text" {
+    // Arrange
+    let b = basket(AutocompleteRule {})
+    b.types("a")
+    // Act
+    b.edit(.Backspace, "")
+    let at = b.s.nav.at
+    b.does(auto_enter())
+    // Assert
+    assert at is .None && b.sent == [""]
+}
+
+test "a text from outside also filters, without a highlight" {
+    // Arrange
+    let b = basket(AutocompleteRule {})
+    b.types("ap")
+    // Act
+    b.field.set("man")
+    b.does(.Refresh)
+    // Assert
+    assert b.s.shown(b.l, b.rule) == [3u64] && b.s.nav.at is .None && b.last.query == .Some("man")
+}
+
+test "a text that the application refuses or changes is not what filters" {
+    // Arrange
+    let b = basket(AutocompleteRule {})
+    b.types("ap")
+    b.refuse = true
+    // Act
+    b.types("x")
+    b.does(.Refresh)
+    // Assert
+    assert b.field.value == "ap" && b.s.query == "ap"
+}
+
+test "the field gets the rest of the first entry, with the letters of the user as they are" {
+    // Arrange
+    let b = basket(BASKET_INLINE)
+    // Act
+    b.types("aP")
+    let first = (b.field.value.clone(), b.field.selected(), b.s.query.clone(), b.s.nav.at)
+    b.types("p")
+    let second = (b.field.value.clone(), b.field.selected())
+    b.edit(.Backspace, "")
+    // Assert
+    assert first == ("aPple", "ple", "aP", .Some(0u64)) && second == ("aPple", "le") && b.field.value == "aPp"
+}
+
+test "an entry that is off never fills the field, and neither does a letter in the middle" {
+    // Arrange
+    let (off, middle) = (basket(BASKET_INLINE), basket(BASKET_INLINE))
+    middle.field.set("pple")
+    middle.field.select(0, 0)
+    // Act
+    off.types("apr")
+    middle.types("A")
+    // Assert
+    assert off.field.value == "apr" && middle.field.value == "Apple" && middle.field.selection.caret == 1
+}
+
+test "the Escape takes out the text that an entry filled in, and the end of the text keeps it" {
+    // Arrange
+    let (out, kept) = (basket(BASKET_INLINE), basket(BASKET_INLINE))
+    out.types("ap")
+    kept.types("ap")
+    // Act
+    out.does(.Close(.Escape))
+    kept.all([.Accept, .Close(.Escape)])
+    // Assert
+    assert out.field.value == "ap" && !out.s.popup.open && kept.field.value == "apple" && kept.field.selected() == ""
+}
+
+test "the arrows fill in the entry with the highlight, and the list still searches the text of the user" {
+    // Arrange
+    let b = basket(BASKET_INLINE)
+    b.types("ap")
+    // Act
+    b.does(auto_go(.Next))
+    let other = (b.field.value.clone(), b.field.selected(), b.s.shown(b.l, b.rule).len())
+    b.does(auto_go(.Back))
+    // Assert
+    assert other == ("Pineapple", "", 3u64) && b.field.value == "Apple" && b.field.selected() == "ple"
+}
+
+test "the results of a server keep the highlight while its entry is there" {
+    // Arrange
+    let b = basket(AutocompleteRule { filter: .None })
+    b.types("a")
+    b.does(auto_go(.Next))
+    // Act
+    b.does(.Refresh)
+    let kept = b.s.nav.at
+    b.l.entries = [Entry { text: "Avocado" }]
+    b.s.relist { _i => .None }
+    b.does(.Refresh)
+    // Assert
+    assert kept == .Some(1) && b.s.nav.at == .Some(0)
+}
+
+test "the focus opens the list when the rule says it, but not the focus that comes back" {
+    // Arrange
+    let (b, plain) = (basket(AutocompleteRule { on_focus: true }), basket(AutocompleteRule {}))
+    b.l.first = .Some([3])
+    // Act
+    plain.does(.Focus(Area {}))
+    b.does(.Focus(Area {}))
+    let recent = (b.s.popup.open, b.s.shown(b.l, b.rule))
+    b.all([.Touch(.Some(3)), .Blur, .Focus(Area {}), .List(.Press { at: 3, mods: ui.Mods {} })])
+    b.all([.Blur, .Focus(Area {})])
+    let back = b.s.popup.open
+    b.does(.Press)
+    // Assert
+    assert !plain.s.popup.open && recent == (true, [3u64]) && b.field.value == "Mango" && !back && b.s.popup.open
+}
+
+test "the buttons open the list and take out the text, and give the focus to the field" {
+    // Arrange
+    let b = basket(AutocompleteRule {})
+    b.types("man")
+    // Act
+    b.does(.Toggle)
+    let closed = (b.s.popup.open, b.last.focus)
+    b.all([.Toggle, .Clear])
+    // Assert
+    assert closed == (false, true) && b.field.value == "" && b.last.focus && b.s.popup.open && b.s.shown(b.l, b.rule).len() == 4
+}
+
+test "a field that is only to read does not open, and keeps its text" {
+    // Arrange
+    let b = basket(AutocompleteRule { read_only: true, on_focus: true })
+    b.field.set("Mango")
+    // Act
+    b.all([.Focus(Area {}), .Toggle, .Open(.First), .Clear])
+    // Assert
+    assert !b.s.popup.open && b.field.value == "Mango"
+}
+
+// Every order of the events of a field with suggestions
+
+@derive(Eq, std.Show)
+priv struct Pan { s: Autocomplete = Autocomplete {}, text: str = "", moves: u64, wrong: str = "" }
+
+impl std.Hash for Pan { fn hash(p: Self) -> u64 { "$p".hash() } }
+
+@derive(Eq, std.Show, Copy)
+priv enum PanAct { Type { which: u64 }, Less, Next, Enter, Point { at: u64 }, Escape, Accept, Outside, Open }
+
+/// `forget_out` keeps in the field what an entry filled in, after the Escape.
+priv struct PanModel { rule: AutocompleteRule = BASKET_INLINE, turns: u64 = 6, forget_out: bool = false }
+
+priv const PAN_LETTERS: [str; 2] = ["a", "b"]
+
+impl verify.Named<PanAct> for PanModel {
+    fn action_name(_m: Self, a: PanAct) -> str { match a { .Type(_) => "type", .Less => "less", .Next => "next", .Enter => "enter", .Point(_) => "point", .Escape => "escape", .Accept => "accept", .Outside => "outside", .Open => "open" } }
+}
+
+priv fn pan_source() -> ListSource { ListSource { entries: [Entry { text: "ab" }, Entry { text: "abb", off: true }, Entry { text: "ba" }] } }
+
+impl verify.Model<Pan, PanAct> for PanModel {
+    fn init(m: Self, mut out: Vec<Pan>) { out.push(Pan { moves: m.turns }) }
+
+    fn actions(m: Self, s: Pan, mut out: Vec<PanAct>) {
+        if s.moves == 0 { return }
+        if s.s.query.len() < 3 { for which in 0..PAN_LETTERS.len() { out.push(.Type(which)) } }
+        for a in [PanAct.Less, .Accept, .Outside, .Enter] { out.push(a) }
+        if !s.s.popup.open { return out.push(.Open) }
+        for a in [PanAct.Next, .Escape] { out.push(a) }
+        for at in s.s.shown(pan_source(), m.rule) { out.push(.Point(at)) }
+    }
+
+    fn step(m: Self, old: Pan, act: PanAct) -> Option<Pan> {
+        let s = Pan { moves: old.moves - 1, wrong: "", ..old.clone() }
+        let q = s.s.query.clone()
+        if act is .Outside {
+            s.text = "b"
+            let _ = s.s.hear(.Refresh, pan_source(), s.text, m.rule, 0)
+            return .Some(s)
+        }
+        let event: AutocompleteEvent = match act {
+            .Type(which) => .Write { text: "$q${PAN_LETTERS[which]}", grows: true }
+            .Less => .Write { text: q.clone(), grows: false }
+            .Next => auto_go(.Next)
+            .Enter => auto_enter()
+            .Point(at) => .List(.Point(.Some(at)))
+            .Escape => .Close(.Escape)
+            .Accept => .Accept
+            .Outside => .Refresh
+            .Open => .Open(.First)
+        }
+        let done = s.s.hear(event, pan_source(), s.text, m.rule, 0)
+        if done.text is .Some(t) && !(m.forget_out && act is .Escape) { s.text = t.text.clone() }
+        if act is .Escape && s.text != s.s.query { s.wrong = "the_escape_leaves_the_text_of_the_user" }
+        if act is .Enter && (done.submit is .Some(_)) == (done.picked is .Some(_)) { s.wrong = "the_enter_selects_or_sends" }
+        if act is .Less && done.text is .Some(t) && t.select is .Some(_) { s.wrong = "a_text_that_gets_shorter_is_not_filled" }
+        .Some(s)
+    }
+
+    fn check(m: Self, s: Pan, mut out: Vec<verify.FailureId>) {
+        if !s.wrong.is_empty() { out.push(verify.FailureId.invariant("state", .Custom(s.wrong.clone()))) }
+        if !s.s.popup.open && s.s.nav.at is .Some(_) { out.push(verify.FailureId.invariant("state", .Custom("a_closed_list_has_no_highlight"))) }
+        if s.s.nav.at is .Some(at) { if at == 1 || !s.s.shown(pan_source(), m.rule).contains(at) { out.push(verify.FailureId.invariant("state", .Custom("the_highlight_is_on_an_entry_that_shows"))) } }
+    }
+}
+
+test "model: the text of the user comes back after what the entries fill in" {
+    let spec = verify.spec<PanModel, Pan, PanAct>(PanModel {})
+    let space = spec.explore(.{ name: "autocomplete", deadlock: false })
+    assert space.states_len() > 200
+}
+
+test "model: a field with suggestions that fill in nothing" {
+    let spec = verify.spec<PanModel, Pan, PanAct>(PanModel { rule: AutocompleteRule {} })
+    let space = spec.explore(.{ name: "autocomplete", deadlock: false })
+    assert space.states_len() > 200
+}
+
+test "model: the check finds a text that stays after the Escape" {
+    let broken = verify.spec<PanModel, Pan, PanAct>(PanModel { turns: 3, forget_out: true })
+    let proof = broken.try_explore(.{ name: "autocomplete", deadlock: false }).verdict
+    verify.breaks("the_text_stays", proof, op: .Some("state")).assert_caught()
+}
+
+// The field in a window
+
+priv enum BasketInput { Hear(AutocompleteEvent), Edit(ui.FieldChange) }
+
+impl ui.App<BasketInput> for Basket {
+    fn draw(b: Self, mut v: ui.View<BasketInput>) {
+        let shown = b.s.shown(b.l, b.rule)
+        v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.col("page", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+                v.text_field("field", "Fruit", b.field, ui.FieldSpec { w: .Fixed(200.0), h: .Fixed(30.0) }) { move c => .Edit(move c) }
+                on_autocomplete_field(mut v, b.s, b.field.value, b.rule) { move e => .Hear(move e) }
+            }
+            if b.s.popup.open {
+                v.stack("layer", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
+                    float_at(mut v, "place", LANDS_LIST) { mut v =>
+                        v.col("list", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+                            for i in shown { v.row_ix(i, ui.Box { h: .Fixed(20.0) }) { mut v => v.rect("mark", ui.Box { w: .Fixed(5.0), h: .Fixed(5.0) }) } }
+                        }
+                        on_autocomplete_list(mut v, b.s, b.rule, { (_x: f32, y: f32) -> Option<u64> => fruits_at(shown, y, 0.0) }) { move e => .Hear(move e) }
+                    }
+                }
+            }
+        }
+    }
+    fn on(mut b: Self, msg: BasketInput, mut cmds: ui.Cmds<BasketInput>) {
+        b.last = AutocompleteDone {}
+        match msg {
+            .Hear(e) => b.does(e)
+            .Edit(c) => b.changes(c)
+        }
+        if b.last.focus { cmds.focus(ui.key("root").child("page").child("field")) }
+    }
+}
+
+test "in a window the letters fill the field, and the keys accept or take out the rest" {
+    // Arrange
+    let t = stage_of<Basket, BasketInput>(basket(BASKET_INLINE))
+    // Act
+    t.keys([.Tab])
+    t.put(.Commit { text: "ap" })
+    let filled = (t.app.field.value.clone(), t.app.field.selected())
+    t.keys([.Escape])
+    let out = t.app.field.value.clone()
+    t.put(.Commit { text: "p" })
+    t.keys([.End, .Enter])
+    // Assert
+    assert filled == ("apple", "ple") && out == "ap" && t.app.field.value == "Apple" && !t.app.s.popup.open && t.app.sent.is_empty()
+}
+
+test "in a window a click on a suggestion fills the field, which keeps the focus" {
+    // Arrange
+    let t = stage_of<Basket, BasketInput>(basket(AutocompleteRule {}))
+    let field = ui.key("root").child("page").child("field")
+    // Act
+    t.keys([.Tab])
+    t.put(.Commit { text: "a" })
+    t.click(ui.key("root").child("layer").child("place").child("at").child("list"), 10.0, 30.0)
+    let focus = t.scene.focused() == field
+    t.keys([.Enter])
+    // Assert
+    assert t.app.field.value == "Pineapple" && focus && t.app.sent == ["Pineapple"]
+}

@@ -419,7 +419,7 @@ priv fn Popup.wake(mut s: Popup, rules: PopupRules, now_ms: u64) -> PopupDone {
 }
 
 /// Where a control is, from the last thing that it said.
-priv fn Popup.place_of(s: Popup, from: str) -> Area {
+fn Popup.place_of(s: Popup, from: str) -> Area {
     for o in s.over { if o.from == from { return o.area } }
     if s.focus is .Some(f) && f.from == from { f.area } else { s.control }
 }

@@ -1,0 +1,406 @@
+namespace behave
+
+/// A text with tokens in the application, which knows no layout: a letter has 10 points.
+struct Note { s: TokenInput, value: TokenText, rule: TokenInputRule = TokenInputRule {}, last: TokenInputDone = TokenInputDone {}, now_ms: u64 = 0, sent: Vec<str> = [], clip: str = "" }
+
+priv fn note(rule: TokenInputRule, text: str) -> Note {
+    let value = tokens_in(text)
+    let s = TokenInput.of(mut value)
+    Note { s, value, rule }
+}
+
+fn Note.does(mut n: Note, event: TokenInputEvent) {
+    n.last = n.s.hear(event, n.value, n.rule, n.now_ms)
+    if n.last.value is .Some(v) { n.value = v.clone() }
+    if n.last.copy is .Some(c) { n.clip = c.clone() }
+    if n.last.submit { n.sent.push(n.value.write()) }
+}
+
+fn Note.all(mut n: Note, events: [TokenInputEvent]) { for e in events { n.does(e.clone()) } }
+
+/// The text as a person reads it, with `|` at the caret.
+fn Note.reads(n: Note) -> str {
+    let at = n.s.select.caret
+    "${n.value.slice(token_range(0, at)).label()}|${n.value.slice(token_range(at, n.value.text.len())).label()}"
+}
+
+priv fn token_type(text: str) -> TokenInputEvent { .Type(text.clone()) }
+priv fn token_back() -> TokenInputEvent { .Erase { right: false, unit: .Grapheme } }
+priv fn token_move(right: bool) -> TokenInputEvent { .Move { right, unit: .Grapheme, extend: false } }
+priv fn token_go(to: u64) -> TokenInputEvent { .Go { to, extend: false, clicks: 0 } }
+
+test "the letters come in at the caret and take the selection" {
+    // Arrange
+    let n = note(TokenInputRule {}, "hi *")
+    // Act
+    n.all([token_type("!"), token_go(2), token_type(" you"), .Go { to: 0, extend: true, clicks: 0 }, token_type("Oh")])
+    // Assert
+    assert n.reads() == "Oh| @Alice!" && n.last.edit == .Some(TokenEdit { diff: TextDiff { range: token_range(0, 6), inserted: "Oh" }, by_hand: true })
+}
+
+test "one Backspace takes out a token, and one step goes over it" {
+    // Arrange
+    let n = note(TokenInputRule {}, "a**b")
+    // Act
+    n.all([token_move(false), token_move(false)])
+    let between = n.reads()
+    n.does(token_back())
+    let one = (n.reads(), n.last.removed.len())
+    n.does(.Erase { right: true, unit: .Grapheme })
+    // Assert
+    assert between == "a@Alice|@Aliceb" && one == ("a|@Aliceb", 1u64) && n.reads() == "a|b"
+}
+
+test "a token can warn before it goes away" {
+    // Arrange
+    let n = note(TokenInputRule { erase: .Select }, "a*")
+    // Act
+    n.does(token_back())
+    let first = (n.last.warned, n.s.selected(), n.value.tokens.len())
+    n.does(token_back())
+    // Assert
+    assert first == (.Some(1u64), token_range(1, 4), 1u64) && n.reads() == "a|"
+}
+
+test "a token can become its text again, with its trigger" {
+    // Arrange
+    let n = note(TokenInputRule { erase: .Revert }, "a ")
+    n.does(.Insert { range: .None, what: Token { kind: "mention", value: "bo", label: "Bo", trigger: "@" }.alone() })
+    n.does(token_back())
+    // Act
+    n.does(token_back())
+    // Assert
+    assert n.reads() == "a @Bo|" && n.last.edit is .Some(e) && e.by_hand
+}
+
+test "a step over a word stops at a token, and a step over the line goes to its start" {
+    // Arrange
+    let n = note(TokenInputRule {}, "one\ntwo *three")
+    let seen: Vec<str> = []
+    // Act
+    for unit in [ui.CaretUnit.Word, .Word, .Line, .Line] {
+        n.does(.Erase { right: false, unit })
+        seen.push(n.reads())
+    }
+    // Assert
+    assert seen == ["one\ntwo @Alice|", "one\ntwo |", "one\n|", "one|"]
+}
+
+test "an arrow with a selection goes to its end, and Shift makes one" {
+    // Arrange
+    let n = note(TokenInputRule {}, "abcd")
+    // Act
+    n.all([token_go(1), .Move { right: true, unit: .Grapheme, extend: true }, .Move { right: true, unit: .Grapheme, extend: true }])
+    let picked = n.s.selected()
+    n.does(token_move(false))
+    // Assert
+    assert picked == token_range(1, 3) && n.s.select == TokenCaret { anchor: 1, caret: 1 }
+}
+
+test "two clicks select a word or a token, and three a line" {
+    // Arrange
+    let n = note(TokenInputRule {}, "one two *\nend")
+    // Act
+    n.does(.Go { to: 5, extend: false, clicks: 2 })
+    let word = n.s.selected()
+    n.does(.Go { to: 8, extend: false, clicks: 2 })
+    let token = n.s.selected()
+    n.does(.Go { to: 5, extend: false, clicks: 3 })
+    let line = n.s.selected()
+    n.all([.Go { to: 1, extend: false, clicks: 1 }, .Drag(3), .Release, .Drag(9)])
+    // Assert
+    assert [word, token, line, n.s.selected()] == [token_range(4, 7), token_range(8, 11), token_range(0, 11), token_range(1, 3)]
+}
+
+test "the undo goes word by word, and a token is a step of its own" {
+    // Arrange
+    let n = note(TokenInputRule {}, "")
+    for l in ["a", "b", " ", "c"] { n.does(token_type(l)) }
+    n.does(.Insert { range: .None, what: alice().alone() })
+    let seen: Vec<str> = []
+    // Act
+    for _ in 0..4 {
+        n.does(.Undo)
+        seen.push(n.reads())
+    }
+    n.all([.Redo, .Redo, .Redo, .Redo])
+    // Assert
+    assert seen == ["ab c|", "ab |", "|", "|"] && n.reads() == "ab c@Alice |"
+}
+
+test "a pause, another place and another kind of edit start a step of the undo" {
+    // Arrange
+    let n = note(TokenInputRule {}, "")
+    // Act
+    n.does(token_type("a"))
+    n.now_ms = 900
+    n.does(token_type("b"))
+    n.all([token_go(0), token_type("c"), token_type("d"), token_back()])
+    let seen: Vec<str> = []
+    for _ in 0..4 {
+        n.does(.Undo)
+        seen.push(n.reads())
+    }
+    // Assert
+    assert seen == ["cd|ab", "ab|", "a|", "|"]
+}
+
+test "the clipboard keeps the tokens, or has only their labels" {
+    // Arrange
+    let (n, plain) = (note(TokenInputRule {}, "x *y"), note(TokenInputRule { copies_label: true }, "x *y"))
+    // Act
+    n.all([.SelectAll, .Cut])
+    let cut = (n.clip.clone(), n.reads())
+    let clip = n.clip.clone()
+    n.all([.Paste(clip.clone()), .Paste(clip)])
+    plain.all([.SelectAll, .Copy, token_go(0), .Copy])
+    // Assert
+    assert cut == ("x [@@Alice](mention:alice)y", "|") && n.reads() == "x @Aliceyx @Alicey|" && n.value.tokens[0].id != n.value.tokens[1].id
+    assert plain.clip == "x @Alicey" && plain.last.copy is .None
+}
+
+test "a token that comes in has a space after it, but not two" {
+    // Arrange
+    let (end, before) = (note(TokenInputRule {}, "hi @a"), note(TokenInputRule {}, "@a now"))
+    // Act
+    end.does(.Insert { range: .Some(token_range(3, 5)), what: alice().alone() })
+    before.does(.Insert { range: .Some(token_range(0, 2)), what: alice().alone() })
+    // Assert
+    assert end.reads() == "hi @Alice |" && before.reads() == "@Alice| now" && end.last.added.len() == 1 && end.last.edit is .Some(e) && !e.by_hand
+}
+
+test "a token that loads gets its label without a step of the undo, also when it is not in the text" {
+    // Arrange
+    let n = note(TokenInputRule {}, "")
+    n.does(.Insert { range: .None, what: Token { status: .Pending, ..file_token() }.alone() })
+    let id = n.last.added[0].id
+    let gone = Note { s: n.s.clone(), value: n.value.clone() }
+    gone.does(.Remove(id))
+    // Act
+    let ready = Token { label: "b.ts", ..file_token() }
+    n.all([.Settle { id, token: ready.clone() }, .Undo, .Redo])
+    gone.all([.Settle { id, token: ready }, .Undo])
+    // Assert
+    assert n.reads() == "b.ts |" && n.value.tokens[0].status is .Ready && gone.reads() == "b.ts |" && gone.value.tokens[0].id == id
+}
+
+test "a token that cannot load goes away from the undo too" {
+    // Arrange
+    let n = note(TokenInputRule {}, "")
+    n.does(.Insert { range: .None, what: Token { status: .Pending, ..file_token() }.alone() })
+    let id = n.last.added[0].id
+    n.does(token_type("x"))
+    // Act
+    n.does(.Fail(id))
+    let failed = (n.reads(), n.last.removed.len())
+    n.all([.Undo, .Undo, .Redo])
+    // Assert
+    assert failed == (" x|", 1u64) && n.value.tokens.is_empty()
+}
+
+test "two tokens never have the same name, and the first one keeps it" {
+    // Arrange
+    let value = tokens_in("**#")
+    // Act
+    let s = TokenInput.of(mut value)
+    // Assert
+    assert [k.id for k in value.tokens] == [1u64, 3u64, 2u64] && s.select.caret == 9
+}
+
+test "a value from outside puts the caret at its end and is a step of the undo" {
+    // Arrange
+    let n = note(TokenInputRule {}, "sent")
+    n.does(token_go(1))
+    let same = n.s.select.caret
+    // Act
+    n.value = token_text("ab")
+    n.does(token_type("c"))
+    let typed = n.reads()
+    n.all([.Undo, .Undo])
+    // Assert
+    assert same == 1 && typed == "abc|" && n.value.text == "sent"
+}
+
+test "the button of a token takes it out and keeps the caret in its letters" {
+    // Arrange
+    let n = note(TokenInputRule {}, "a*bc")
+    n.does(token_go(5))
+    // Act
+    n.does(.Remove(1))
+    // Assert
+    assert n.reads() == "ab|c" && n.last.removed.len() == 1
+}
+
+test "an input that is only to read gives a copy and does not change, and one that is off hears nothing" {
+    // Arrange
+    let (read, off) = (note(TokenInputRule { read_only: true }, "a*"), note(TokenInputRule { off: true }, "a*"))
+    let all = [TokenInputEvent.SelectAll, .Cut, token_type("x"), token_back(), .Paste("y"), .Undo, .Line]
+    // Act
+    read.all(all)
+    off.all(all)
+    // Assert
+    assert read.value.text == "a${TOKEN_MARK}" && read.clip == "a[@@Alice](mention:alice)" && off.clip == "" && off.value.text == read.value.text
+}
+
+test "the rule says which Enter sends the text, and the others start a line" {
+    // Arrange
+    let mods = [ui.Mods {}, ui.Mods { shift: true }, ui.Mods { cmd: true }]
+    // Act
+    let seen: Vec<bool> = []
+    for submit in [TokenSubmit.Enter, .CmdEnter, .Never] { for m in mods { seen.push(token_input_key(.Enter, m, 0, TokenInputRule { submit }, { (_c: u64, _u: bool) -> Option<u64> => .None }) == .Some(.Submit)) } }
+    // Assert
+    assert seen == [true, false, false, false, false, true, false, false, false]
+}
+
+// Every order of the edits of a text with tokens
+
+@derive(Eq, std.Show)
+priv struct Draftsman { s: TokenInput, value: TokenText, moves: u64, wrong: str = "" }
+
+impl std.Hash for Draftsman { fn hash(d: Self) -> u64 { "$d".hash() } }
+
+@derive(Eq, std.Show, Copy)
+priv enum DraftsmanAct { Type, Token, Back, Ahead, Left, Grow, Undo, Redo, Outside, Settle, Fail, Paste }
+
+/// `forget_caret` leaves the caret where it was when a value comes from outside.
+priv struct DraftsmanModel { erase: TokenErase = .Whole, turns: u64 = 5, forget_caret: bool = false }
+
+impl verify.Named<DraftsmanAct> for DraftsmanModel {
+    fn action_name(_m: Self, a: DraftsmanAct) -> str { match a { .Type => "type", .Token => "token", .Back => "back", .Ahead => "ahead", .Left => "left", .Grow => "grow", .Undo => "undo", .Redo => "redo", .Outside => "outside", .Settle => "settle", .Fail => "fail", .Paste => "paste" } }
+}
+
+impl verify.Model<Draftsman, DraftsmanAct> for DraftsmanModel {
+    fn init(m: Self, mut out: Vec<Draftsman>) {
+        let value = tokens_in("é*")
+        let s = TokenInput.of(mut value)
+        out.push(Draftsman { s, value, moves: m.turns })
+    }
+
+    fn actions(_m: Self, s: Draftsman, mut out: Vec<DraftsmanAct>) { if s.moves > 0 { for a in [DraftsmanAct.Type, .Token, .Back, .Ahead, .Left, .Grow, .Undo, .Redo, .Outside, .Settle, .Fail, .Paste] { out.push(a) } } }
+
+    fn step(m: Self, old: Draftsman, act: DraftsmanAct) -> Option<Draftsman> {
+        let s = Draftsman { moves: old.moves - 1, wrong: "", ..old.clone() }
+        let event: TokenInputEvent = match act {
+            .Type => token_type("山")
+            .Token => .Insert { range: .None, what: Token { status: .Pending, ..file_token() }.alone() }
+            .Back => token_back()
+            .Ahead => .Erase { right: true, unit: .Word }
+            .Left => token_move(false)
+            .Grow => .Move { right: false, unit: .Grapheme, extend: true }
+            .Undo => .Undo
+            .Redo => .Redo
+            .Outside => {
+                s.value = token_text("ab")
+                .Release
+            }
+            .Settle => .Settle { id: 2, token: Token { label: "ready", ..file_token() } }
+            .Fail => .Fail(2)
+            .Paste => .Paste("[@x](k:v)")
+        }
+        let caret = s.s.select
+        let done = s.s.hear(event, s.value, TokenInputRule { erase: m.erase }, 0)
+        if m.forget_caret && act is .Outside { s.s.select = caret }
+        if done.value is .Some(v) { s.value = v.clone() }
+        if done.edit is .Some(e) {
+            let (text, _) = replace_text(old.value.text, e.diff.range, e.diff.inserted)
+            if text != s.value.text { s.wrong = "the_edit_says_what_changed" }
+        }
+        .Some(s)
+    }
+
+    fn check(_m: Self, s: Draftsman, mut out: Vec<verify.FailureId>) {
+        if !s.wrong.is_empty() { out.push(verify.FailureId.invariant("state", .Custom(s.wrong.clone()))) }
+        let (text, c) = (s.value.text.clone(), s.s.select)
+        if c.anchor > text.len() || c.caret > text.len() || !text.is_char_boundary(c.anchor) || !text.is_char_boundary(c.caret) { return out.push(verify.FailureId.invariant("state", .Custom("the_caret_is_in_the_text"))) }
+        let marks = 0u64
+        for p in s.value.pieces() { if p.token is .Some(_) { marks += 1 } }
+        let names = selection_set([k.id for k in s.value.tokens])
+        if marks != s.value.tokens.len() || names.len() != marks { out.push(verify.FailureId.invariant("state", .Custom("each_token_has_one_letter_and_one_name"))) }
+    }
+}
+
+test "model: each token has one letter, one name, and the caret is never in it" {
+    let spec = verify.spec<DraftsmanModel, Draftsman, DraftsmanAct>(DraftsmanModel {})
+    let space = spec.explore(.{ name: "token_input", deadlock: false })
+    assert space.states_len() > 1000
+}
+
+test "model: the tokens that warn and the ones that become text" {
+    for erase in [TokenErase.Select, .Revert] {
+        let spec = verify.spec<DraftsmanModel, Draftsman, DraftsmanAct>(DraftsmanModel { erase, turns: 4 })
+        let space = spec.explore(.{ name: "token_input", deadlock: false })
+        assert space.states_len() > 300
+    }
+}
+
+test "model: the check finds a caret out of the text" {
+    let broken = verify.spec<DraftsmanModel, Draftsman, DraftsmanAct>(DraftsmanModel { turns: 2, forget_caret: true })
+    let proof = broken.try_explore(.{ name: "token_input", deadlock: false }).verdict
+    verify.breaks("the_caret_is_lost", proof, op: .Some("state")).assert_caught()
+}
+
+// The text in a window
+
+@derive(Eq)
+priv enum NoteMsg { Hear(TokenInputEvent), Other }
+
+impl ui.App<NoteMsg> for Note {
+    fn draw(n: Self, mut v: ui.View<NoteMsg>) {
+        v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+            v.button_box("before", "Before", .Fixed(50.0), .Fixed(20.0), ui.StyleId.none(), .Other)
+            v.row("note", ui.Box { w: .Fixed(300.0), h: .Fixed(30.0), gap: 0.0 }) { mut v =>
+                let pieces = n.value.pieces()
+                for i in 0..pieces.len() { v.stack_ix(i, ui.Box { w: .Fixed(10.0 * note_letters(n.value.text, pieces[i].range).to_f32()), h: .Fixed(30.0) }) { mut v => v.rect("mark", ui.Box { w: .Fixed(5.0), h: .Fixed(5.0) }) } }
+            }
+            on_token_input(mut v, n.s, n.rule, { (x: f32, _y: f32) -> u64 => note_place(n.value.text, x) }, { (_c: u64, _u: bool) -> Option<u64> => .None }) { move e => .Hear(move e) }
+        }
+    }
+    fn on(mut n: Self, msg: NoteMsg, mut _cmds: ui.Cmds<NoteMsg>) {
+        if msg is .Hear(e) { n.does(e.clone()) }
+        if n.last.asks_paste {
+            let clip = n.clip.clone()
+            n.does(.Paste(clip))
+        }
+    }
+}
+
+priv fn note_letters(text: str, range: TextRange) -> u64 { std.text.char_count(text[range.start..range.end]) }
+
+fn note_place(text: str, x: f32) -> u64 {
+    let n = 0u64
+    for (i, _) in std.text.char_indices(text) {
+        if x < 10.0 * n.to_f32() + 5.0 { return i }
+        n += 1
+    }
+    text.len()
+}
+
+test "in a window the user writes, erases a token and sends the text with the keys" {
+    // Arrange
+    let t = stage_of<Note, NoteMsg>(note(TokenInputRule {}, "hi *"))
+    // Act
+    t.keys([.Tab, .Tab, .Backspace])
+    t.put(.Commit { text: "bo" })
+    t.keys([.Space, .Left, .Home])
+    t.put(.Commit { text: "Oh, " })
+    t.put(.Key { key: .Enter, mods: ui.Mods { shift: true } })
+    t.keys([.Enter])
+    // Assert
+    assert t.app.reads() == "Oh, \n|hi bo " && t.app.sent == ["Oh, \nhi bo "]
+}
+
+test "in a window the pointer puts the caret beside a token and selects, and the clipboard has the tokens" {
+    // Arrange
+    let t = stage_of<Note, NoteMsg>(note(TokenInputRule {}, "ab*cd"))
+    let at = ui.key("root").child("note")
+    // Act
+    t.click(at, 31.0, 10.0)
+    let beside = t.app.reads()
+    t.pull(at, 1.0, 10.0, 31.0, 10.0)
+    let picked = t.app.s.selected()
+    t.put(.Key { key: .Char('c'), mods: ui.Mods { cmd: true } })
+    t.keys([.End])
+    t.put(.Key { key: .Char('v'), mods: ui.Mods { cmd: true } })
+    // Assert
+    assert beside == "ab@Alice|cd" && picked == token_range(0, 5) && t.app.reads() == "ab@Alicecdab@Alice|"
+}

@@ -1,0 +1,352 @@
+/// A button that opens a list, and shows the entry that the user selected. It can have a search
+/// field in its window.
+namespace behave
+
+@derive(Eq, std.Show, Copy)
+pub struct SelectRule {
+    /// There can be many values, and the list stays open.
+    pub many: bool = false
+    /// The window has a search field, which gets the focus.
+    pub search: bool = false
+    pub filter: Option<MatchMode> = .Some(.Contains)
+    /// The first line of the list selects all that shows. See `ListSource.all_line`.
+    pub all: bool = false
+    pub loops: bool = true
+    pub mac: bool = false
+    pub off: bool = false
+    /// The user can open the list, but the value does not change.
+    pub read_only: bool = false
+    /// Without it, the Escape and a press out do not close the list.
+    pub closable: bool = true
+}
+
+/// Where a key opens the list.
+@derive(Eq, std.Show, Copy)
+pub enum SelectStart { Selected, First, Last }
+
+/// Where and when a press started.
+@derive(Eq, std.Show, Copy)
+pub struct SelectHand { pub spot: Spot, pub at_ms: u64 }
+
+@derive(Eq, std.Show)
+pub struct Select {
+    pub popup: Popup = Popup {}
+    pub nav: ListNav = ListNav {}
+    /// The text of the search field.
+    pub query: str = ""
+    pub placed: ListPlaced = ListPlaced {}
+    /// The query of the list that closed, which the window shows until it is not on the screen.
+    pub leaving: Option<str> = .None
+    /// The press that opened the list, while the button is down.
+    pub hand: Option<SelectHand> = .None
+    priv count: u64 = 0
+}
+
+@derive(Eq, std.Show)
+pub enum SelectEvent {
+    /// A press on the control, at a point of the window.
+    Down { spot: Spot, area: Area }
+    /// The hand moves with the button down, and is above an entry or above none.
+    Drag { at: Option<u64> }
+    /// `inside` says that the hand is still on the control.
+    Up { spot: Spot, at: Option<u64>, inside: bool }
+    /// The Enter or a screen reader uses the control.
+    Toggle
+    Open { start: SelectStart }
+    /// Letters on the closed control, which select an entry without the list.
+    Type { text: str }
+    Space
+    Focus { area: Area }
+    List { event: ListEvent }
+    /// Selects the entry with the highlight, if it can be only one, and closes.
+    Accept
+    /// The user wrote in the search field.
+    Write { text: str }
+    Close { why: PopupWhy }
+    /// The button that takes out the value. The control gets the focus.
+    Clear
+    /// The entries or their status changed.
+    Refresh
+}
+
+/// What the application must do after an event.
+@derive(Eq, std.Show)
+pub struct SelectDone {
+    /// The new value.
+    pub value: Option<Vec<u64>> = .None
+    /// Open or close the window. The focus goes to the list, or to the search field when there is one.
+    pub popup: PopupDone = .Nothing
+    /// Put this entry in view.
+    pub show: Option<u64> = .None
+    /// The query changed, also to nothing when the list closes.
+    pub query: Option<str> = .None
+    /// The highlight is on the last entry: it is time to load more of them.
+    pub last: bool = false
+    /// Give the focus to the control.
+    pub focus: bool = false
+}
+
+/// How long a press is, or how far it goes, before its end selects an entry.
+priv const SELECT_HOLD_MS: u64 = 200
+priv const SELECT_DRAG_PX: f32 = 4.0
+
+/// Applies an event. `value` is the present one.
+pub fn Select.hear(mut s: Select, event: SelectEvent, l: ListSource, value: [u64], rule: SelectRule, now_ms: u64) -> SelectDone {
+    if rule.off { return SelectDone {} }
+    s.nav.move_lines(mut s.placed, mut s.count, l)
+    match event {
+        .Down { spot, area } => {
+            let _ = s.popup.hear(.Focus { from: LIST_CONTROL, area }, PopupKind.List.rules(), now_ms)
+            if s.popup.open { return s.close(.Control, rule, now_ms) }
+            s.hand = .Some(SelectHand { spot, at_ms: now_ms })
+            s.open(.Selected, .Press, l, value, rule, now_ms)
+        }
+        .Drag(at) => if s.popup.open && s.hand is .Some(_) { s.point(at, l, value, rule, now_ms) } else { SelectDone {} }
+        .Up { spot, at, inside } => {
+            let .Some(hand) = std.mem.replace(mut s.hand, .None) else { return SelectDone {} }
+            let far = spot.minus(hand.spot).far() > SELECT_DRAG_PX
+            if inside || !s.popup.open || (!far && now_ms < hand.at_ms + SELECT_HOLD_MS) { return SelectDone {} }
+            if at is .Some(at) { s.use_line(.Press { at, mods: ui.Mods {} }, l, value, rule, now_ms) } else { SelectDone {} }
+        }
+        .Toggle => if s.popup.open { s.close(.Control, rule, now_ms) } else { s.open(.Selected, .Key, l, value, rule, now_ms) }
+        .Open(start) => if s.popup.open { SelectDone {} } else { s.open(start, .Key, l, value, rule, now_ms) }
+        .Type(text) => s.pick_closed(text, l, value, rule, now_ms) ?? SelectDone {}
+        .Space => {
+            if s.popup.open { return SelectDone {} }
+            if s.nav.typeahead.active(now_ms) && s.pick_closed(" ", l, value, rule, now_ms) is .Some(done) { return done.clone() }
+            s.open(.Selected, .Key, l, value, rule, now_ms)
+        }
+        .Focus(area) => {
+            let _ = s.popup.hear(.Focus { from: LIST_CONTROL, area }, PopupKind.List.rules(), now_ms)
+            SelectDone {}
+        }
+        .List(e) => {
+            if !s.popup.open { return SelectDone {} }
+            match e {
+                .Point(at) => s.point(at, l, value, rule, now_ms)
+                .Go { step, .. } => {
+                    let to: RovingStep = match step { .PageNext => .Last, .PageBack => .First, _ => step }
+                    s.moves(.Go { step: to, mods: ui.Mods {} }, l, value, rule, now_ms)
+                }
+                .Type(text) => if rule.search { SelectDone {} } else { s.moves(.Type(text.clone()), l, value, rule, now_ms) }
+                .Press { at, .. } => s.use_line(.Press { at, mods: ui.Mods {} }, l, value, rule, now_ms)
+                .Enter(_) => s.use_line(.Enter(ui.Mods {}), l, value, rule, now_ms)
+                .Space(_) => s.use_line(.Space(ui.Mods {}), l, value, rule, now_ms)
+                .All => SelectDone {}
+            }
+        }
+        .Accept => {
+            if !s.popup.open { return SelectDone {} }
+            if !rule.many && s.nav.at is .Some(_) { s.use_line(.Enter(ui.Mods {}), l, value, rule, now_ms) } else { s.close(.Button, rule, now_ms) }
+        }
+        .Write(text) => {
+            if !s.popup.open || text == s.query { return SelectDone {} }
+            s.query = text.clone()
+            let shown = s.shown(l, rule)
+            SelectDone { show: s.nav.settle(mut s.placed, .Some(l.first_on(shown)), shown, true), query: .Some(text.clone()) }
+        }
+        .Close(why) => s.close(why, rule, now_ms)
+        .Clear => if rule.read_only { SelectDone {} } else { SelectDone { value: if value.is_empty() { .None } else { .Some([]) }, focus: true } }
+        .Refresh => {
+            if !s.popup.open { return SelectDone {} }
+            let shown = s.shown(l, rule)
+            if !rule.search {
+                s.nav.keep(shown)
+                return SelectDone {}
+            }
+            // A list that never had a highlight of its own waits for a key.
+            let target: Option<Option<u64>> = if s.nav.at is .None && s.placed.at is .None { .None } else { .Some(l.first_on(shown)) }
+            SelectDone { show: s.nav.settle(mut s.placed, target, shown, false) }
+        }
+    }
+}
+
+/// The places to draw, in their order. The line that selects all is `ListSource.all_line`.
+pub fn Select.shown(s: Select, l: ListSource, rule: SelectRule) -> Vec<u64> {
+    let query = s.looks_for()
+    let found = l.find(query, rule.search && std.text.trim_view(query).is_empty(), if rule.search { rule.filter } else { .None })
+    if !rule.many || !rule.all { return found }
+    let out: Vec<u64> = [l.all_line()]
+    out.append_copy(found)
+    out
+}
+
+/// The text of the search field. After the list closes, it is the old one until the window is gone.
+pub fn Select.looks_for(s: Select) -> str { if s.leaving is .Some(q) { q.clone() } else { s.query.clone() } }
+
+/// What the line that selects all shows.
+pub fn Select.all(s: Select, l: ListSource, value: [u64], rule: SelectRule) -> SelectionAll { list_all(l, s.shown(l, rule), value, SelectionRule { kind: .Many }) }
+
+/// Follows the entries after the list changes. `place` says where an entry is now.
+pub fn Select.relist(mut s: Select, place: |u64| -> Option<u64>) {
+    s.nav.relist_lines(mut s.placed, s.count, place)
+}
+
+/// The place of the window when the selected entry goes over the control, as in the lists of macOS.
+/// `middle` is how far the middle of the entry is from the top of the window. `None`: there is no
+/// space, thus use `place_beside`. Keep the place while the window closes.
+pub fn place_over(control: Area, w: f32, h: f32, middle: f32, view: Area) -> Option<Area> {
+    let y = control.y + control.h / 2.0 - middle
+    if y < view.y + SELECT_EDGE_PX || y + h > view.y + view.h - SELECT_EDGE_PX { return .None }
+    .Some(Area { x: control.x, y, w, h })
+}
+
+priv const SELECT_EDGE_PX: f32 = 8.0
+
+/// Puts the select on the control just closed. `list` is where the list is, when it is open, and
+/// `at` is the entry at a place of it. A press opens the list, and its end above an entry selects it.
+pub fn on_select<Msg: std.Storable>(mut v: ui.View<Msg>, s: Select, rule: SelectRule, list: Area, at: |f32, f32| -> Option<u64>, send: |move SelectEvent| -> Msg) {
+    v.describe((if s.popup.open { ui.EXPANDED } else { 0 }) | (if rule.off { ui.DISABLED } else { 0 }), "")
+    if rule.off { return }
+    v.on_click(send(.Toggle))
+    v.on_input({ move e =>
+        let spot = Spot { x: e.rect.x + e.x, y: e.rect.y + e.y }
+        let over: Option<u64> = if s.popup.open && list.holds(spot) { at(spot.x - list.x, spot.y - list.y) } else { .None }
+        match e.kind {
+            .Down { button: .Left, .. } => .Send(send(.Down { spot, area: area_of(e.rect) }))
+            .Move if s.hand is .Some(_) => if over != s.nav.at { .Send(send(.Drag(over))) } else { .Take }
+            .Up { button: .Left } => .Send(send(.Up { spot, at: over, inside: area_of(e.rect).holds(spot) }))
+            .Focus => .Send(send(.Focus(area_of(e.rect))))
+            .Key { key, .. } => if select_key(key, e.mods) is .Some(event) { .Send(send(event.clone())) } else { .Pass }
+            .Text(text) => .Send(send(.Type(text.clone())))
+            _ => .Pass
+        }
+    })
+}
+
+/// Puts the list on the node just closed, which gets the focus when there is no search field.
+pub fn on_select_list<Msg: std.Storable>(mut v: ui.View<Msg>, s: Select, rule: SelectRule, at: |f32, f32| -> Option<u64>, send: |move SelectEvent| -> Msg) {
+    v.on_input({ move e =>
+        if e.kind is .Key { key, .. } && select_list_key(key, e.mods, rule) is .Some(event) { return .Send(send(event.clone())) }
+        if list_event(e, s.nav, rule.list(), at) is .Some(event) { return .Send(send(.List(event.clone()))) }
+        if e.kind is .Down { .. } { .Take } else { .Pass }
+    })
+}
+
+/// Puts the keys of the list on the search field just closed.
+pub fn on_select_field<Msg: std.Storable>(mut v: ui.View<Msg>, rule: SelectRule, send: |move SelectEvent| -> Msg) {
+    v.on_input_masked(ui.InputMask.keys(), { move e =>
+        let .Key { key, .. } = e.kind else { return .Pass }
+        if select_list_key(key, e.mods, rule) is .Some(event) { return .Send(send(event.clone())) }
+        if list_key(key, e.mods, rule.list()) is .Some(event) { .Send(send(.List(event.clone()))) } else { .Pass }
+    })
+}
+
+/// An arrow at an end of a long list, which moves the list while the pointer is on it.
+@derive(Eq, std.Hash, std.Show, Copy)
+pub struct SelectArrow { pub last_ms: Option<u64> = .None }
+
+priv const SELECT_ARROW_MS: u64 = 16
+/// Pixels for each millisecond.
+priv const SELECT_ARROW_SPEED: f32 = 0.5
+
+/// Call it when the pointer comes in or goes out, and at `SelectArrow.wakes_at`. `room` is how far the
+/// list can go to that side: draw the arrow only when it is more than 1. Answers how far to go now.
+pub fn SelectArrow.hear(mut s: SelectArrow, over: bool, room: f32, now_ms: u64) -> f32 {
+    if !over || room < 1.0 {
+        s.last_ms = .None
+        return 0.0
+    }
+    let ms = if s.last_ms is .Some(last) { now_ms.saturating_sub(last) } else { SELECT_ARROW_MS }
+    s.last_ms = .Some(now_ms)
+    std.num.min(ms.to_f32() * SELECT_ARROW_SPEED, room)
+}
+
+pub fn SelectArrow.wakes_at(s: SelectArrow) -> Option<u64> { if s.last_ms is .Some(ms) { .Some(ms + SELECT_ARROW_MS) } else { .None } }
+
+/// The list of the rule, whose keys never make a range.
+priv fn SelectRule.list(r: SelectRule) -> ListRule {
+    let kind: SelectionKind = if r.read_only { .None } else if r.many { .Many } else { .One }
+    ListRule { keys: RovingRule { loops: r.loops, page: 1 }, select: SelectionRule { kind }, field: r.search, mac: r.mac }
+}
+
+priv fn Select.open(mut s: Select, start: SelectStart, by: PopupBy, l: ListSource, value: [u64], rule: SelectRule, now_ms: u64) -> SelectDone {
+    let done = SelectDone { popup: s.popup.open_list(by, true, now_ms) }
+    s.leaving = .None
+    s.placed = ListPlaced {}
+    s.nav.typeahead.stop()
+    let shown = [i for i in s.shown(l, rule) if i < l.entries.len()]
+    let first = l.first_on(shown)
+    let to = match start {
+        .First => first
+        .Last => open_step(shown.len(), .None, .Last, RovingRule {}, { i => !l.entries[shown[i]].off }).map({ move i => shown[i] })
+        .Selected => {
+            let has = selection_set(value)
+            let found: Option<u64> = .None
+            for i in shown { if found is .None && has.contains(i) && !l.entries[i].off { found = .Some(i) } }
+            if found is .Some(_) { found } else { first }
+        }
+    }
+    s.nav.at = to
+    done.show = to
+    done
+}
+
+priv fn Select.close(mut s: Select, why: PopupWhy, rule: SelectRule, now_ms: u64) -> SelectDone {
+    let done = SelectDone { popup: s.popup.hear(if why is .FocusOut { .Tab } else { .Close(why) }, PopupRules { closable: rule.closable, ..PopupKind.List.rules() }, now_ms) }
+    let .Closed { focus, .. } = done.popup else { return done }
+    done.focus = focus
+    s.hand = .None
+    s.nav.at = .None
+    s.nav.typeahead.stop()
+    s.leaving = .Some(s.query.clone())
+    if !s.query.is_empty() {
+        s.query = ""
+        done.query = .Some("")
+    }
+    done
+}
+
+/// Applies an event that moves the highlight, which the list does not move again.
+priv fn Select.moves(mut s: Select, event: ListEvent, l: ListSource, value: [u64], rule: SelectRule, now_ms: u64) -> SelectDone {
+    let done = s.nav.hear_lines(event, l, s.shown(l, rule), value, rule.list(), now_ms)
+    s.placed = ListPlaced {}
+    SelectDone { show: done.show, last: done.last }
+}
+
+priv fn Select.point(mut s: Select, at: Option<u64>, l: ListSource, value: [u64], rule: SelectRule, now_ms: u64) -> SelectDone { if at is .Some(_) { s.moves(.Point(at), l, value, rule, now_ms) } else { SelectDone {} } }
+
+priv fn Select.use_line(mut s: Select, event: ListEvent, l: ListSource, value: [u64], rule: SelectRule, now_ms: u64) -> SelectDone {
+    let shown = s.shown(l, rule)
+    let done = s.nav.hear_lines(event, l, shown, value, rule.list(), now_ms)
+    let out = SelectDone { show: done.show, last: done.last }
+    let .Some(at) = done.used else { return out }
+    if rule.read_only { return out }
+    if at == l.all_line() {
+        out.value = list_toggle_all(l, shown, value, SelectionRule { kind: .Many })
+        return out
+    }
+    out.value = done.value
+    if rule.many { return out }
+    let closed = s.close(.Button, rule, now_ms)
+    SelectDone { value: out.value, ..closed }
+}
+
+priv fn Select.pick_closed(mut s: Select, text: str, l: ListSource, value: [u64], rule: SelectRule, now_ms: u64) -> Option<SelectDone> {
+    if s.popup.open || rule.many || rule.read_only { return .None }
+    let from: Option<u64> = if value.is_empty() { .None } else { .Some(value[0]) }
+    let .Some(at) = s.nav.typeahead.hear(text, l.entries, from, now_ms) else { return .None }
+    .Some(SelectDone { value: if value == [at] { .None } else { .Some([at]) } })
+}
+
+priv fn select_key(key: ui.KeyIn, mods: ui.Mods) -> Option<SelectEvent> {
+    if mods.cmd || mods.ctrl { return .None }
+    match key {
+        .Down | .Up => .Some(.Open(.Selected))
+        .Home => .Some(.Open(.First))
+        .End => .Some(.Open(.Last))
+        .Enter if !mods.opt => .Some(.Toggle)
+        .Space if !mods.opt => .Some(.Space)
+        _ => .None
+    }
+}
+
+/// The keys of the open list that are not of each list.
+priv fn select_list_key(key: ui.KeyIn, mods: ui.Mods, rule: SelectRule) -> Option<SelectEvent> {
+    match key {
+        .Up if mods.opt => .Some(.Accept)
+        .Tab if !mods.opt && !mods.ctrl && !mods.cmd => .Some(.Close(.FocusOut))
+        .Escape => .Some(.Close(.Escape))
+        _ => .None
+    }
+}

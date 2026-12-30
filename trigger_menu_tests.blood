@@ -1,0 +1,614 @@
+namespace behave
+
+/// A message with mentions after `@` and commands after `/`. The third person is off.
+struct Chat { s: TriggerMenu = TriggerMenu {}, lists: Vec<TriggerList>, field: ui.TextField = ui.TextField {}, rule: TriggerMenuRule = TriggerMenuRule {}, last: TriggerMenuDone = TriggerMenuDone {}, asked: Vec<str> = [], now_ms: u64 = 0, sent: Vec<str> = [], picks: Vec<TriggerPick> = [] }
+
+priv fn chat_people() -> TriggerList { TriggerList { rule: TriggerRule { trigger: "@" }, list: ListSource { entries: [Entry { text: "Ann" }, Entry { text: "Bob" }, Entry { text: "Anton", off: true }, Entry { text: "Hanna" }] } } }
+
+priv fn chat_commands() -> TriggerList {
+    TriggerList {
+        rule: TriggerRule { trigger: "/" }
+        list: list_source(["model", "clear", "add", "name"])
+        items: [
+            TriggerItem { arguments: [TriggerArgument { name: "which", list: .Some(list_source(["opus", "sonnet"])), required: true, custom: false }, TriggerArgument { name: "effort", hint: "how much" }] }
+            TriggerItem { after: .Submit }
+            TriggerItem { after: .Continue }
+            TriggerItem { arguments: [TriggerArgument { name: "text", required: true }] }
+        ]
+    }
+}
+
+priv fn chat(text: str) -> Chat {
+    let c = Chat { lists: [chat_people(), chat_commands()] }
+    let _ = c.field.paste(text)
+    c
+}
+
+fn Chat.tells(mut c: Chat, event: TriggerMenuEvent) -> TriggerMenuDone {
+    let done = c.s.hear(event, c.lists, c.field.value, trigger_caret(c.field), c.rule, c.now_ms)
+    if done.query is .Some(q) { c.asked.push(q.clone()) }
+    done
+}
+
+fn Chat.does(mut c: Chat, event: TriggerMenuEvent) {
+    c.last = c.tells(event)
+    if c.last.write is .Some(w) {
+        let edit = w.put(mut c.field)
+        let _ = c.tells(edit)
+    }
+    if c.last.picked is .Some(p) { c.picks.push(p.clone()) }
+    if c.last.submit { c.sent.push(c.field.value.clone()) }
+}
+
+fn Chat.edit(mut c: Chat, operation: ui.FieldOperation, text: str) { c.changes(ui.FieldChange { operation, selection: c.field.selection, text: text.clone() }) }
+fn Chat.changes(mut c: Chat, change: ui.FieldChange) { if trigger_edit(mut c.field, change) is .Some(e) { c.does(e) } }
+fn Chat.types(mut c: Chat, text: str) { for l in text.chars() { c.edit(.Type, std.text.from_scalar(l)) } }
+
+fn Chat.caret(mut c: Chat, at: u64) {
+    c.field.select(at, at)
+    c.does(.Caret)
+}
+
+fn Chat.press(mut c: Chat, key: ui.KeyIn) { if c.s.key(key, ui.Mods {}, c.rule) is .Some(e) { c.does(e) } }
+
+/// The texts that the list shows, or nothing when it is closed.
+fn Chat.shows(c: Chat) -> Vec<str> { if c.s.popup.open { [c.s.source(c.lists).entries[i].text.clone() for i in c.s.shown(c.lists)] } else { [] } }
+
+test "a trigger opens its list, the query filters it, and Enter writes the entry" {
+    // Arrange
+    let c = chat("hi ")
+    // Act
+    c.types("@")
+    let all = c.shows()
+    c.types("an")
+    let some = (c.shows(), c.s.nav.at, c.s.anchor())
+    c.press(.Down)
+    c.press(.Enter)
+    // Assert
+    assert all.len() == 4 && some == (["Ann", "Anton", "Hanna"], .Some(0u64), .Some(3u64))
+    assert c.field.value == "hi @Hanna " && c.field.selection.caret == 10 && c.shows().is_empty() && c.s.level is .None
+    assert c.picks.len() == 1 && c.picks[0].entry == 3 && c.picks[0].query == "an" && c.picks[0].range == TextRange { start: 3, end: 6 } && c.asked == ["", "a", "an"]
+}
+
+test "an entry that is written before a space takes its place" {
+    // Arrange
+    let c = chat(" now")
+    c.caret(0)
+    // Act
+    c.types("@bo")
+    c.press(.Tab)
+    // Assert
+    assert c.field.value == "@Bob now" && c.field.selection.caret == 5
+}
+
+test "a caret that moves into a match does not open it, and one that leaves it closes the list" {
+    // Arrange
+    let c = chat("@an x")
+    // Act
+    c.caret(3)
+    let into = c.s.popup.open
+    c.types("n")
+    let typed = c.s.popup.open
+    c.caret(1)
+    let inside = c.s.popup.open
+    c.caret(6)
+    // Assert
+    assert !into && typed && inside && !c.s.popup.open && c.s.level is .None
+}
+
+test "an edit that is not of the user does not open the list" {
+    // Arrange
+    let c = chat("@a")
+    // Act
+    c.does(.Edit { diff: TextDiff { range: TextRange { start: 1, end: 1 }, inserted: "a" }, by_hand: false })
+    // Assert
+    assert !c.s.popup.open && c.s.level is .None
+}
+
+test "a query that matches nothing closes the list, and Backspace opens it again" {
+    // Arrange
+    let (c, says) = (chat(""), chat(""))
+    says.rule.shows_empty = true
+    // Act
+    c.types("@bz")
+    let closed = (c.s.popup.open, c.s.nav.at)
+    c.edit(.Backspace, "")
+    says.types("@bz")
+    // Assert
+    assert closed == (false, Option<u64>.None) && c.shows() == ["Bob"] && says.s.popup.open && says.shows().is_empty()
+}
+
+test "a match that the Escape closed stays closed until its trigger goes away or the user asks for it" {
+    // Arrange
+    let c = chat("")
+    c.types("@a")
+    c.press(.Escape)
+    // Act
+    c.types("n")
+    let typed = c.s.popup.open
+    c.caret(0)
+    c.types("so ")
+    c.caret(6)
+    c.types("n")
+    let moved = c.s.popup.open
+    c.does(.Reopen)
+    let asked = c.shows()
+    c.press(.Escape)
+    for _ in 0..4 { c.edit(.Backspace, "") }
+    c.types("@")
+    // Assert
+    assert !typed && !moved && asked == ["Ann", "Hanna"] && c.s.popup.open && c.field.value == "so @"
+}
+
+test "a press out or a loss of the focus closes the list, but does not remember the match" {
+    // Arrange
+    let c = chat("")
+    c.types("@a")
+    // Act
+    c.does(.Close(.PressOut))
+    let out = (c.s.popup.open, c.last.popup)
+    c.types("n")
+    let again = c.s.popup.open
+    c.does(.Focus(true))
+    c.does(.Focus(false))
+    c.now_ms = c.s.wakes_at() ?? 0
+    c.does(.Tick)
+    // Assert
+    assert out == (false, PopupDone.Closed { why: .PressOut, focus: false }) && again && !c.s.popup.open && c.s.level is .None && c.s.shown(c.lists).len() == 3
+}
+
+test "a list that the user cannot close says it" {
+    // Arrange
+    let c = chat("")
+    c.rule.closable = false
+    c.types("@a")
+    // Act
+    c.press(.Escape)
+    // Assert
+    assert c.last.popup == .Refused(.Escape) && c.s.popup.open && c.s.level is .Some(_)
+}
+
+test "a command asks for its arguments, and Enter ends when the others are not required" {
+    // Arrange
+    let c = chat("")
+    c.types("/mo")
+    // Act
+    c.press(.Enter)
+    let first = (c.field.value.clone(), c.shows(), c.s.hint(c.lists), c.s.anchor())
+    c.types("son")
+    let some = (c.shows(), c.s.hint(c.lists))
+    c.press(.Enter)
+    // Assert
+    assert first == ("/model ", ["opus", "sonnet"], "<which> how much", .Some(7u64)) && some == (["sonnet"], "how much")
+    assert c.field.value == "/model sonnet " && c.picks[0].arguments == [.Some(TriggerValue { text: "sonnet", entry: .Some(1) })] && c.picks[0].label == "model sonnet" && c.s.level is .None
+}
+
+test "Tab goes to the next argument, which can be any text" {
+    // Arrange
+    let c = chat("")
+    c.types("/mo")
+    c.press(.Tab)
+    c.press(.Tab)
+    // Act
+    let second = (c.s.popup.open, c.s.argument(), c.s.hint(c.lists))
+    c.types("a lot")
+    c.press(.Enter)
+    // Assert
+    assert second == (false, .Some(1u64), "how much") && c.field.value == "/model opus a lot " && c.picks[0].arguments.len() == 2 && c.picks[0].arguments[1] == .Some(TriggerValue { text: "a lot" })
+}
+
+test "an argument that the user leaves out has no value" {
+    // Arrange
+    let c = chat("")
+    c.types("/mo")
+    for _ in 0..3 { c.press(.Tab) }
+    // Assert
+    assert c.field.value == "/model opus " && c.picks[0].arguments == [.Some(TriggerValue { text: "opus", entry: .Some(0) }), .None]
+}
+
+test "a required argument needs a text, and one without other texts needs a suggestion" {
+    // Arrange
+    let (c, model) = (chat(""), chat(""))
+    c.types("/na")
+    c.press(.Enter)
+    model.types("/mo")
+    model.press(.Enter)
+    // Act
+    c.press(.Enter)
+    c.types(" ")
+    c.press(.Enter)
+    model.types("gpt")
+    model.press(.Enter)
+    // Assert
+    assert c.picks.is_empty() && c.s.argument() == .Some(0) && model.picks.is_empty() && model.field.value == "/model gpt"
+}
+
+test "Backspace goes back to the argument before, and then to the command" {
+    // Arrange
+    let c = chat("")
+    c.types("/mo")
+    c.press(.Tab)
+    c.press(.Tab)
+    // Act
+    c.edit(.Backspace, "")
+    let first = (c.s.argument(), c.shows())
+    for _ in 0..4 { c.edit(.Backspace, "") }
+    let empty = c.shows()
+    c.edit(.Backspace, "")
+    // Assert
+    assert first == (.Some(0u64), ["opus"]) && empty == ["opus", "sonnet"]
+    assert c.field.value == "/model" && c.s.argument() is .None && c.shows() == ["model"]
+}
+
+test "an edit before an argument moves it, and the entry goes in its place" {
+    // Arrange
+    let c = chat("")
+    c.types("/mo")
+    c.press(.Enter)
+    // Act
+    c.field.select(0, 0)
+    let _ = c.field.paste("Hey ")
+    c.field.select(11, 11)
+    c.does(.Edit { diff: TextDiff { range: TextRange { start: 0, end: 0 }, inserted: "Hey " }, by_hand: false })
+    c.press(.Enter)
+    // Assert
+    assert c.field.value == "Hey /model opus "
+}
+
+test "an entry can keep the list open for the next one, or send the text" {
+    // Arrange
+    let (c, enter, tab) = (chat(""), chat(""), chat(""))
+    // Act
+    c.types("/ad")
+    c.press(.Enter)
+    let open = (c.field.value.clone(), c.shows().len())
+    c.types("cl")
+    c.press(.Enter)
+    enter.types("/cl")
+    enter.press(.Enter)
+    tab.types("/cl")
+    tab.press(.Tab)
+    // Assert
+    assert open == ("/add ", 4u64) && c.field.value == "/add clear " && c.picks[1].trigger == "" && c.sent == ["/add clear "]
+    assert enter.sent == ["/clear "] && tab.sent.is_empty() && tab.field.value == "/clear "
+}
+
+test "the first match has the highlight until the user moves it" {
+    // Arrange
+    let c = chat("")
+    c.types("@")
+    // Act
+    c.press(.Up)
+    let wrapped = (c.s.nav.at, c.s.moved, c.last.last)
+    c.lists[0].list.entries.push(Entry { text: "Zoe" })
+    c.does(.Refresh)
+    let kept = c.s.nav.at
+    c.types("b")
+    c.does(.List(.Point(.Some(2))))
+    // Assert
+    assert wrapped == (.Some(3u64), true, true) && kept == .Some(3) && c.s.nav.at == .Some(1)
+}
+
+test "without a first highlight, Enter is for nobody and Tab is for the field" {
+    // Arrange
+    let c = chat("")
+    c.rule.auto = false
+    c.types("@")
+    // Act
+    c.press(.Enter)
+    // Assert
+    assert c.field.value == "@" && c.s.popup.open && c.s.key(.Tab, ui.Mods {}, c.rule) is .None && c.s.key(.Enter, ui.Mods {}, c.rule) is .Some(_)
+}
+
+test "a list that loads is open, and says when nothing came" {
+    // Arrange
+    let c = chat("")
+    c.lists[0].list = ListSource { status: .Loading }
+    c.lists[0].filter = .None
+    // Act
+    c.types("@zz")
+    let loads = (c.s.popup.open, c.s.nav.at)
+    c.lists[0].list = list_source(["Zizzy", "Zazu"])
+    c.does(.Refresh)
+    let came = (c.shows(), c.s.nav.at)
+    c.lists[0].list = ListSource {}
+    c.does(.Refresh)
+    // Assert
+    assert loads == (true, Option<u64>.None) && came == (["Zizzy", "Zazu"], .Some(0u64)) && !c.s.popup.open && c.s.level is .Some(_)
+}
+
+test "a list can show only some of its matches" {
+    // Arrange
+    let c = chat("")
+    c.lists[0].most = 2
+    // Act
+    c.types("@n")
+    // Assert
+    assert c.shows() == ["Ann", "Anton"]
+}
+
+test "an entry that is off is not written" {
+    // Arrange
+    let c = chat("")
+    c.types("@")
+    // Act
+    c.does(.List(.Press { at: 2, mods: ui.Mods {} }))
+    // Assert
+    assert c.field.value == "@" && c.s.popup.open && c.last.focus
+}
+
+test "a button writes the trigger and opens its list" {
+    // Arrange
+    let (word, there) = (chat("Ask"), chat("/mo"))
+    // Act
+    word.does(.Open(0))
+    there.does(.Open(1))
+    // Assert
+    assert word.field.value == "Ask @" && word.shows().len() == 4 && word.last.focus
+    assert there.field.value == "/mo" && there.shows() == ["model"]
+}
+
+test "the keys are for the field without a match, and also the arrows with Alt or Command" {
+    // Arrange
+    let c = chat("")
+    let closed = [c.s.key(k, ui.Mods {}, c.rule) is .None for k in [ui.KeyIn.Down, .Enter, .Tab, .Escape]]
+    c.types("@")
+    // Act
+    let far = [c.s.key(.Down, m, c.rule) is .None for m in [ui.Mods { opt: true }, ui.Mods { cmd: true }, ui.Mods { shift: true }]]
+    // Assert
+    assert closed == [true, true, true, true] && far == [true, true, true]
+    assert c.s.key(.Enter, ui.Mods { shift: true }, c.rule) is .None && c.s.key(.Enter, ui.Mods { ctrl: true }, c.rule) == .Some(.Nothing) && c.s.key(.Space, ui.Mods { ctrl: true }, c.rule) == .Some(.Reopen)
+}
+
+test "the menu follows its entries when their order changes" {
+    // Arrange
+    let (c, asks) = (chat(""), chat(""))
+    c.types("@")
+    c.press(.Down)
+    asks.types("/mo")
+    asks.press(.Enter)
+    // Act
+    c.lists[0].list = list_source(["Zoe", "Ann", "Bob"])
+    c.s.relist(0, .None) { i => if i < 2 { .Some(i + 1) } else { .None } }
+    c.does(.Refresh)
+    asks.s.relist(1, .None) { _i => .None }
+    asks.does(.Refresh)
+    // Assert
+    assert c.s.nav.at == .Some(2) && asks.s.level is .None && !asks.s.popup.open
+}
+
+// Every order of the letters, the keys and the caret
+
+@derive(Eq, std.Show)
+priv struct Scribe { s: TriggerMenu = TriggerMenu {}, text: str = "", caret: u64 = 0, closed: bool = false, moves: u64, wrong: str = "" }
+
+impl std.Hash for Scribe { fn hash(p: Self) -> u64 { "$p".hash() } }
+
+@derive(Eq, std.Show, Copy)
+priv enum ScribeAct { Trigger, Letter, Blank, Less, Next, Enter, Tab, Escape, Home, End, Outside, Reopen }
+
+/// `forget_escape` does not remember the match that the user closed.
+priv struct ScribeModel { turns: u64 = 6, forget_escape: bool = false }
+
+impl verify.Named<ScribeAct> for ScribeModel {
+    fn action_name(_m: Self, a: ScribeAct) -> str { match a { .Trigger => "trigger", .Letter => "letter", .Blank => "blank", .Less => "less", .Next => "next", .Enter => "enter", .Tab => "tab", .Escape => "escape", .Home => "home", .End => "end", .Outside => "outside", .Reopen => "reopen" } }
+}
+
+priv fn scribe_lists() -> Vec<TriggerList> {
+    [TriggerList {
+        rule: TriggerRule { trigger: "/" }
+        list: ListSource { entries: [Entry { text: "aa" }, Entry { text: "ab", off: true }, Entry { text: "ba" }] }
+        items: [TriggerItem { arguments: [TriggerArgument { name: "x", list: .Some(list_source(["a", "c"])) }, TriggerArgument { name: "y", required: true }] }, TriggerItem {}, TriggerItem { after: .Continue }]
+    }]
+}
+
+fn Scribe.edits(mut p: Scribe, range: TextRange, with: str, by_hand: bool) -> TriggerMenuDone {
+    let (text, caret) = replace_text(p.text, range, with)
+    p.text = text
+    p.caret = caret
+    p.s.hear(.Edit { diff: TextDiff { range, inserted: with.clone() }, by_hand }, scribe_lists(), p.text, .Some(p.caret), TriggerMenuRule {}, 0)
+}
+
+impl verify.Model<Scribe, ScribeAct> for ScribeModel {
+    fn init(m: Self, mut out: Vec<Scribe>) { out.push(Scribe { moves: m.turns }) }
+
+    fn actions(_m: Self, s: Scribe, mut out: Vec<ScribeAct>) {
+        if s.moves == 0 { return }
+        for a in [ScribeAct.Trigger, .Letter, .Blank, .Home, .End, .Outside, .Reopen] { out.push(a) }
+        if s.caret > 0 { out.push(.Less) }
+        for a in [ScribeAct.Next, .Enter, .Tab, .Escape] { out.push(a) }
+    }
+
+    fn step(m: Self, old: Scribe, act: ScribeAct) -> Option<Scribe> {
+        let p = Scribe { moves: old.moves - 1, wrong: "", ..old.clone() }
+        let here = TextRange { start: p.caret, end: p.caret }
+        match act {
+            .Trigger => {
+                p.closed = false
+                let _ = p.edits(here, "/", true)
+            }
+            .Letter => {
+                let _ = p.edits(here, "a", true)
+                if p.closed && p.s.popup.open { p.wrong = "a_closed_match_does_not_open" }
+            }
+            .Blank => {
+                p.closed = false
+                let _ = p.edits(here, " ", true)
+            }
+            .Less => {
+                p.closed = false
+                let _ = p.edits(TextRange { start: p.caret - 1, end: p.caret }, "", true)
+            }
+            .Outside => {
+                let was = p.s.popup.open
+                p.text = "b ${p.text}"
+                p.caret += 2
+                let _ = p.s.hear(.Edit { diff: TextDiff { range: TextRange { start: 0, end: 0 }, inserted: "b " }, by_hand: false }, scribe_lists(), p.text, .Some(p.caret), TriggerMenuRule {}, 0)
+                if !was && p.s.popup.open { p.wrong = "the_application_opens_nothing" }
+                p.closed = false
+            }
+            .Home | .End => {
+                p.closed = false
+                p.caret = if act is .Home { 0 } else { p.text.len() }
+                let _ = p.s.hear(.Caret, scribe_lists(), p.text, .Some(p.caret), TriggerMenuRule {}, 0)
+                if !old.s.popup.open && p.s.popup.open { p.wrong = "a_caret_opens_nothing" }
+            }
+            .Reopen => {
+                p.closed = false
+                let _ = p.s.hear(.Reopen, scribe_lists(), p.text, .Some(p.caret), TriggerMenuRule {}, 0)
+            }
+            .Next | .Enter | .Tab | .Escape => {
+                let key: ui.KeyIn = if act is .Next { .Down } else if act is .Enter { .Enter } else if act is .Tab { .Tab } else { .Escape }
+                let .Some(event) = p.s.key(key, ui.Mods {}, TriggerMenuRule {}) else { return .Some(p) }
+                let first = p.s.level is .Some(l) && l.entry is .None && !l.continued
+                let done = p.s.hear(event, scribe_lists(), p.text, .Some(p.caret), TriggerMenuRule {}, 0)
+                if act is .Escape {
+                    if p.s.level is .Some(_) { p.wrong = "the_escape_ends_the_match" }
+                    p.closed = first
+                    if m.forget_escape { p.s.dismissed = [] }
+                }
+                if done.picked is .Some(t) && t.entry == 1 { p.wrong = "an_entry_that_is_off_is_not_written" }
+                if done.write is .Some(w) { let _ = p.edits(w.range, w.text, false) }
+            }
+        }
+        .Some(p)
+    }
+
+    fn check(_m: Self, p: Scribe, mut out: Vec<verify.FailureId>) {
+        if !p.wrong.is_empty() { out.push(verify.FailureId.invariant("state", .Custom(p.wrong.clone()))) }
+        if p.s.level is .Some(l) {
+            if l.from > p.caret || l.start > l.opens || l.opens > l.from || p.text[l.from..p.caret] != l.query { out.push(verify.FailureId.invariant("state", .Custom("the_query_is_the_text_before_the_caret"))) }
+        } else if p.s.popup.open { out.push(verify.FailureId.invariant("state", .Custom("an_open_list_has_a_match"))) }
+        let shown = p.s.shown(scribe_lists())
+        if p.s.nav.at is .Some(at) { if !p.s.popup.open || !shown.contains(at) { out.push(verify.FailureId.invariant("state", .Custom("the_highlight_is_on_an_entry_that_shows"))) } }
+    }
+}
+
+test "model: the query is always the text before the caret, and a closed match stays closed" {
+    let spec = verify.spec<ScribeModel, Scribe, ScribeAct>(ScribeModel {})
+    let space = spec.explore(.{ name: "trigger_menu", deadlock: false })
+    assert space.states_len() > 1000
+}
+
+test "model: the check finds a closed match that opens again" {
+    let broken = verify.spec<ScribeModel, Scribe, ScribeAct>(ScribeModel { turns: 3, forget_escape: true })
+    let proof = broken.try_explore(.{ name: "trigger_menu", deadlock: false }).verdict
+    verify.breaks("the_escape_is_forgotten", proof, op: .Some("state")).assert_caught()
+}
+
+// The menu in a window
+
+priv enum ChatInput { Hear(TriggerMenuEvent), Edit(ui.FieldChange) }
+
+impl ui.App<ChatInput> for Chat {
+    fn draw(c: Self, mut v: ui.View<ChatInput>) {
+        let shown = c.s.shown(c.lists)
+        v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.col("page", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+                v.text_field("field", "Message", c.field, ui.FieldSpec { w: .Fixed(200.0), h: .Fixed(30.0) }) { move e => .Edit(move e) }
+                on_trigger_field(mut v, c.s, c.rule) { move e => .Hear(move e) }
+            }
+            if c.s.popup.open {
+                v.stack("layer", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
+                    float_at(mut v, "place", LANDS_LIST) { mut v =>
+                        v.col("list", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+                            for i in shown { v.row_ix(i, ui.Box { h: .Fixed(20.0) }) { mut v => v.rect("mark", ui.Box { w: .Fixed(5.0), h: .Fixed(5.0) }) } }
+                        }
+                        on_trigger_list(mut v, c.s, c.rule, { (_x: f32, y: f32) -> Option<u64> => fruits_at(shown, y, 0.0) }) { move e => .Hear(move e) }
+                    }
+                }
+            }
+        }
+    }
+    fn on(mut c: Self, msg: ChatInput, mut cmds: ui.Cmds<ChatInput>) {
+        c.last = TriggerMenuDone {}
+        match msg {
+            .Hear(e) => c.does(e)
+            .Edit(e) => c.changes(e)
+        }
+        if c.last.focus { cmds.focus(ui.key("root").child("page").child("field")) }
+    }
+}
+
+test "in a window the keys select an entry and its arguments, and the field keeps the text" {
+    // Arrange
+    let t = stage_of<Chat, ChatInput>(chat(""))
+    // Act
+    t.keys([.Tab])
+    t.put(.Commit { text: "/m" })
+    t.keys([.Enter])
+    let first = t.app.field.value.clone()
+    t.keys([.Down, .Tab])
+    t.put(.Commit { text: "low" })
+    t.keys([.Enter])
+    // Assert
+    assert first == "/model " && t.app.field.value == "/model sonnet low " && !t.app.s.popup.open && t.app.s.level is .None
+}
+
+test "in a window a press on the list writes the entry and the field keeps the focus" {
+    // Arrange
+    let t = stage_of<Chat, ChatInput>(chat(""))
+    let field = ui.key("root").child("page").child("field")
+    t.keys([.Tab])
+    t.put(.Commit { text: "@" })
+    // Act
+    t.click(ui.key("root").child("layer").child("place").child("at").child("list"), 10.0, 30.0)
+    let focus = t.scene.focused() == field
+    t.put(.Commit { text: "hi @a" })
+    t.keys([.Escape])
+    t.put(.Commit { text: "n" })
+    // Assert
+    assert t.app.field.value == "@Bob hi @an" && focus && !t.app.s.popup.open
+}
+
+/// A text with tokens and the menu that makes them.
+struct Letter { note: Note, s: TriggerMenu = TriggerMenu {}, lists: Vec<TriggerList> }
+
+priv enum LetterMsg { Menu(TriggerMenuEvent), Text(TokenInputEvent) }
+
+fn Letter.menu(mut l: Letter, event: TriggerMenuEvent) -> TriggerMenuDone { l.s.hear(event, l.lists, l.note.value.text, l.note.s.caret(), TriggerMenuRule {}, 0) }
+
+fn Letter.text(mut l: Letter, event: TokenInputEvent) {
+    let was = l.note.s.caret()
+    l.note.does(event)
+    if l.note.last.edit is .Some(e) { let _ = l.menu(.Edit { diff: e.diff.clone(), by_hand: e.by_hand }) } else if l.note.s.caret() != was { let _ = l.menu(.Caret) }
+}
+
+impl ui.App<LetterMsg> for Letter {
+    fn draw(l: Self, mut v: ui.View<LetterMsg>) {
+        v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+            v.row("note", ui.Box { w: .Fixed(300.0), h: .Fixed(30.0), gap: 0.0 }) { mut v => v.rect("mark", ui.Box { w: .Fixed(5.0), h: .Fixed(5.0) }) }
+            v.on_input({ move e =>
+                if e.kind is .Key { key, .. } && l.s.key(key, e.mods, TriggerMenuRule {}) is .Some(m) { return .Send(.Menu(m.clone())) }
+                if token_input_event(e, l.note.s, l.note.rule, { (x: f32, _y: f32) -> u64 => note_place(l.note.value.text, x) }, { (_c: u64, _u: bool) -> Option<u64> => .None }) is .Some(t) { .Send(.Text(t.clone())) } else { .Pass }
+            })
+        }
+    }
+    fn on(mut l: Self, msg: LetterMsg, mut _cmds: ui.Cmds<LetterMsg>) {
+        match msg {
+            .Text(e) => l.text(e)
+            .Menu(e) => {
+                let done = l.menu(e)
+                if done.picked is .Some(p) {
+                    l.text(.Insert { range: .Some(p.range), what: Token { kind: "mention", value: p.label.clone(), label: "@${p.label}", trigger: p.trigger.clone() }.alone() })
+                } else if done.write is .Some(w) { l.text(.Insert { range: .Some(w.range), what: token_text(w.text) }) }
+            }
+        }
+    }
+}
+
+test "in a window the menu writes tokens in a text, and Enter sends it when the list is closed" {
+    // Arrange
+    let t = stage_of<Letter, LetterMsg>(Letter { note: note(TokenInputRule {}, ""), lists: [chat_people()] })
+    // Act
+    t.keys([.Tab])
+    t.put(.Commit { text: "hi @b" })
+    let open = t.app.s.popup.open
+    t.keys([.Enter])
+    let sent = t.app.note.sent.len()
+    t.keys([.Backspace])
+    t.put(.Commit { text: "@h" })
+    t.keys([.Enter, .Enter])
+    // Assert
+    assert open && sent == 0 && t.app.note.reads() == "hi @Bob@Hanna |" && t.app.note.sent == ["hi [@@Bob](mention:Bob)[@@Hanna](mention:Hanna) "]
+}

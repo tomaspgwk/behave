@@ -1,0 +1,119 @@
+namespace behave
+
+priv fn alice() -> Token { Token { id: 1, kind: "mention", value: "alice", label: "@Alice" } }
+priv fn file_token() -> Token { Token { id: 2, kind: "file", value: "src/a.ts", label: "a.ts" } }
+
+/// A text where `*` is Alice and `#` is a file.
+priv fn tokens_in(text: str) -> TokenText {
+    let out = TokenText {}
+    for c in text.chars() {
+        let letter = std.text.from_scalar(c)
+        out = out.plus(if letter == "*" { alice().alone() } else if letter == "#" { file_token().alone() } else { token_text(letter) })
+    }
+    out
+}
+
+priv fn token_seed(seed: u64) -> u64 { (seed * 1103515245 + 12345) % 2147483648 }
+priv fn token_range(start: u64, end: u64) -> TextRange { TextRange { start, end } }
+
+test "a token is one letter of the text, and a part of the text has whole tokens" {
+    // Arrange
+    let t = tokens_in("hi * and #")
+    // Act
+    let part = t.slice(token_range(2, 7))
+    // Assert
+    assert t.pieces().len() == 4 && t.token_at(3) == .Some(0) && t.token_at(2) is .None && t.range_of(2) == .Some(token_range(11, 14))
+    assert part.text == " ${TOKEN_MARK} " && part.tokens == [alice()] && t.slice(token_range(6, 11)).tokens.is_empty()
+}
+
+test "an edit over a token takes all of it, and one before it moves it" {
+    // Arrange
+    let t = tokens_in("ab*cd")
+    // Act
+    let (over, before) = (t.replace(token_range(1, 5), token_text("X")), t.replace(token_range(0, 0), file_token().alone()))
+    // Assert
+    assert over == token_text("aXcd") && before.tokens == [file_token(), alice()] && before.range_of(1) == .Some(token_range(5, 8))
+}
+
+test "a text of the user cannot have the letter of a token" {
+    // Act
+    let t = token_text("a${TOKEN_MARK}b\r\nc\rd")
+    // Assert
+    assert t.text == "ab\nc\nd"
+}
+
+test "a step over a word stops at a token, and takes only the token when it is next" {
+    // Arrange
+    let t = tokens_in("one *two three").text
+    // Act
+    let back = [token_step(t, 16, false, .Word), token_step(t, 10, false, .Word), token_step(t, 7, false, .Word), token_step(t, 4, false, .Word)]
+    let ahead = [token_step(t, 0, true, .Word), token_step(t, 3, true, .Word), token_step(t, 4, true, .Word), token_step(t, 16, true, .Word)]
+    // Assert
+    assert back == [11u64, 7u64, 4u64, 0u64] && ahead == [3u64, 4u64, 7u64, 16u64]
+}
+
+test "a step goes over a full letter, and an accent does not join with a token" {
+    // Arrange
+    let t = "a${TOKEN_MARK}\u{301}e\u{301}"
+    // Act
+    let steps = [token_step(t, 0, true, .Grapheme), token_step(t, 1, true, .Grapheme), token_step(t, 9, false, .Grapheme), token_step(t, 4, false, .Grapheme)]
+    // Assert
+    assert steps == [1u64, 4u64, 6u64, 1u64]
+}
+
+test "a step over a line goes to its ends" {
+    // Arrange
+    let t = "one\ntwo"
+    // Act
+    let steps = [token_step(t, 7, false, .Line), token_step(t, 4, false, .Line), token_step(t, 0, true, .Line), token_step(t, 5, true, .Line)]
+    // Assert
+    assert steps == [4u64, 4u64, 3u64, 7u64]
+}
+
+test "a token has a written form and a form for a person" {
+    // Arrange
+    let t = tokens_in("Sum # for *")
+    // Act
+    let (written, read) = (t.write(), t.label())
+    // Assert
+    assert written == "Sum [@a.ts](file:src/a.ts) for [@@Alice](mention:alice)" && read == "Sum a.ts for @Alice"
+}
+
+test "a text that looks like a token stays a text" {
+    // Arrange
+    let t = token_text("see [@x](y:z) and \\[@q](r:s)")
+    // Act
+    let back = read_tokens(t.write())
+    // Assert
+    assert back == t && read_tokens("[@open](type:val") == token_text("[@open](type:val") && read_tokens("[@a](b c:d)") == token_text("[@a](b c:d)")
+}
+
+test "each text comes back from its written form" {
+    // Arrange
+    let letters = ["a", "b", " ", "\n", "[", "]", "(", ")", "@", "\\", ":", "é", "山", "[@", "\\[@"]
+    let kinds = ["mention", "file", "skill-run", "a_b"]
+    let seed = 42u64
+    let bad: Vec<str> = []
+    // Act
+    for _ in 0..1500 {
+        let t = TokenText {}
+        for _ in 0..5 {
+            let words: Vec<str> = []
+            for _ in 0..2 {
+                let word = ""
+                seed = token_seed(seed)
+                for _ in 0..(seed / 65536) % 6 {
+                    seed = token_seed(seed)
+                    word.push(letters[(seed / 65536) % 15])
+                }
+                words.push(word)
+            }
+            seed = token_seed(seed)
+            let which = (seed / 65536) % 8
+            t = t.plus(if which < 4 { token_text(words[0]) } else { Token { kind: kinds[which - 4].clone(), value: words[0].clone(), label: words[1].clone() }.alone() })
+        }
+        if read_tokens(t.write()) != t { bad.push(t.write()) }
+    }
+    // Assert
+    assert bad == []
+}

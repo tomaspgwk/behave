@@ -138,22 +138,25 @@ pub fn list_key(key: ui.KeyIn, mods: ui.Mods, rule: ListRule) -> Option<ListEven
 /// Puts a list on the node just closed, which is one stop of `Tab`. `at` is the entry at a place of
 /// that node. The entries MUST NOT have a click of their own, but a part of one can have it.
 pub fn on_list<Msg>(mut v: ui.View<Msg>, s: ListNav, rule: ListRule, at: |f32, f32| -> Option<u64>, send: |move ListEvent| -> Msg) {
-    v.on_input({ move e =>
-        match e.kind {
-            .Down { button: .Left, .. } => if at(e.x, e.y) is .Some(i) { .Send(send(.Point(.Some(i)))) } else { .Pass }
-            .Up { button: .Left } => {
-                let i = at(e.x, e.y)
-                if i is .Some(i) && s.at == .Some(i) { .Send(send(.Press { at: i, mods: e.mods })) } else { .Pass }
-            }
-            .Move if rule.hover => {
-                let i = at(e.x, e.y)
-                if i is .Some(_) && i != s.at { .Send(send(.Point(i))) } else { .Pass }
-            }
-            .Key { key, .. } => if list_key(key, e.mods, rule) is .Some(event) { .Send(send(event)) } else { .Pass }
-            .Text(text) if !rule.field => .Send(send(.Type(text.clone())))
-            _ => .Pass
+    v.on_input({ move e => if list_event(e, s, rule, at) is .Some(event) { .Send(send(event.clone())) } else { .Pass } })
+}
+
+/// The event of `on_list`, for a component that hears more on the same node.
+pub fn list_event(e: ui.InputEvent, s: ListNav, rule: ListRule, at: |f32, f32| -> Option<u64>) -> Option<ListEvent> {
+    match e.kind {
+        .Down { button: .Left, .. } => if at(e.x, e.y) is .Some(i) { .Some(.Point(.Some(i))) } else { .None }
+        .Up { button: .Left } => {
+            let i = at(e.x, e.y)
+            if i is .Some(i) && s.at == .Some(i) { .Some(.Press { at: i, mods: e.mods }) } else { .None }
         }
-    })
+        .Move if rule.hover => {
+            let i = at(e.x, e.y)
+            if i is .Some(_) && i != s.at { .Some(.Point(i)) } else { .None }
+        }
+        .Key { key, .. } => list_key(key, e.mods, rule)
+        .Text(text) if !rule.field => .Some(.Type(text.clone()))
+        _ => .None
+    }
 }
 
 /// Puts the keys of a list on the text field just closed, which keeps the focus.
