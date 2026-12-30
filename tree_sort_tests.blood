@@ -1,0 +1,286 @@
+namespace behave
+
+priv const OUTLINE: TreeSortRule = TreeSortRule {}
+priv const INBOX: u64 = 1
+priv const PROJECTS: u64 = 2
+priv const SITE: u64 = 3
+priv const COPY: u64 = 4
+priv const APP: u64 = 5
+priv const ARCHIVE: u64 = 6
+
+/// Rows from pairs of an id and a level.
+priv fn outline(all: [(u64, u64)]) -> Vec<TreeSortRow> { [TreeSortRow { id: r.0, depth: r.1 } for r in all] }
+
+/// inbox, projects (site (copy), app), archive.
+priv fn notes() -> Vec<TreeSortRow> { outline([(INBOX, 0), (PROJECTS, 0), (SITE, 1), (COPY, 2), (APP, 1), (ARCHIVE, 0)]) }
+
+/// Rows of 20 points, without the ones of the closed branches.
+priv fn tree_areas(rows: [TreeSortRow]) -> Vec<Area> {
+    let y = 0.0f32
+    let out: Vec<Area> = []
+    for r in rows {
+        out.push(Area { y, w: 200.0, h: if r.shown { 20.0 } else { 0.0 } })
+        if r.shown { y += 20.0 }
+    }
+    out
+}
+
+/// Takes `id` with the keyboard, and gives the rows after the keys.
+priv fn after_keys(rows: [TreeSortRow], id: u64, keys: [SortKey], rule: TreeSortRule) -> Vec<TreeSortRow> {
+    let s = TreeSort {}
+    let _ = s.hear(.Take(id), rows, rule, tree_areas)
+    for key in keys { let _ = s.hear(.Go(key), rows, rule, tree_areas) }
+    s.rows(rows)
+}
+
+test "an entry goes with what it has, and the drop says its parent" {
+    // Arrange
+    let s = TreeSort {}
+    let _ = s.hear(.Take(SITE), notes(), OUTLINE, tree_areas)
+    // Act
+    let _ = s.hear(.Go(.Down), notes(), OUTLINE, tree_areas)
+    let shown = s.rows(notes())
+    let note = s.note
+    let done = s.hear(.Drop, notes(), OUTLINE, tree_areas)
+    // Assert
+    assert shown == outline([(INBOX, 0), (PROJECTS, 0), (APP, 1), (SITE, 1), (COPY, 2), (ARCHIVE, 0)])
+    assert note == .Some(TreeSortNote { note: SortNote { step: .Move, place: 2, total: 2, count: 2 }, level: 2, parent: .Some(PROJECTS) })
+    assert done == TreeSortDone.Move { id: SITE, before: .Some(ARCHIVE), depth: 1, parent: .Some(PROJECTS), index: 1 } && tree_moved(notes(), SITE, .Some(ARCHIVE), 1) == shown
+}
+
+test "Left and Right change the level only as far as the rows around permit" {
+    // Act
+    let out = after_keys(notes(), APP, [.Left, .Left], OUTLINE)
+    let deep = after_keys(notes(), APP, [.Left, .Right, .Right, .Right, .Right], OUTLINE)
+    let turned = after_keys(notes(), APP, [.Right], TreeSortRule { rtl: true, ..OUTLINE })
+    // Assert
+    assert out[4] == TreeSortRow { id: APP, depth: 0 } && deep[4] == TreeSortRow { id: APP, depth: 3 } && turned == out
+}
+
+test "an entry does not take what another one has: before a deeper row it is as deep" {
+    // Act
+    let first = after_keys(notes(), INBOX, [.Down], OUTLINE)
+    let second = after_keys(notes(), INBOX, [.Down, .Down, .Left], OUTLINE)
+    // Assert
+    assert first[1] == TreeSortRow { id: INBOX, depth: 1 } && second[2] == TreeSortRow { id: INBOX, depth: 2 }
+}
+
+test "an entry that goes past a deep branch comes back to its level" {
+    // Act
+    let end = after_keys(notes(), INBOX, [.Down, .Down, .Down, .Down, .Down], OUTLINE)
+    // Assert
+    assert end == outline([(PROJECTS, 0), (SITE, 1), (COPY, 2), (APP, 1), (ARCHIVE, 0), (INBOX, 0)])
+}
+
+test "the rows of a closed branch are not a stop, and a drop in it goes after them" {
+    // Arrange
+    let rows = notes()
+    for i in 2..5u64 { rows[i].shown = false }
+    // Act
+    let inside = after_keys(rows, INBOX, [.Down, .Right], OUTLINE)
+    // Assert
+    assert [r.id for r in inside] == [PROJECTS, SITE, COPY, APP, INBOX, ARCHIVE] && inside[4].depth == 1
+}
+
+test "the deepest level counts what the entry has, and a place without a good level is not a stop" {
+    // Arrange
+    let plans = outline([(1, 0), (2, 1), (3, 2), (4, 1), (5, 0), (6, 1), (7, 2)])
+    let two = TreeSortRule { deepest: .Some(2), ..OUTLINE }
+    // Act
+    let deep = after_keys(notes(), ARCHIVE, [.Right, .Right], TreeSortRule { deepest: .Some(1), ..OUTLINE })
+    let site = after_keys(notes(), SITE, [.Down, .Right], two)
+    let up = after_keys(plans, 5, [.Up], two)
+    // Assert
+    assert deep[5].depth == 1 && site[3].depth == 1 && [r.id for r in up] == [5, 6, 7, 1, 2, 3, 4]
+    assert tree_fit(plans, 5, .Some(4), 0, two) is .None && tree_fit(notes(), SITE, .Some(ARCHIVE), 2, two) == .Some(1) && tree_fit(notes(), PROJECTS, .Some(COPY), 0, two) is .None
+}
+
+test "a drag goes by the middle of the rows, and one level for each indent" {
+    // Arrange
+    let s = TreeSort {}
+    let _ = s.hear(.Press { id: ARCHIVE, at: Spot { x: 10.0, y: 110.0 }, fixed: false }, notes(), OUTLINE, tree_areas)
+    // Act
+    let _ = s.hear(.Pull(Spot { x: 58.0, y: 85.0 }), notes(), OUTLINE, tree_areas)
+    let deep = s.rows(notes())
+    let _ = s.hear(.Pull(Spot { x: 34.0, y: 85.0 }), notes(), OUTLINE, tree_areas)
+    let done = s.hear(.Drop, notes(), OUTLINE, tree_areas)
+    // Assert
+    assert deep[4] == TreeSortRow { id: ARCHIVE, depth: 2 } && done == TreeSortDone.Move { id: ARCHIVE, before: .Some(APP), depth: 1, parent: .Some(PROJECTS), index: 1 }
+}
+
+test "rows that change keep the entry below its parent, after the same entry" {
+    // Arrange
+    let was = outline([(1, 0), (2, 1), (3, 0), (4, 1), (5, 1), (6, 0)])
+    let now = outline([(3, 0), (4, 1), (5, 1), (1, 0), (2, 1), (6, 0)])
+    let s = TreeSort {}
+    let _ = s.hear(.Take(4), was, OUTLINE, tree_areas)
+    let still = s.clone()
+    let gone = s.clone()
+    let _ = s.hear(.Go(.Down), was, OUTLINE, tree_areas)
+    // Act
+    s.follow(was, now, OUTLINE)
+    still.follow(was, now, OUTLINE)
+    gone.follow(was, outline([(1, 0), (3, 0)]), OUTLINE)
+    // Assert
+    assert s.rows(now) == outline([(3, 0), (5, 1), (4, 1), (1, 0), (2, 1), (6, 0)]) && still.rows(now) == now && gone.held is .None
+}
+
+test "rows without the entry before it keep the place of the entry" {
+    // Arrange
+    let s = TreeSort {}
+    let was = outline([(1, 0), (2, 0), (3, 0), (4, 0)])
+    let now = outline([(1, 0), (3, 0), (4, 0)])
+    let _ = s.hear(.Take(4), was, OUTLINE, tree_areas)
+    let _ = s.hear(.Go(.Up), was, OUTLINE, tree_areas)
+    // Act
+    s.follow(was, now, OUTLINE)
+    // Assert
+    assert [r.id for r in s.rows(now)] == [1, 4, 3]
+}
+
+priv struct Pages { sort: TreeSort = TreeSort {}, rows: Vec<TreeSortRow> = notes(), active: u64 = INBOX, clicks: Vec<u64> = [], opens: u64 = 0 }
+
+@derive(Eq, std.Show, Copy)
+priv enum PageMsg { Sort { event: TreeSortEvent }, Open }
+
+impl ui.App<PageMsg> for Pages {
+    fn draw(a: Self, mut v: ui.View<PageMsg>) {
+        let shown = a.sort.rows(a.rows)
+        v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.col("tree", ui.Box { w: .Fixed(200.0), h: .Fixed(120.0) }) { _ => {} }
+            on_tree_sort(mut v, a.sort, shown, tree_areas(shown), .Some(a.active), { id => id != ARCHIVE }, "Pages", "", { event => .Sort(event) }) { move e => if e.kind is .Key { key: .Right, .. } { .Send(.Open) } else { .Pass } }
+        }
+    }
+
+    fn on(mut a: Self, m: PageMsg, mut _cmds: ui.Cmds<PageMsg>) {
+        match m {
+            .Sort(event) => match a.sort.hear(event, a.rows.clone(), OUTLINE, tree_areas) {
+                .Nothing => {}
+                .Click(id) => a.clicks.push(id)
+                .Move { id, before, depth, .. } => a.rows = tree_moved(a.rows, id, before, depth)
+            }
+            .Open => a.opens += 1
+        }
+    }
+}
+
+test "the pointer moves a page into another one, and a fixed page has only its click" {
+    // Arrange
+    let d = hand_stage<Pages, PageMsg>(Pages {})
+    // Act
+    d.down(10.0, 110.0)
+    d.pull(10.0, 30.0)
+    d.up(10.0, 30.0)
+    d.down(10.0, 10.0)
+    d.pull(10.0, 30.0)
+    d.pull(36.0, 35.0)
+    let copy = d.app.sort.copy_area()
+    d.up(36.0, 35.0)
+    // Assert
+    assert d.app.clicks == [ARCHIVE] && copy == .Some(Area { x: 26.0, y: 25.0, w: 200.0, h: 20.0 })
+    assert d.app.rows == outline([(PROJECTS, 0), (INBOX, 1), (SITE, 1), (COPY, 2), (APP, 1), (ARCHIVE, 0)])
+}
+
+test "the keys move the active page, and Escape puts it back" {
+    // Arrange
+    let d = hand_stage<Pages, PageMsg>(Pages {})
+    d.focus(ui.key("root").child("tree"))
+    // Act
+    d.key(.Right)
+    d.key(.Space)
+    d.key(.End)
+    d.key(.Right)
+    d.key(.Escape)
+    let back = d.app.rows == notes()
+    d.key(.Space)
+    d.key(.End)
+    d.key(.Right)
+    d.key(.Space)
+    // Assert
+    assert d.app.opens == 1 && back && d.app.rows[5] == TreeSortRow { id: INBOX, depth: 1 }
+}
+
+// Every order of the hand and of the rows
+
+@derive(Eq, std.Show)
+priv struct TreeWorld { sort: TreeSort, rows: Vec<TreeSortRow>, down: bool, turns: u64, stolen: bool }
+
+impl std.Hash for TreeWorld { fn hash(w: Self) -> u64 { shown_hash(w) } }
+
+@derive(Eq, std.Show, Copy)
+priv enum TreeAct { Send { event: TreeSortEvent }, Remove { id: u64 }, Fold }
+
+priv struct TreeSortModel { turns: u64 = 4, any_level: bool = false }
+
+/// The parent of each row that is not in the hand, by its id.
+priv fn parents(rows: [TreeSortRow], ids: [u64]) -> Vec<(u64, Option<u64>)> {
+    let out = [(rows[i].id, tree_place(rows, i).0) for i in 0..rows.len() if !has_id(ids, rows[i].id)]
+    out.sort_by({ (a: (u64, Option<u64>), b: (u64, Option<u64>)) -> std.Ordering => a.0.cmp(b.0) })
+    out
+}
+
+impl verify.Named<TreeAct> for TreeSortModel { fn action_name(_m: Self, a: TreeAct) -> str { std.text.show(a) } }
+
+impl verify.Model<TreeWorld, TreeAct> for TreeSortModel {
+    fn init(m: Self, mut out: Vec<TreeWorld>) { out.push(TreeWorld { sort: TreeSort {}, rows: notes(), down: false, turns: m.turns, stolen: false }) }
+
+    fn actions(_m: Self, w: TreeWorld, mut out: Vec<TreeAct>) {
+        if w.turns == 0 { return }
+        if w.down {
+            for at in [Spot { y: 5.0 }, Spot { x: 80.0, y: 55.0 }, Spot { x: 30.0, y: 95.0 }] { out.push(.Send(.Pull(at))) }
+            out.push(.Send(.Drop))
+        } else { for id in [INBOX, SITE] { out.push(.Send(.Press { id, at: Spot { y: 45.0 }, fixed: false })) } }
+        for e in [TreeSortEvent.Take(PROJECTS), .Take(APP), .Go(.Up), .Go(.Down), .Go(.Left), .Go(.Right), .Cancel] { out.push(.Send(e)) }
+        for id in [INBOX, APP] { out.push(.Remove(id)) }
+        out.push(.Fold)
+    }
+
+    fn step(m: Self, old: TreeWorld, a: TreeAct) -> Option<TreeWorld> {
+        let w = old.clone()
+        w.turns -= 1
+        w.stolen = false
+        let rule = TreeSortRule { deepest: .Some(3), ..OUTLINE }
+        match a {
+            .Send(e) => {
+                if e is .Press { .. } { w.down = true }
+                if e is .Drop { w.down = false }
+                if w.sort.hear(e, old.rows, rule, tree_areas) is .Move { id, before, depth, .. } { w.rows = tree_moved(old.rows, id, before, depth) }
+            }
+            .Remove(id) => if row_at(old.rows, id) is .Some(at) {
+                let ids = tree_ids(old.rows, at)
+                w.rows = [r for r in old.rows if !has_id(ids, r.id)]
+            }
+            .Fold => w.rows = [TreeSortRow { shown: if r.id == SITE || r.id == COPY || r.id == APP { !r.shown } else { true }, ..r } for r in old.rows]
+        }
+        if !(a is .Send(_)) { w.sort.follow(old.rows, w.rows, rule) }
+        if w.sort.held is .Some(seen) {
+            let h = seen.clone()
+            if h.taken {
+                if m.any_level { w.sort.held = .Some(TreeSortHold { depth: 0, ..h.clone() }) }
+                w.stolen = parents(w.rows, h.ids) != parents(w.sort.rows(w.rows), h.ids)
+            }
+        }
+        .Some(w)
+    }
+
+    fn check(_m: Self, w: TreeWorld, mut out: Vec<verify.FailureId>) {
+        let shown = w.sort.rows(w.rows)
+        must(!w.stolen, "no_other_entry_changes_its_parent", mut out)
+        must(shown.len() == w.rows.len(), "each_entry_is_on_the_screen", mut out)
+        for i in 0..shown.len() {
+            must(shown[i].depth <= (if i == 0 { 0 } else { shown[i - 1].depth + 1 }), "each_level_has_a_parent", mut out)
+            must(shown[i].depth <= 3, "no_entry_is_too_deep", mut out)
+        }
+        if w.sort.held is .Some(h) { must(w.down || h.keys, "no_entry_stays_with_a_hand_that_left", mut out) }
+    }
+}
+
+test "model: no order of the hand and of the rows changes the parent of another entry" {
+    let space = verify.spec<TreeSortModel, TreeWorld, TreeAct>(TreeSortModel {}).explore(.{ name: "tree_sort", deadlock: false })
+    assert space.states_len() > 500
+}
+
+test "model: the check finds an entry that takes what another one has" {
+    let proof = verify.spec<TreeSortModel, TreeWorld, TreeAct>(TreeSortModel { any_level: true, turns: 3 }).try_explore(.{ name: "tree_sort", deadlock: false }).verdict
+    verify.breaks("any_level_is_good", proof, op: .Some("state")).assert_caught()
+}

@@ -1,0 +1,380 @@
+/// The order and the levels of a tree: an outline, the pages of a menu, folders. The tree is a flat
+/// list of rows in the order of the screen, thus an entry and what it has are one block of rows.
+namespace behave
+
+@derive(Eq, std.Show, Copy)
+pub struct TreeSortRow {
+    pub id: u64
+    pub depth: u64
+    /// False for a row in a closed branch.
+    pub shown: bool = true
+}
+
+@derive(Eq, std.Show, Copy)
+pub struct TreeSortRule {
+    /// How far to the side the hand goes for each level.
+    pub indent: f32 = 24.0
+    /// The deepest level of an entry and of what it has, from 0.
+    pub deepest: Option<u64> = .None
+    pub rtl: bool = false
+}
+
+@derive(Eq, std.Show)
+pub struct TreeSort {
+    pub held: Option<TreeSortHold> = .None
+    pub note: Option<TreeSortNote> = .None
+}
+
+@derive(Eq, std.Show)
+pub struct TreeSortHold {
+    pub id: u64
+    /// The entry and all that it has.
+    pub ids: Vec<u64>
+    /// The row that is after the block, or nothing at the end, and the level of the entry.
+    pub before: Option<u64> = .None
+    pub depth: u64 = 0
+    /// The level that the user wants. The rows around the entry can permit only another one.
+    pub aim: u64 = 0
+    pub keys: bool = false
+    /// The entry is in the hand. Before that, the press can be a click.
+    pub taken: bool = false
+    /// The entry can have a click, but it cannot move.
+    pub fixed: bool = false
+    /// Where the press was, where the hand is, and where the row was, in the node of the tree.
+    pub at: Spot = Spot {}
+    pub now: Spot = Spot {}
+    pub area: Area = Area {}
+}
+
+/// What a screen reader says. The place is the one between the entries of the same parent.
+@derive(Eq, std.Show, Copy)
+pub struct TreeSortNote { pub note: SortNote, pub level: u64, pub parent: Option<u64> }
+
+@derive(Eq, std.Show, Copy)
+pub enum TreeSortEvent {
+    Press { id: u64, at: Spot, fixed: bool }
+    /// Send it again with the same place after the tree scrolls.
+    Pull { at: Spot }
+    /// The keyboard takes an entry.
+    Take { id: u64 }
+    /// Left and Right change the level.
+    Go { key: SortKey }
+    Drop
+    Cancel
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum TreeSortDone {
+    Nothing
+    Click { id: u64 }
+    /// The new rows are `tree_moved(rows, id, before, depth)`. `index` is the place between the
+    /// entries of `parent`, from 0.
+    Move { id: u64, before: Option<u64>, depth: u64, parent: Option<u64>, index: u64 }
+}
+
+/// Applies an event. `place` gives the area of each row when the tree has other rows. The area of a
+/// row that is not on the screen has no use.
+pub fn TreeSort.hear(mut s: TreeSort, event: TreeSortEvent, rows: [TreeSortRow], rule: TreeSortRule, place: |[TreeSortRow]| -> Vec<Area>) -> TreeSortDone {
+    match event {
+        .Press { id, at, fixed } => {
+            let .Some(i) = row_at(rows, id) else { return .Nothing }
+            s.held = .Some(TreeSortHold { id, ids: [id], at, now: at, area: place(rows)[i], fixed })
+        }
+        .Pull(at) => {
+            let .Some(seen) = s.held else { return .Nothing }
+            let old = seen.clone()
+            if old.keys || old.fixed || !(old.taken || at.minus(old.at).is_drag()) { return .Nothing }
+            if !old.taken { s.take(old.id, rows) }
+            let .Some(taken) = s.held else { return .Nothing }
+            let h = TreeSortHold { at: old.at, now: at, area: old.area, ..taken.clone() }
+            let shown = h.rows(rows)
+            let areas = place(shown)
+            let slot = 0u64
+            for i in 0..shown.len() { if shown[i].shown && !has_id(h.ids, shown[i].id) && areas[i].middle().y < at.y { slot += 1 } }
+            let side = std.f32.round((at.x - h.at.x) * (if rule.rtl { -1.0 } else { 1.0 }) / rule.indent).to_i64()
+            let aim = h.aim.to_i64() + side
+            s.held = .Some(move h)
+            let _ = s.put(slot, aim, rows, rule)
+        }
+        .Take(id) => {
+            if s.held is .Some(_) || row_at(rows, id) is .None { return .Nothing }
+            s.take(id, rows)
+            if s.held is .Some(h) { s.held = .Some(TreeSortHold { keys: true, ..h.clone() }) }
+        }
+        .Go(key) => {
+            let .Some(seen) = s.held else { return .Nothing }
+            let h = seen.clone()
+            if !h.keys { return .Nothing }
+            let (slot, count) = h.slot(rows)
+            let aim = h.aim.to_i64()
+            match key {
+                .Up => {
+                    let to = slot
+                    while to > 0 {
+                        to -= 1
+                        if s.put(to, aim, rows, rule) { break }
+                    }
+                }
+                .Down => {
+                    let to = slot
+                    while to < count {
+                        to += 1
+                        if s.put(to, aim, rows, rule) { break }
+                    }
+                }
+                .First => { let _ = s.put(0, aim, rows, rule) }
+                .Last => { let _ = s.put(count, aim, rows, rule) }
+                .Left | .Right => {
+                    let to = h.depth.to_i64() + (if (key is .Right) != rule.rtl { 1 } else { -1 })
+                    if s.put(slot, to, rows, rule) { if s.held is .Some(n) { s.held = .Some(TreeSortHold { aim: n.depth, ..n.clone() }) } }
+                }
+                _ => {}
+            }
+        }
+        .Drop => {
+            let .Some(seen) = s.held else { return .Nothing }
+            let h = seen.clone()
+            s.held = .None
+            if !h.taken { return .Click(h.id) }
+            let next = h.rows(rows)
+            s.say(.Drop, h, next)
+            if next != rows.to_vec() {
+                let (parent, index) = tree_place(next, row_at(next, h.id) ?? 0)
+                return .Move { id: h.id, before: h.before, depth: h.depth, parent, index }
+            }
+        }
+        .Cancel => {
+            let .Some(seen) = s.held else { return .Nothing }
+            let h = seen.clone()
+            s.held = .None
+            if h.taken { s.say(.Cancel, h, rows) }
+        }
+    }
+    .Nothing
+}
+
+/// The rows to draw: the block in the hand is where it drops.
+pub fn TreeSort.rows(s: TreeSort, rows: [TreeSortRow]) -> Vec<TreeSortRow> { if s.held is .Some(h) { h.rows(rows) } else { rows.to_vec() } }
+
+/// True for a row that the hand or the keyboard moves.
+pub fn TreeSort.has(s: TreeSort, id: u64) -> bool { if s.held is .Some(h) { h.taken && has_id(h.ids, id) } else { false } }
+
+/// Where to draw a copy of the row below the pointer, in the node of the tree.
+pub fn TreeSort.copy_area(s: TreeSort) -> Option<Area> { if s.held is .Some(h) { if h.taken && !h.keys { .Some(h.area.moved(h.now.minus(h.at))) } else { .None } } else { .None } }
+
+/// The application changed the rows from `was` to `now` while an entry is in the hand. The entry stays
+/// below the same parent and after the same entry. Rows without it end the movement.
+pub fn TreeSort.follow(mut s: TreeSort, was: [TreeSortRow], now: [TreeSortRow], rule: TreeSortRule) {
+    let .Some(seen) = s.held else { return }
+    let h = seen.clone()
+    let .Some(at) = row_at(now, h.id) else {
+        s.held = .None
+        return
+    }
+    if !h.taken { return }
+    let ids = tree_ids(now, at)
+    let shown = h.rows(was)
+    let rest: Vec<TreeSortRow> = [r for r in now if !has_id(ids, r.id)]
+    let home = TreeSortHold { ids: ids.clone(), before: if at + ids.len() < now.len() { .Some(now[at + ids.len()].id) } else { .None }, depth: now[at].depth, ..h.clone() }
+    if shown == was.to_vec() {
+        s.held = .Some(move home)
+        return
+    }
+    let from = row_at(shown, h.id) ?? 0
+    let (before, depth) = if anchor(shown, from, rest) is .Some(a) { a } else {
+        let next: Option<u64> = .None
+        for i in from..shown.len() { if next is .None && row_at(rest, shown[i].id) is .Some(_) { next = .Some(shown[i].id) } }
+        (next, h.depth)
+    }
+    s.held = .Some(if fitted(now, at, ids, before, depth.to_i64(), rule) is .Some(fit) { TreeSortHold { ids: ids.clone(), before, depth: fit, ..h } } else { home })
+}
+
+/// The rows with the entry `id` and all that it has before the row `before`, or at the end, at the
+/// level `depth`.
+pub fn tree_moved(rows: [TreeSortRow], id: u64, before: Option<u64>, depth: u64) -> Vec<TreeSortRow> {
+    let .Some(from) = row_at(rows, id) else { return rows.to_vec() }
+    let ids = tree_ids(rows, from)
+    let block: Vec<TreeSortRow> = [TreeSortRow { depth: rows[from + i].depth - rows[from].depth + depth, ..rows[from + i] } for i in 0..ids.len()]
+    let out: Vec<TreeSortRow> = []
+    let done = false
+    for r in rows {
+        if has_id(ids, r.id) { continue }
+        if before == .Some(r.id) {
+            for b in block { out.push(b) }
+            done = true
+        }
+        out.push(r)
+    }
+    if !done { for b in block { out.push(b) } }
+    out
+}
+
+/// The nearest level to `depth` that the entry can have before the row `before`, for a command such
+/// as "Indent". Nothing: the entry cannot go there.
+pub fn tree_fit(rows: [TreeSortRow], id: u64, before: Option<u64>, depth: u64, rule: TreeSortRule) -> Option<u64> {
+    let .Some(at) = row_at(rows, id) else { return .None }
+    let ids = tree_ids(rows, at)
+    if before is .Some(b) { if has_id(ids, b) || row_at(rows, b) is .None { return .None } }
+    fitted(rows, at, ids, before, depth.to_i64(), rule)
+}
+
+/// The parent of a row, and its place between the entries of that parent.
+pub fn tree_place(rows: [TreeSortRow], at: u64) -> (Option<u64>, u64) {
+    let index = 0u64
+    let i = at
+    while i > 0 {
+        i -= 1
+        if rows[i].depth < rows[at].depth { return (.Some(rows[i].id), index) }
+        if rows[i].depth == rows[at].depth { index += 1 }
+    }
+    (.None, index)
+}
+
+/// Puts the behavior on the node just closed, which is the tree and one stop of `Tab`. `rows` is what
+/// is on the screen, and `hands` has, for each of its rows, where a press takes it. Space takes the
+/// entry `active`. Up, Down, Home and End move it, Left and Right change its level, Space or Enter
+/// drops it, and Escape or a lost focus puts it back. `said` is the text of `TreeSort.note`. `rest`
+/// gets the events that this does not use.
+pub fn on_tree_sort<Msg>(mut v: ui.View<Msg>, s: TreeSort, rows: [TreeSortRow], hands: [Area], active: Option<u64>, can: |u64| -> bool, name: str, said: str, send: |TreeSortEvent| -> Msg, rest: |move ui.InputEvent| -> ui.Reply<Msg>) {
+    let (held, keys) = if s.held is .Some(h) { (true, h.keys) } else { (false, false) }
+    v.on_input({ move e =>
+        let at = Spot { x: e.x, y: e.y }
+        match e.kind {
+            .Down { button: .Left, .. } => for i in 0..rows.len() { if rows[i].shown && hands[i].has(at) { return .Send(send(.Press { id: rows[i].id, at, fixed: !can(rows[i].id) })) } }
+            .Move => if held && !keys { return .Send(send(.Pull(at))) }
+            .Up { .. } => if held && !keys { return .Send(send(.Drop)) }
+            .Cancel | .Blur => if held { return .Send(send(.Cancel)) }
+            .Key { key, .. } => {
+                if held && !keys { return if key is .Escape { .Send(send(.Cancel)) } else { .Take } }
+                if held && key is .Tab { return .Pass }
+                match sort_key(key, e.mods, held) {
+                    .Some(.Take) => if active is .Some(id) { if can(id) { return .Send(send(.Take(id))) } }
+                    .Some(.Drop) => return .Send(send(.Drop))
+                    .Some(.Cancel) => return .Send(send(.Cancel))
+                    .Some(go) => return .Send(send(.Go(go)))
+                    .None => if held { return .Take }
+                }
+            }
+            _ => {}
+        }
+        rest(move e)
+    })
+    v.describe_label(name)
+    v.describe(0, said)
+}
+
+priv fn TreeSortHold.rows(h: TreeSortHold, rows: [TreeSortRow]) -> Vec<TreeSortRow> { if h.taken { tree_moved(rows, h.id, h.before, h.depth) } else { rows.to_vec() } }
+
+/// The place of the block between the other rows of the screen, and how many of them there are.
+priv fn TreeSortHold.slot(h: TreeSortHold, rows: [TreeSortRow]) -> (u64, u64) {
+    let (slot, count, past) = (0u64, 0u64, false)
+    for r in h.rows(rows) {
+        if r.id == h.id { past = true }
+        if !r.shown || has_id(h.ids, r.id) { continue }
+        count += 1
+        if !past { slot += 1 }
+    }
+    (slot, count)
+}
+
+priv fn TreeSort.take(mut s: TreeSort, id: u64, rows: [TreeSortRow]) {
+    let .Some(at) = row_at(rows, id) else { return }
+    let ids = tree_ids(rows, at)
+    let end = at + ids.len()
+    let h = TreeSortHold { id, before: if end < rows.len() { .Some(rows[end].id) } else { .None }, depth: rows[at].depth, aim: rows[at].depth, ids: move ids, taken: true }
+    s.say(.Take, h, rows)
+    s.held = .Some(move h)
+}
+
+/// Moves the block to a place between the other rows of the screen, as near the level `aim` as the
+/// place permits. Answers false when it cannot be there, or when it is there now.
+priv fn TreeSort.put(mut s: TreeSort, slot: u64, aim: i64, rows: [TreeSortRow], rule: TreeSortRule) -> bool {
+    let .Some(old) = s.held else { return false }
+    let others: Vec<TreeSortRow> = [r for r in rows if r.shown && !has_id(old.ids, r.id)]
+    let to = std.num.min(slot, others.len())
+    let before: Option<u64> = if to < others.len() { .Some(others[to].id) } else { .None }
+    let .Some(depth) = level_between(if to > 0 { .Some(others[to - 1].depth) } else { .None }, if to < others.len() { .Some(others[to].depth) } else { .None }, below_of(rows, old.id), aim, rule) else { return false }
+    let h = TreeSortHold { before, depth, ..old.clone() }
+    let next = h.rows(rows)
+    if next == old.rows(rows) { return false }
+    s.say(.Move, h, next)
+    s.held = .Some(move h)
+    true
+}
+
+priv fn TreeSort.say(mut s: TreeSort, step: SortStep, h: TreeSortHold, rows: [TreeSortRow]) {
+    let .Some(at) = row_at(rows, h.id) else { return }
+    let (parent, index) = tree_place(rows, at)
+    let total = 0u64
+    for i in 0..rows.len() { if rows[i].depth == rows[at].depth && tree_place(rows, i).0 == parent { total += 1 } }
+    s.note = .Some(TreeSortNote { note: SortNote { step, place: index + 1, total, count: h.ids.len() }, level: rows[at].depth + 1, parent })
+}
+
+/// The level that a block has between two rows, so that no other row changes its parent: not deeper
+/// than a child of the row above, and not less deep than the row below.
+priv fn level_between(above: Option<u64>, below: Option<u64>, under: u64, aim: i64, rule: TreeSortRule) -> Option<u64> {
+    let least = below ?? 0
+    let most = if above is .Some(a) { a + 1 } else { 0 }
+    if rule.deepest is .Some(d) { most = std.num.min(most, d.saturating_sub(under)) }
+    if least > most { .None } else { .Some(std.num.clamp(aim, least.to_i64(), most.to_i64()).to_u64()) }
+}
+
+priv fn fitted(rows: [TreeSortRow], at: u64, ids: [u64], before: Option<u64>, aim: i64, rule: TreeSortRule) -> Option<u64> {
+    let rest: Vec<TreeSortRow> = [r for r in rows if !has_id(ids, r.id)]
+    let to = if before is .Some(b) { row_at(rest, b) ?? rest.len() } else { rest.len() }
+    level_between(if to > 0 { .Some(rest[to - 1].depth) } else { .None }, if to < rest.len() { .Some(rest[to].depth) } else { .None }, below_of(rows, rows[at].id), aim, rule)
+}
+
+/// How many levels an entry has below it.
+priv fn below_of(rows: [TreeSortRow], id: u64) -> u64 {
+    let .Some(at) = row_at(rows, id) else { return 0 }
+    let deep = 0u64
+    for i in at..at + tree_ids(rows, at).len() { deep = std.num.max(deep, rows[i].depth - rows[at].depth) }
+    deep
+}
+
+/// The ids of a row and of all that it has.
+priv fn tree_ids(rows: [TreeSortRow], at: u64) -> Vec<u64> {
+    let ids: Vec<u64> = [rows[at].id]
+    let i = at + 1
+    while i < rows.len() && rows[i].depth > rows[at].depth {
+        ids.push(rows[i].id)
+        i += 1
+    }
+    ids
+}
+
+/// Where the entry of `rows[at]` goes between the new rows: after the nearest entry of its parent that
+/// is there, before the next one, or as the first of the parent. Nothing: the parent is not there.
+priv fn anchor(rows: [TreeSortRow], at: u64, rest: [TreeSortRow]) -> Option<(Option<u64>, u64)> {
+    let depth = rows[at].depth
+    let (parent, _) = tree_place(rows, at)
+    let i = at
+    while i > 0 && rows[i - 1].depth >= depth {
+        i -= 1
+        if rows[i].depth != depth { continue }
+        if brother(rest, rows[i].id, parent) is .Some(b) {
+            let end = b + tree_ids(rest, b).len()
+            return .Some((if end < rest.len() { .Some(rest[end].id) } else { .None }, rest[b].depth))
+        }
+    }
+    let next = at + 1
+    while next < rows.len() && rows[next].depth >= depth {
+        if rows[next].depth == depth { if brother(rest, rows[next].id, parent) is .Some(b) { return .Some((.Some(rest[b].id), rest[b].depth)) } }
+        next += 1
+    }
+    let .Some(up) = parent else { return .Some((if rest.is_empty() { .None } else { .Some(rest[0].id) }, 0u64)) }
+    let .Some(p) = row_at(rest, up) else { return .None }
+    .Some((if p + 1 < rest.len() { .Some(rest[p + 1].id) } else { .None }, rest[p].depth + 1))
+}
+
+/// The place of `id`, if it has the parent `parent`.
+priv fn brother(rows: [TreeSortRow], id: u64, parent: Option<u64>) -> Option<u64> {
+    let .Some(at) = row_at(rows, id) else { return .None }
+    if tree_place(rows, at).0 == parent { .Some(at) } else { .None }
+}
+
+priv fn row_at(rows: [TreeSortRow], id: u64) -> Option<u64> {
+    for i in 0..rows.len() { if rows[i].id == id { return .Some(i) } }
+    .None
+}
