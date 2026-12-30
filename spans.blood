@@ -244,8 +244,10 @@ pub fn on_spans<Msg>(mut v: ui.View<Msg>, s: Spans, spans: [Span], areas: [Area]
 }
 
 /// What stays when a range goes back to its limits.
+@derive(Copy)
 priv enum SpanKeep { Start, End, Size }
 
+@derive(Copy)
 priv enum SpanRound { Near, Down, Up }
 
 priv fn Spans.set(mut s: Spans, act: SpanAct, span: Span) -> SpansDone {
