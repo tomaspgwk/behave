@@ -1,0 +1,95 @@
+/// A press that does its action one time, and again while it lasts: the arrows of a number, a zoom.
+namespace behave
+
+@derive(Eq, std.Show, Copy)
+pub struct Repeat { pub press: Option<RepeatPress> = .None }
+
+@derive(Eq, std.Show, Copy)
+pub struct RepeatPress {
+    pub by_key: bool
+    pub count: u64 = 1
+    /// The pointer is out of the button: the repeats wait.
+    pub away: bool = false
+    /// Nothing: the press does no more steps.
+    pub next_ms: Option<u64>
+}
+
+@derive(Eq, std.Show, Copy)
+pub struct RepeatRules { pub delay_ms: u64 = 400, pub every_ms: u64 = 60 }
+
+@derive(Eq, std.Show, Copy)
+pub enum RepeatEvent {
+    Press { by_key: bool }
+    /// The pointer goes out of the button, or comes back.
+    Over { away: bool }
+    Release
+    Cancel
+    /// Send it at `Repeat.wakes_at`.
+    Tick
+    /// A screen reader pressed the button.
+    Tap
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum RepeatDone {
+    Nothing
+    /// Do the action. `count` is one for the first step of a press.
+    Step { count: u64 }
+    /// The press did `count` steps: the moment to save.
+    End { count: u64 }
+}
+
+pub fn Repeat.hear(mut s: Repeat, event: RepeatEvent, rules: RepeatRules, now_ms: u64) -> RepeatDone {
+    match event {
+        .Press(by_key) => {
+            s.press = .Some(RepeatPress { by_key, next_ms: .Some(now_ms + rules.delay_ms) })
+            .Step(1)
+        }
+        .Over(away) => {
+            if s.press is .Some(p) { s.press = .Some(RepeatPress { away, ..p }) }
+            .Nothing
+        }
+        .Tick => {
+            let .Some(p) = s.press else { return .Nothing }
+            let .Some(next) = p.next_ms else { return .Nothing }
+            if now_ms < next { return .Nothing }
+            let count = p.count + (if p.away { 0 } else { 1 })
+            s.press = .Some(RepeatPress { count, next_ms: .Some(now_ms + rules.every_ms), ..p })
+            if p.away { .Nothing } else { .Step(count) }
+        }
+        .Release | .Cancel => {
+            let .Some(p) = s.press else { return .Nothing }
+            s.press = .None
+            .End(p.count)
+        }
+        .Tap => if s.press is .None { .Step(1) } else { .Nothing }
+    }
+}
+
+/// Stops the steps, for example at a limit. The press continues until its end.
+pub fn Repeat.rest(mut s: Repeat) { if s.press is .Some(p) { s.press = .Some(RepeatPress { next_ms: .None, ..p }) } }
+
+/// When to send `Tick`.
+pub fn Repeat.wakes_at(s: Repeat) -> Option<u64> { if s.press is .Some(p) { p.next_ms } else { .None } }
+
+/// Puts the behavior on the node just closed, which is a button. Space and Enter press it too.
+pub fn on_repeat<Msg>(mut v: ui.View<Msg>, s: Repeat, name: str, send: |RepeatEvent| -> Msg) {
+    let (pressed, by_key, away) = if s.press is .Some(p) { (true, p.by_key, p.away) } else { (false, false, false) }
+    v.on_click(send(.Tap))
+    v.on_input({ move e =>
+        match e.kind {
+            .Down { button: .Left, .. } => if by_key { .Take } else { .Send(send(.Press(false))) }
+            .Move => {
+                let out = e.x < 0.0 || e.y < 0.0 || e.x > e.rect.w || e.y > e.rect.h
+                if pressed && !by_key && out != away { .Send(send(.Over(out))) } else { .Pass }
+            }
+            .Up { .. } => if pressed && !by_key { .Send(send(.Release)) } else { .Pass }
+            .Cancel | .Blur => if pressed { .Send(send(.Cancel)) } else { .Pass }
+            .Key { key: .Escape, .. } => if pressed { .Send(send(.Cancel)) } else { .Pass }
+            .Key { key, repeat } => if !is_press_key(key) || has_command(e.mods) { .Pass } else if pressed || repeat { .Take } else { .Send(send(.Press(true))) }
+            .KeyUp { key } => if by_key && is_press_key(key) { .Send(send(.Release)) } else { .Pass }
+            _ => .Pass
+        }
+    })
+    v.describe_label(name)
+}
