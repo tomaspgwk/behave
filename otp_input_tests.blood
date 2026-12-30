@@ -147,3 +147,78 @@ test "in the scene a person writes a code, goes back to a slot, and copies and p
     // Assert
     assert changed == ("193", TextRange { start: 2, end: 3 }) && erased == "13" && back == "193" && cut == "" && t.app.value == "193" && t.scene.focused() == field
 }
+
+// Every order of edits, of the undo and of codes of the application
+
+@derive(Eq, std.Hash, std.Show)
+priv struct CodeWorld { s: OtpInput = OtpInput {}, value: str = "", moves: u64, past: Vec<str> = [], lied: bool = false }
+
+@derive(Eq, std.Show, Copy)
+priv enum CodeAct { One, Two, Whole, Erase, Undo, First, Blur, Focus, Other }
+
+/// `forget` does not keep the code before an erase.
+priv struct CodeModel { forget: bool = false }
+
+priv fn code_rules() -> OtpInputRules { OtpInputRules { length: 3 } }
+
+impl verify.Named<CodeAct> for CodeModel { fn action_name(_m: Self, a: CodeAct) -> str { std.text.show(a) } }
+
+impl verify.Model<CodeWorld, CodeAct> for CodeModel {
+    fn init(_m: Self, mut out: Vec<CodeWorld>) { out.push(CodeWorld { moves: 6 }) }
+
+    fn actions(_m: Self, w: CodeWorld, mut out: Vec<CodeAct>) {
+        if w.moves == 0 { return }
+        for a in [CodeAct.One, .Two, .Whole, .Erase, .Undo, .First, .Blur, .Focus, .Other] { out.push(a) }
+    }
+
+    fn step(m: Self, old: CodeWorld, act: CodeAct) -> Option<CodeWorld> {
+        let w = old.clone()
+        w.moves -= 1
+        if act is .Other {
+            w.value = "9"
+            // The same code is not a new one, thus its undo stays.
+            if old.value != "9" { w.past = [] }
+            return .Some(w)
+        }
+        let event: OtpInputEvent = match act {
+            .One => .Text(.Write("1"))
+            .Two => .Text(.Paste("2 x"))
+            .Whole => .Text(.Paste("12-3"))
+            .Erase => .Text(.Erase(true))
+            .Undo => .Text(.Undo)
+            .First => .Press(0)
+            .Blur => .Blur
+            _ => .Focus
+        }
+        let history = w.s.history.clone()
+        // Each edit is far from the one before, thus each one has its own undo.
+        let done = w.s.hear(event, w.value, code_rules(), (10 - w.moves) * 1000)
+        if m.forget && act is .Erase { w.s.history = move history }
+        let next = match done { .Nothing => w.value.clone(), .Change(v) => v.clone(), .Full(v) => v.clone() }
+        w.lied = (done is .Full(_)) != (!(done is .Nothing) && next.len() == 3)
+        if act is .Undo {
+            let want = if w.past.is_empty() { w.value.clone() } else { w.past.pop() ?? "" }
+            w.lied = w.lied || next != want
+        } else if next != w.value { w.past.push(w.value.clone()) }
+        w.value = move next
+        .Some(w)
+    }
+
+    fn check(_m: Self, w: CodeWorld, mut out: Vec<verify.FailureId>) {
+        let rules = code_rules()
+        let active = w.s.slots(w.value, rules).filter { slot => slot.active }
+        must(!w.lied, "the_undo_gives_the_code_before", mut out)
+        must(rules.clean(w.value) == w.value, "the_code_fits_its_slots", mut out)
+        must(if w.s.focused { active.len() == 1 } else { active.is_empty() }, "one_slot_is_active_with_the_focus", mut out)
+    }
+}
+
+test "model: the undo gives each code back, in any order of edits" {
+    let space = verify.spec<CodeModel, CodeWorld, CodeAct>(CodeModel {}).explore(.{ name: "otp_input", deadlock: false })
+    assert space.states_len() > 500
+}
+
+test "model: the check finds a code that forgets an edit" {
+    let proof = verify.spec<CodeModel, CodeWorld, CodeAct>(CodeModel { forget: true }).try_explore(.{ name: "otp_input", deadlock: false }).verdict
+    verify.breaks("an_edit_has_no_undo", proof, op: .Some("state")).assert_caught()
+}
