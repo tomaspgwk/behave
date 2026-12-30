@@ -1,0 +1,103 @@
+namespace behave
+
+/// 0 fruit: 1 apple, 2 berries (3 straw, 4 blue), 5 lemon. 6 veg: 7 carrot. 8 nuts, still without its
+/// children. The nodes of `off` are off.
+priv fn orchard(off: [u64]) -> TreeData {
+    let shape: Vec<(Option<u64>, bool)> = [(.None, true), (.Some(0), false), (.Some(0), true), (.Some(2), false), (.Some(2), false), (.Some(0), false), (.None, true), (.Some(6), false), (.None, true)]
+    let nodes: Vec<TreeNode> = []
+    for i in 0..shape.len() { nodes.push(TreeNode { entry: Entry { text: "$i", off: selection_set(off).contains(i) }, parent: shape[i].0, branch: shape[i].1 }) }
+    TreeData.of(move nodes)
+}
+
+test "a tree knows the parents, the children, the levels and the places" {
+    // Arrange
+    let t = orchard([])
+    // Act
+    let places = [t.place(5), t.place(4), t.place(8)]
+    // Assert
+    assert t.parent(3) == .Some(2) && t.children(.Some(0)).to_vec() == [1u64, 2u64, 5u64] && t.children(.None).to_vec() == [0u64, 6u64, 8u64]
+    assert t.ancestors(3) == [0u64, 2u64] && t.level(3) == 3 && t.level(6) == 1 && t.below(0) == [1u64, 2u64, 3u64, 4u64, 5u64]
+    assert places == [TreePlace { at: 3, of: 3 }, TreePlace { at: 2, of: 2 }, TreePlace { at: 3, of: 3 }] && t.is_branch(8) && !t.is_branch(1)
+}
+
+test "only an open branch shows its children, and only when its parents are open" {
+    // Arrange
+    let t = orchard([])
+    // Act
+    let seen = [t.visible([]), t.visible([0]), t.visible([2]), t.visible([0, 2, 8])]
+    // Assert
+    assert seen == [[0u64, 6u64, 8u64], [0u64, 1u64, 2u64, 5u64, 6u64, 8u64], [0u64, 6u64, 8u64], [0u64, 1u64, 2u64, 3u64, 4u64, 5u64, 6u64, 8u64]]
+}
+
+test "a child can be before its parent, and a node without a known parent is at the top" {
+    // Arrange
+    let nodes = [TreeNode { parent: .Some(1) }, TreeNode {}, TreeNode { parent: .Some(40) }, TreeNode { parent: .Some(4) }, TreeNode { parent: .Some(3) }]
+    // Act
+    let t = TreeData.of([n.clone() for n in nodes])
+    // Assert
+    assert t.children(.Some(1)).to_vec() == [0u64] && t.all().len() == 5 && t.parent(2) is .None && t.all() == [1u64, 0u64, 2u64, 3u64, 4u64]
+}
+
+test "the paths of files are a tree, with the folders first and each path one time" {
+    // Arrange, Act
+    let found = tree_from_paths(["README.md", "src/index.ts", "src/lib/a.ts", "empty/", "src/index.ts", "src"])
+    let t = TreeData.of([n.clone() for n in found.nodes])
+    // Assert
+    assert [found.paths[i].clone() for i in t.all()] == ["src", "src/lib", "src/lib/a.ts", "src/index.ts", "empty", "README.md", "src"]
+    assert t.is_branch(0) && found.nodes[2].entry.text == "empty"
+}
+
+test "a branch is on when all that it has is on, and between when some is" {
+    // Arrange
+    let t = orchard([])
+    // Act
+    let some = t.marks([3, 4, 1], .Leaf)
+    let full = t.marks([0], .Leaf)
+    let alone = t.marks([0], .Alone)
+    let nuts = t.marks([8], .Leaf)
+    // Assert
+    assert some == [TreeMark.Some, .On, .On, .On, .On, .Off, .Off, .Off, .Off] && full == [TreeMark.On, .On, .On, .On, .On, .On, .Off, .Off, .Off]
+    assert alone[0] is .On && alone[1] is .Off && nuts[8] is .On
+}
+
+test "a check of a branch is a check of all that it has, and each value says it in its way" {
+    // Arrange
+    let t = orchard([])
+    // Act
+    let seen = [t.check([], 2, .Leaf), t.check([], 2, .Branch), t.check([], 2, .Trunk), t.check([1, 2], 5, .Trunk), t.check([1, 7], 0, .Leaf), t.check([0], 0, .Leaf), t.check([0], 1, .Alone), t.check([0, 1], 0, .Alone)]
+    // Assert
+    assert seen == [[3u64, 4u64], [2u64, 3u64, 4u64], [2u64], [0u64], [1u64, 3u64, 4u64, 5u64, 7u64], [], [0u64, 1u64], [1u64]]
+}
+
+test "a node that is off keeps its mark, and all that it has too" {
+    // Arrange
+    let (t, one) = (orchard([2, 5]), orchard([5]))
+    // Act
+    let shielded = t.check([5], 0, .Leaf)
+    let refused = t.check([], 2, .Leaf)
+    let mixed = one.check([], 0, .Leaf)
+    let cleared = one.check(mixed, 0, .Leaf)
+    // Assert
+    assert shielded == [1u64, 5u64] && refused.is_empty() && mixed == [1u64, 3u64, 4u64] && one.marks(mixed, .Leaf)[0] is .Some && cleared.is_empty()
+}
+
+test "all the ways to say a value give the same marks" {
+    verify.property(seed: 23, trials: 300) { mut t =>
+        // Arrange
+        let nodes: Vec<TreeNode> = []
+        for i in 0..t.uint_span(2, 9) { nodes.push(TreeNode { entry: Entry { off: t.pick(5) == 0 }, parent: if i == 0 || t.pick(3) == 0 { .None } else { .Some(t.pick(i)) } }) }
+        let tree = TreeData.of(move nodes)
+        let values: Vec<Vec<u64>> = [[], [], []]
+        let checks = [TreeCheck.Leaf, .Trunk, .Branch]
+        let good = true
+        // Act
+        for _ in 0..4 {
+            let i = t.pick(tree.nodes.len())
+            for k in 0..3 { values[k] = tree.check(values[k], i, checks[k]) }
+            let marks = tree.marks(values[0], .Leaf)
+            for k in 1..3 { good = good && tree.marks(values[k], checks[k]) == marks }
+        }
+        // Assert
+        good
+    }
+}

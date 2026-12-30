@@ -1,0 +1,235 @@
+/// The shape of a tree: the parent, the children, the level and the place of each node, which ones
+/// show, and the marks of their check boxes.
+namespace behave
+
+/// A node of a tree. Its identity is its place in the list of nodes.
+@derive(Eq, std.Show)
+pub struct TreeNode {
+    pub entry: Entry = Entry {}
+    /// The node that has it. None: it is at the top.
+    pub parent: Option<u64> = .None
+    /// It can have children, also when none is known yet.
+    pub branch: bool = false
+}
+
+/// The tree of a list of nodes. The children of a node are in the order of the list.
+pub struct TreeData {
+    pub nodes: Vec<TreeNode>
+    priv kids: Vec<Vec<u64>>
+    priv tops: Vec<u64>
+}
+
+/// Where a node is between its brothers, from 1, as a screen reader counts.
+@derive(Eq, std.Show, Copy)
+pub struct TreePlace { pub at: u64, pub of: u64 }
+
+/// A node whose parent is not in the list, or is below it, is at the top.
+pub fn TreeData.of(move nodes: Vec<TreeNode>) -> TreeData {
+    let n = nodes.len()
+    let kids: Vec<Vec<u64>> = [[] for _ in 0..n]
+    let tops: Vec<u64> = []
+    for i in 0..n {
+        let up = nodes[i].parent
+        // More steps than nodes is a circle.
+        let steps: u64 = 0
+        while steps <= n {
+            let .Some(p) = up else { break }
+            up = if p < n { nodes[p].parent } else { .None }
+            steps += 1
+        }
+        let lost = if nodes[i].parent is .Some(p) { p >= n || steps > n } else { false }
+        if lost { nodes[i].parent = .None }
+        if nodes[i].parent is .Some(p) { kids[p].push(i) } else { tops.push(i) }
+    }
+    TreeData { nodes: move nodes, kids: move kids, tops: move tops }
+}
+
+/// The children of a node, or the nodes at the top.
+pub fn TreeData.children(t: TreeData, of: Option<u64>) -> [u64] { if of is .Some(i) { t.kids[i].view_of() } else { t.tops.view_of() } }
+
+pub fn TreeData.parent(t: TreeData, i: u64) -> Option<u64> { t.nodes[i].parent }
+
+pub fn TreeData.is_branch(t: TreeData, i: u64) -> bool { t.nodes[i].branch || !t.kids[i].is_empty() }
+
+/// The nodes that have it, from the top.
+pub fn TreeData.ancestors(t: TreeData, i: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let up = t.nodes[i].parent
+    while true {
+        let .Some(p) = up else { break }
+        out.push(p)
+        up = t.nodes[p].parent
+    }
+    out.reverse()
+    out
+}
+
+/// How deep it is, from 1.
+pub fn TreeData.level(t: TreeData, i: u64) -> u64 { t.ancestors(i).len() + 1 }
+
+pub fn TreeData.place(t: TreeData, i: u64) -> TreePlace {
+    let all = t.children(t.nodes[i].parent)
+    let at: u64 = 0
+    for k in 0..all.len() { if all[k] == i { at = k + 1 } }
+    TreePlace { at, of: all.len() }
+}
+
+/// All the nodes that are below one, in their order.
+pub fn TreeData.below(t: TreeData, i: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    t.walk(.Some(i), mut out) { _ => true }
+    out
+}
+
+/// All the nodes, a parent before its children.
+pub fn TreeData.all(t: TreeData) -> Vec<u64> {
+    let out: Vec<u64> = []
+    t.walk(.None, mut out) { _ => true }
+    out
+}
+
+/// The nodes that show when only the branches of `open` are open, in their order.
+pub fn TreeData.visible(t: TreeData, open: [u64]) -> Vec<u64> {
+    let has = selection_set(open)
+    let out: Vec<u64> = []
+    t.walk(.None, mut out) { i => has.contains(i) }
+    out
+}
+
+priv fn TreeData.walk(t: TreeData, from: Option<u64>, mut out: Vec<u64>, enter: |u64| -> bool) {
+    let left: Vec<u64> = t.children(from).to_vec()
+    left.reverse()
+    while true {
+        let i = left.pop() ?? break
+        out.push(i)
+        if !enter(i) { continue }
+        let kids = t.kids[i].len()
+        for k in 0..kids { left.push(t.kids[i][kids - 1 - k]) }
+    }
+}
+
+/// The nodes of a list of file paths, with the path of each one.
+pub struct TreePaths { pub nodes: Vec<TreeNode>, pub paths: Vec<str> }
+
+/// The tree of a list of file paths. Each folder is one branch, a path with `/` at its end is an
+/// empty folder, and the folders are before the files.
+pub fn tree_from_paths(paths: [str]) -> TreePaths {
+    let found = TreePaths { nodes: [], paths: [] }
+    let known = std.Map.new<str, u64>()
+    for path in paths {
+        let is_folder = path.ends_with("/")
+        let parts = path.split("/")
+        if is_folder { let _ = parts.pop() ?? "" }
+        let parent: Option<u64> = .None
+        let prefix: str = ""
+        for k in 0..parts.len() {
+            if k > 0 { prefix.push("/") }
+            prefix.push(parts[k])
+            let branch = k + 1 < parts.len() || is_folder
+            // A file and a folder can have the same name.
+            let key = if branch { "$prefix/" } else { prefix.clone() }
+            if known.lookup(key) is .Some(i) {
+                parent = .Some(i)
+                continue
+            }
+            let i = found.nodes.len()
+            found.nodes.push(TreeNode { entry: Entry { text: parts[k].clone() }, parent, branch })
+            found.paths.push(prefix.clone())
+            known.insert(move key, i)
+            parent = .Some(i)
+        }
+    }
+    let order = [i for i in 0..found.nodes.len() if found.nodes[i].branch]
+    order.append_move([i for i in 0..found.nodes.len() if !found.nodes[i].branch])
+    let to: Vec<u64> = [0u64 for _ in 0..order.len()]
+    for k in 0..order.len() { to[order[k]] = k }
+    let out = TreePaths { nodes: [], paths: [] }
+    for i in order {
+        let node = found.nodes[i].clone()
+        node.parent = if node.parent is .Some(p) { .Some(to[p]) } else { .None }
+        out.nodes.push(move node)
+        out.paths.push(found.paths[i].clone())
+    }
+    out
+}
+
+/// What a value of checked nodes has, and if a check goes to the nodes below.
+@derive(Eq, std.Show, Copy)
+pub enum TreeCheck {
+    /// The checked nodes without children. A branch is checked when all of them are.
+    Leaf
+    /// The highest checked nodes: a folder is all that it has.
+    Trunk
+    /// Each checked node.
+    Branch
+    /// Each node is alone.
+    Alone
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum TreeMark { Off, Some, On }
+
+/// The mark of each node for a value. A branch in the value is always all that it has.
+pub fn TreeData.marks(t: TreeData, value: [u64], check: TreeCheck) -> Vec<TreeMark> {
+    let marks: Vec<TreeMark> = [TreeMark.Off for _ in 0..t.nodes.len()]
+    if check is .Alone {
+        for i in value { if i < marks.len() { marks[i] = .On } }
+        return marks
+    }
+    let leaves = t.leaves_of(value)
+    let order = t.all()
+    // From the last node up, thus the children of a node are always before it.
+    for k in 0..order.len() {
+        let i = order[order.len() - 1 - k]
+        if t.kids[i].is_empty() {
+            if leaves.contains(i) { marks[i] = .On }
+            continue
+        }
+        let (on, some) = (true, false)
+        for kid in t.kids[i] {
+            on = on && marks[kid] is .On
+            some = some || !(marks[kid] is .Off)
+        }
+        marks[i] = if on { .On } else if some { .Some } else { .Off }
+    }
+    marks
+}
+
+/// The value after a press on a check box. A branch takes out its nodes when all that can change are
+/// checked, and adds them if not. A node that is off keeps its mark, and all that it has too.
+pub fn TreeData.check(t: TreeData, value: [u64], i: u64, check: TreeCheck) -> Vec<u64> {
+    if t.nodes[i].entry.off { return value.to_vec() }
+    if check is .Alone { return selection_toggle(value, i) }
+    let leaves = t.leaves_of(value)
+    let can: Vec<u64> = []
+    if t.kids[i].is_empty() { can.push(i) } else {
+        let below: Vec<u64> = []
+        t.walk(.Some(i), mut below) { k => !t.nodes[k].entry.off }
+        for k in below { if t.kids[k].is_empty() && !t.nodes[k].entry.off { can.push(k) } }
+    }
+    let full = true
+    for k in can { full = full && leaves.contains(k) }
+    for k in can { if full { let _ = leaves.remove(k) } else { let _ = leaves.insert(k) } }
+    let marks = t.marks(leaves.items(), .Leaf)
+    let out: Vec<u64> = []
+    for k in t.all() {
+        let add = match check {
+            .Leaf => leaves.contains(k)
+            .Branch | .Alone => marks[k] is .On
+            .Trunk => marks[k] is .On && (if t.nodes[k].parent is .Some(p) { !(marks[p] is .On) } else { true })
+        }
+        if add { out.push(k) }
+    }
+    out
+}
+
+/// The checked nodes without children that a value is.
+priv fn TreeData.leaves_of(t: TreeData, value: [u64]) -> std.Set<u64> {
+    let out = std.Set.new<u64>()
+    for i in value {
+        if i >= t.nodes.len() { continue }
+        if t.kids[i].is_empty() { let _ = out.insert(i) }
+        for k in t.below(i) { if t.kids[k].is_empty() { let _ = out.insert(k) } }
+    }
+    out
+}
