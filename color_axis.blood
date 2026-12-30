@@ -17,9 +17,9 @@ pub struct ColorAxis {
     pub max: f64
     pub step: f64
     /// How many units the number 1 of the channel is.
-    priv scale: f64
+    scale: f64
     /// The place in the channels of the color. Nothing: it is the opacity.
-    priv place: Option<u64>
+    place: Option<u64>
 }
 
 /// What to call a color. The application has the words.

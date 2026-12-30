@@ -9,7 +9,7 @@ pub struct Lasso {
     pub area: Option<Area> = .None
     /// The entries that it selects, with the ones from before if Shift was down.
     pub value: Vec<u64> = []
-    priv base: Vec<u64> = []
+    base: Vec<u64> = []
 }
 
 @derive(Eq, std.Show, Copy)

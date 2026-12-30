@@ -18,7 +18,7 @@ pub struct Listbox {
     /// The entry that had the highlight when the focus went out.
     pub last: Option<u64> = .None
     /// The value at that time. After a change from outside, the focus goes to the selection.
-    priv left: Vec<u64> = []
+    left: Vec<u64> = []
 }
 
 @derive(Eq, std.Show)

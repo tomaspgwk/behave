@@ -10,9 +10,9 @@ pub struct Stick {
     /// Content came below while it did not follow. A control "to the last one" can show it.
     pub unseen: bool = false
     /// The height of the content after the last event.
-    priv tall: Option<f32> = .None
+    tall: Option<f32> = .None
     /// How far the end must stay after the next growth.
-    priv away: Option<f32> = .None
+    away: Option<f32> = .None
 }
 
 /// The list at this moment: the height of its content and of its window, and its scroll.

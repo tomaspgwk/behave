@@ -23,9 +23,9 @@ pub struct AsyncOptions {
     pub more: bool = false
     /// The number of the last load. An answer with another one is too late.
     pub serial: u64 = 0
-    priv due: Option<u64> = .None
+    due: Option<u64> = .None
     /// How many pages of this query the application has.
-    priv pages: u64 = 0
+    pages: u64 = 0
 }
 
 @derive(Eq, std.Show)

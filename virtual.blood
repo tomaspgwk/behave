@@ -10,21 +10,21 @@ pub struct Virtual {
     pub view: f32 = 0.0
     /// The height of all the lines.
     pub total: f32 = 0.0
-    priv keys: Vec<u64> = []
-    priv sizes: Vec<f32> = []
-    priv tops: Vec<f32> = []
-    priv lanes: Vec<u64> = []
+    keys: Vec<u64> = []
+    sizes: Vec<f32> = []
+    tops: Vec<f32> = []
+    lanes: Vec<u64> = []
     /// The line before each one in its lane.
-    priv before: Vec<Option<u64>> = []
+    before: Vec<Option<u64>> = []
     /// The lowest end of the lines up to each one, and the highest top from each one on.
-    priv reach: Vec<f32> = []
-    priv least: Vec<f32> = []
+    reach: Vec<f32> = []
+    least: Vec<f32> = []
     /// The real heights, also of the lines that a filter took out.
-    priv real: std.Map<u64, f32> = std.Map.new<u64, f32>()
+    real: std.Map<u64, f32> = std.Map.new<u64, f32>()
     /// The line of the last jump, which stays in its place until the user scrolls.
-    priv jump: Option<VirtualJump> = .None
+    jump: Option<VirtualJump> = .None
     /// The user went to a place where no line has a real height, as with the thumb.
-    priv landed: bool = false
+    landed: bool = false
 }
 
 @derive(Eq, std.Show, Copy)

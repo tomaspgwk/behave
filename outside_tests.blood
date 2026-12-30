@@ -1,0 +1,11 @@
+/// An application is another namespace. It creates each state, and changes one with `..`.
+namespace behave_outside
+
+test "an application creates each state that has no function to make it" {
+    // Arrange, Act
+    let lists = (behave.Select {}, behave.Combobox {}, behave.Listbox {}, behave.Autocomplete {}, behave.TriggerMenu {})
+    let parts = (behave.Selection {}, behave.AsyncOptions {}, behave.ListCount {}, behave.Virtual {}, behave.Stick {}, behave.Lasso {}, behave.ScrollPicker {})
+    let open = behave.Listbox { last: .Some(2), ..lists.2 }
+    // Assert
+    assert lists.0 == behave.Select {} && parts.5 == behave.Lasso {} && open.last == .Some(2)
+}

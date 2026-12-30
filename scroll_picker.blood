@@ -10,8 +10,8 @@ pub struct ScrollPicker {
     pub at: Option<u64> = .None
     pub held: Option<ScrollPickerGrab> = .None
     /// When a turn of the wheel ends.
-    priv rest: Option<u64> = .None
-    priv hand: Velocity = Velocity {}
+    rest: Option<u64> = .None
+    hand: Velocity = Velocity {}
 }
 
 /// Where the hand took the list. It is a drag when it goes far enough.

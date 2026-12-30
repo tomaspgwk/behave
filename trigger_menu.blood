@@ -84,10 +84,10 @@ pub struct TriggerMenu {
     /// The user moved the highlight. Before that, do not say it to a screen reader.
     pub moved: bool = false
     /// What the list shows while it goes away.
-    priv last: Option<TriggerLevel> = .None
-    priv dismissed: Vec<TriggerDismissed> = []
+    last: Option<TriggerLevel> = .None
+    dismissed: Vec<TriggerDismissed> = []
     /// The next edit is the one that the menu asked for.
-    priv writes: Option<TriggerWrites> = .None
+    writes: Option<TriggerWrites> = .None
 }
 
 @derive(Eq, std.Hash, std.Show, Copy)

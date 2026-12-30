@@ -29,9 +29,9 @@ pub struct Autocomplete {
     pub query: str = ""
     pub by_hand: bool = false
     /// The last text of this state. Another one comes from outside, and the list searches it.
-    priv seen: str = ""
+    seen: str = ""
     /// The focus that comes back to the field does not open the list.
-    priv comes_back: bool = false
+    comes_back: bool = false
 }
 
 @derive(Eq, std.Show)

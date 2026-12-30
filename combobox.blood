@@ -57,7 +57,7 @@ pub struct Combobox {
     pub cleared: Option<Vec<u64>> = .None
     /// How many times the list closed.
     pub session: u64 = 0
-    priv count: u64 = 0
+    count: u64 = 0
 }
 
 @derive(Eq, std.Show, Copy)

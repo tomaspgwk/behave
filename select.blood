@@ -39,7 +39,7 @@ pub struct Select {
     pub leaving: Option<str> = .None
     /// The press that opened the list, while the button is down.
     pub hand: Option<SelectHand> = .None
-    priv count: u64 = 0
+    count: u64 = 0
 }
 
 @derive(Eq, std.Show)
