@@ -76,6 +76,7 @@ pub struct DateSegment {
     pub field: Option<DateField>
     /// Empty when the part has no number.
     pub text: str
+    /// While a person writes a date, a day that waits for its month can be more than `max`.
     pub number: Option<u64> = .None
     pub min: u64 = 0
     pub max: u64 = 0
@@ -83,7 +84,8 @@ pub struct DateSegment {
     pub name: str = ""
 }
 
-/// Applies an event to a value of the application. `now` is where the empty parts start.
+/// Applies an event to a value of the application. `now` is where the empty parts start. A day that
+/// its month does not have waits, and the value stays, until the month, the year or the date is complete.
 pub fn DateSegments.hear(mut s: DateSegments, event: DateSegmentsEvent, value: Option<DateValue>, shape: SegmentShape, locale: Locale, now: DateTime) -> DateSegmentsDone {
     let current = value
     if s.over != value || s.fields is .None {
@@ -94,11 +96,11 @@ pub fn DateSegments.hear(mut s: DateSegments, event: DateSegmentsEvent, value: O
     let order = shape.fields(locale)
     match event {
         .Focus { field } => if field != s.active {
-            s.leave(mut current, shape)
+            s.finish(mut current, shape)
             s.active = field
         }
         .Go { forward } => {
-            s.leave(mut current, shape)
+            s.finish(mut current, shape)
             let _ = s.move_to(order, forward)
         }
         .Finish => s.finish(mut current, shape)
@@ -124,6 +126,7 @@ pub fn DateSegments.hear(mut s: DateSegments, event: DateSegmentsEvent, value: O
             }
         }
     }
+    if event is .Finish || !s.is_in_date() { s.settle(mut current, shape) }
     if current == value { .Nothing } else {
         s.over = current
         .Change { value: current }
@@ -223,22 +226,28 @@ priv fn DateSegments.shown_fields(s: DateSegments, value: Option<DateValue>, sha
     if s.fields is .Some(f) && s.over == value { f } else { DateFields.of(value, shape) }
 }
 
-priv fn DateSegments.leave(mut s: DateSegments, mut current: Option<DateValue>, shape: SegmentShape) {
-    s.advanced = false
-    s.finish(mut current, shape)
-}
-
 /// Keeps an edit. A part that can take one more digit holds its value back: a year is 2026 one time,
 /// and not 2, 20 and 202 before.
 priv fn DateSegments.edit(mut s: DateSegments, f: DateFields, typed: Option<TypedDigits>, mut current: Option<DateValue>, shape: SegmentShape) {
     s.fields = .Some(f)
     s.typed = typed
-    if typed is .None { current = f.value(shape) }
+    if typed is .None && !f.has_false_day() { current = f.value(shape) }
 }
 
+/// Ends a part: no other digit comes.
 priv fn DateSegments.finish(mut s: DateSegments, mut current: Option<DateValue>, shape: SegmentShape) {
-    if s.typed is .Some(_) { s.edit((s.fields ?? DateFields {}).with_real_day(), .None, mut current, shape) }
+    s.advanced = false
+    if s.typed is .Some(d) { s.edit((s.fields ?? DateFields {}).after(d.field), .None, mut current, shape) }
 }
+
+/// Ends the date: its day is a real one.
+priv fn DateSegments.settle(mut s: DateSegments, mut current: Option<DateValue>, shape: SegmentShape) {
+    let (f, typed) = (s.fields ?? DateFields {}, s.typed)
+    let real = f.with_real_day()
+    if real != f { s.edit(real, typed, mut current, shape) }
+}
+
+fn DateSegments.is_in_date(s: DateSegments) -> bool { s.active is .Some(field) && field is .Year | .Month | .Day }
 
 /// Moves the focus one part. Answers false at the end.
 priv fn DateSegments.move_to(mut s: DateSegments, order: Vec<DateField>, forward: bool) -> bool {
@@ -314,7 +323,7 @@ priv fn SegmentShape.fields(s: SegmentShape, locale: Locale) -> Vec<DateField> {
     out
 }
 
-priv fn DateFields.of(value: Option<DateValue>, shape: SegmentShape) -> DateFields {
+fn DateFields.of(value: Option<DateValue>, shape: SegmentShape) -> DateFields {
     let out = DateFields {}
     let .Some(v) = value else { return out }
     if shape.date {
@@ -377,30 +386,38 @@ priv fn DateFields.limits(f: DateFields, field: DateField, half_days: bool) -> (
 }
 
 /// A day after the end of its month is the last day of it.
-priv fn DateFields.with_real_day(f: DateFields) -> DateFields {
+fn DateFields.with_real_day(f: DateFields) -> DateFields {
     let (_, last) = f.limits(.Day, false)
     if f.day is .Some(d) && d > last { DateFields { day: .Some(last), ..f } } else { f }
 }
 
+/// The day after a person wrote all of a part. February 29 waits for the year, and a day waits for
+/// the month and the year after it.
+priv fn DateFields.after(f: DateFields, field: DateField) -> DateFields {
+    let waits = match field { .Year => false, .Month => f.day == .Some(29), _ => true }
+    if waits { f } else { f.with_real_day() }
+}
+
+/// Whether the date has all its parts, but its month does not have the day.
+fn DateFields.has_false_day(f: DateFields) -> bool { f.year is .Some(_) && f.month is .Some(_) && f.with_real_day() != f }
+
 /// A digit adds to the ones before it, or starts again when the number is too large. The digits are
 /// nothing when no other one can come, as after 4 in a month.
 priv fn DateFields.type_digit(f: DateFields, typed: Option<TypedDigits>, field: DateField, digit: u64, half_days: bool) -> (DateFields, Option<TypedDigits>) {
-    let (min, max) = f.limits(field, half_days)
+    let (min, max) = if field is .Day { (1u64, 31u64) } else { f.limits(field, half_days) }
     let most: u64 = if field is .Year { 4 } else { 2 }
     let now = TypedDigits { field, number: digit, count: 1 }
     if typed is .Some(d) && d.field == field && d.count < most && d.number * 10 + digit <= max { now = TypedDigits { field, number: d.number * 10 + digit, count: d.count + 1 } }
     let done = now.count >= most || now.number * 10 > max
     let next = f.with(field, if now.number >= min && now.number <= max { .Some(now.number) } else { .None })
-    // The years 2, 20 and 202 have no February 29, but 2028 has it.
-    if !(field is .Year) || done { next = next.with_real_day() }
-    (next, if done { .None } else { .Some(now) })
+    if done { (next.after(field), .None) } else { (next, .Some(now)) }
 }
 
 /// Goes around at the ends of the part, and the others stay. An empty part starts at today, or at
 /// one end of the day.
 priv fn DateFields.step(f: DateFields, field: DateField, by: i64, half_days: bool, now: DateTime) -> DateFields {
     let (min, max) = f.limits(field, half_days)
-    let to = if f.get(field) is .Some(n) { min + std.i64.rem_floor(n.to_i64() - min.to_i64() + by, (max - min + 1).to_i64()).to_u64() } else {
+    let to = if f.get(field) is .Some(n) { min + std.i64.rem_floor(std.num.min(n, if by > 0 { max } else { max + 1 }).to_i64() - min.to_i64() + by, (max - min + 1).to_i64()).to_u64() } else {
         match field { .Year => now.date.year, .Month => now.date.month, .Day => std.num.min(now.date.day, max), _ => if by > 0 { min } else { max } }
     }
     f.with(field, .Some(to)).with_real_day()

@@ -292,7 +292,7 @@ Paths are from `packages/core/src` of the original. "No counterpart" gives the r
 | `components/calendar/calendar-model.ts` | `calendar_model.blood`: `DateMatch`, `DateSpan`, `DateRangeRules`, `DateRangePick`, `calendar_key`, `month_to_show`, `CalendarGrid`, `months_span`, `toggle_date`. |
 | `calendar-model.ts`: `normalizeValue`, `selectedDates`, `isISOMonth` | No counterpart: the types do not permit a value with a wrong form. A month is the date of its first day. |
 | `components/date-input/date-input-model.ts` | `date_segments.blood`: `SegmentShape`, `DateValue`, `DateFields`, `DateSegment`, `DateSegments.parts`. |
-| `components/date-input/date-input-api.ts`: text, Backspace, paste, focus from part to part | `date_segments.blood`: `DateSegments.hear`, `date_segment_key`. |
+| `components/date-input/date-input-api.ts`: text, Backspace, paste, focus from part to part | `date_segments.blood`: `DateSegments.hear`, `date_segment_key`. Different: a person can write each day up to 31 over an old date. The day waits, and the value stays, until the month, the year or the date is complete. The original changes the day at once to the month of the old date, thus `31/12/2026` over `15/11/2026` gives a different date. |
 | `date-input-api.ts`: `problemOf` | `DateValue.problem` and `DateSegments.is_partial`. The days that nobody can select are `is_date_in`. |
 | `components/otp-input/otp-input-model.ts` | `otp_model.blood`: `OtpPattern`, `otp_code`, `otp_insert`, `otp_erase`, `otp_focus`, `otp_press`, `otp_key`, `otp_slots`. |
 | `otp-input-model.ts`: regular expression as a pattern | `OtpPattern.Only` with the characters. There are no regular expressions in the standard library. |
