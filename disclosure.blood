@@ -1,0 +1,10 @@
+/// A button that shows and hides a panel. The value is a `bool` of the application, and `Presence`
+/// keeps the panel on the screen while it closes.
+namespace behave
+
+/// Makes the open container, or the leaf just drawn, the button of a panel. `toggle` is the message
+/// that changes the value. When the panel closes with the focus in it, give the focus to the button.
+pub fn on_disclosure<Msg>(mut v: ui.View<Msg>, label: str, open: bool, off: bool, move toggle: Msg) {
+    if !off { v.on_click(move toggle) }
+    v.describe((if open { ui.EXPANDED } else { 0 }) | (if off { ui.DISABLED } else { 0 }), label)
+}

@@ -1,0 +1,34 @@
+namespace behave
+
+test "a value has its place between the limits" {
+    // Act
+    let parts = [gauge_part(30.0, 0.0, 60.0), gauge_part(-5.0, 0.0, 60.0), gauge_part(90.0, 0.0, 60.0), gauge_part(15.0, 10.0, 20.0)]
+    // Assert
+    assert parts == [0.5, 0.0, 1.0, 0.5]
+}
+
+test "a largest value below the smallest is the smallest" {
+    // Act
+    let parts = [gauge_part(5.0, 10.0, 2.0), gauge_part(10.0, 10.0, 2.0)]
+    // Assert
+    assert parts == [0.0, 1.0]
+}
+
+priv fn gauge_draw(s: Option<f32>, mut v: ui.View<bool>) {
+    v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.rect("bar", ui.Box { w: .Fixed(100.0), h: .Fixed(4.0) })
+        on_gauge(mut v, "Copy", s, 0.0, 12.0, if s is .Some(_) { "3 of 12 files" } else { "" })
+    }
+}
+
+test "in the scene a screen reader hears the name and the text of a bar" {
+    // Arrange
+    let value: Option<f32> = .Some(3.0)
+    let scene = ui.Scene.open<bool>(64, 300.0, 200.0)
+    let shell = ui.FakeShell {}
+    // Act
+    let _ = scene.step_with(value, mut shell, ui.OutlineText {}, gauge_draw)
+    let says = scene.a11y.speak(ui.key("root").child("bar"))
+    // Assert
+    assert says.contains("Copy") && says.contains("3 of 12 files")
+}
