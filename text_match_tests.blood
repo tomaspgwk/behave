@@ -1,0 +1,99 @@
+namespace behave
+
+test "a folded text has no case and no accents, also for letters that Unicode does not take apart" {
+    // Arrange
+    let texts = ["Łódź", "Smørrebrød", "Crème Brûlée", "İstanbul", "Ångström", "ΑΒΓΆ", "Ёлка Йод", "Đorđe", "  Œuvre "]
+    // Act
+    let seen = [folded(t) for t in texts]
+    // Assert
+    assert seen == ["lodz", "smorrebrod", "creme brulee", "istanbul", "angstrom", "αβγα", "елка йод", "dorde", "œuvre"]
+}
+
+test "a match is the same range of the text, not of the folded one" {
+    // Arrange
+    let text = "Crème brûlée"
+    // Act
+    let ranges = match_ranges(text, "brule", .Contains)
+    let pieces = match_pieces(text, ranges)
+    // Assert
+    assert pieces == [MatchPiece { text: "Crème ", hit: false }, MatchPiece { text: "brûlé", hit: true }, MatchPiece { text: "e", hit: false }]
+}
+
+test "a start is after the space at the front of a text" {
+    // Arrange, Act
+    let seen = [match_ranges("Apple", "ap", .Starts), match_ranges("\n  Apple", "ap", .Starts), match_ranges("Pineapple", "ap", .Starts)]
+    // Assert
+    assert seen == [[MatchRange { start: 0, end: 2 }], [MatchRange { start: 3, end: 5 }], []]
+}
+
+test "a fuzzy query prefers the start of a word, then marks each letter, and joins the neighbors" {
+    // Arrange, Act
+    let seen = [match_ranges("Git push", "pu", .Fuzzy), match_ranges("Git push", "gp", .Fuzzy), match_ranges("Git push", "gits", .Fuzzy), match_ranges("Calendar", "xyz", .Fuzzy), match_ranges("x😀ya", "😀a", .Fuzzy)]
+    // Assert
+    assert seen == [
+        [MatchRange { start: 4, end: 6 }], [MatchRange { start: 0, end: 1 }, MatchRange { start: 4, end: 5 }], [MatchRange { start: 0, end: 3 }, MatchRange { start: 6, end: 7 }], [],
+        [MatchRange { start: 1, end: 5 }, MatchRange { start: 6, end: 7 }],
+    ]
+}
+
+test "no query and no match leave the text in one piece" {
+    // Arrange, Act
+    let ranges = match_ranges("Apple", "  ", .Contains)
+    let pieces = match_pieces("Apple", ranges)
+    // Assert
+    assert ranges.is_empty() && pieces == [MatchPiece { text: "Apple", hit: false }]
+}
+
+test "the order of the scores is the same text, a start, a word, a part, and the letters" {
+    // Arrange
+    let scores = [fuzzy_score(t, "set") for t in ["Set", "Settings", "Set of settings and more", "Reset set", "Reset", "s-e-t", "s1e1t", "Tes"]]
+    // Act
+    let sorted = true
+    for i in 1..scores.len() { sorted = sorted && scores[i - 1] > scores[i] }
+    // Assert
+    assert sorted && scores[0] == 1.0 && scores[7] == 0.0
+}
+
+test "the score and the ranges of a fuzzy query agree" {
+    verify.property(seed: 3, trials: 400) { mut t =>
+        // Arrange
+        let letters = ["a", "b", "É", " ", "-"]
+        let text: str = ""
+        let query: str = ""
+        for _ in 0..t.uint_span(1, 8) { text.push(letters[t.pick(5)]) }
+        for _ in 0..t.uint_span(1, 3) { query.push(letters[t.pick(3)]) }
+        // Act
+        let ranges = match_ranges(text, query, .Fuzzy)
+        let whole: str = ""
+        for p in match_pieces(text, ranges) { whole.push(p.text) }
+        // Assert
+        (fuzzy_score(text, query) > 0.0) == !ranges.is_empty() && whole == text
+    }
+}
+
+test "a filter keeps the entries that match in their order, and a word that is not in the text also finds one" {
+    // Arrange
+    let all = entries_of(["Apple", "Pro", "Pineapple", "Banana"])
+    let more = MatchMore { words: [[], ["team"], [], []] }
+    // Act
+    let seen = [match_entries(all, "app", .Contains, more), match_entries(all, "app", .Starts, more), match_entries(all, "TEAM", .Contains, more), match_entries(all, " ", .Fuzzy, more)]
+    // Assert
+    assert seen == [[0u64, 2u64], [0u64], [1u64], [0u64, 1u64, 2u64, 3u64]]
+}
+
+test "a fuzzy filter puts the best entry first, in its group and with its group" {
+    // Arrange
+    let all = entries_of(["Calendar", "Search Emoji", "Reset", "Profile", "Settings"])
+    // Act
+    let flat = match_entries(all, "se", .Fuzzy, MatchMore {})
+    let grouped = match_entries(all, "se", .Fuzzy, MatchMore { groups: [1, 1, 2, 2, 2] })
+    // Assert
+    assert flat == [4u64, 1u64, 2u64] && grouped == [4u64, 2u64, 1u64]
+}
+
+test "the application can rank with its own scores, and a zero hides an entry" {
+    // Arrange, Act
+    let seen = [ranked([0.0, 1.0, 2.0], []), ranked([1.0, 1.0, 2.0, 1.0], [0, 0, 0, 0]), ranked([], [])]
+    // Assert
+    assert seen == [[2u64, 1u64], [2u64, 0u64, 1u64, 3u64], []]
+}
