@@ -1,0 +1,314 @@
+namespace behave
+
+/// A side of at least 200 points that folds, the main part, and another side.
+priv fn panes_two() -> PanesRules { PanesRules { panes: [Pane { start: .Some(.Part(0.3)), min: .Part(0.2), folds: true }, Pane {}], space: 1000.0 } }
+
+priv fn panes_are(s: Panes, want: [f32]) -> bool { same_sizes(s.sizes, [w / 100.0 for w in want]) }
+
+test "the panes start at their sizes, or at the saved ones when they are for these panes" {
+    // Act
+    let start = panes_two().panes_of(.None)
+    let saved = panes_two().panes_of(.Some([0.4, 0.6]))
+    let other = panes_two().panes_of(.Some([0.2, 0.3, 0.5]))
+    // Assert
+    assert panes_are(start, [30.0, 70.0]) && panes_are(saved, [40.0, 60.0]) && panes_are(other, [30.0, 70.0]) && start.shown(0, panes_two()) == 300.0
+}
+
+test "the hand moves an edge, and the answer to keep comes one time" {
+    // Arrange
+    let r = panes_two()
+    let s = r.panes_of(.None)
+    // Act
+    let done = [s.hear(e, r) for e in [PanesEvent.Grab { edge: 0, at: 500.0 }, .Pull(550.0), .Pull(550.0), .Pull(600.0), .Drop, .Drop]]
+    // Assert
+    assert done == [PanesDone.Nothing, .Moved, .Nothing, .Moved, .Keep, .Nothing] && panes_are(s, [40.0, 60.0])
+}
+
+test "a cancel puts the sizes back, and a pane that folded opens on the way back" {
+    // Arrange
+    let r = panes_two()
+    let s = r.panes_of(.None)
+    let _ = s.hear(.Grab { edge: 0, at: 300.0 }, r)
+    // Act
+    let _ = s.hear(.Pull(50.0), r)
+    let folded = s.is_folded(0, r)
+    let _ = s.hear(.Pull(250.0), r)
+    let opened = panes_are(s, [25.0, 75.0])
+    let done = s.hear(.Cancel, r)
+    // Assert
+    assert folded && opened && done is .Nothing && panes_are(s, [30.0, 70.0])
+}
+
+test "in a text from the right, the hand and the arrows go the other way" {
+    // Arrange
+    let r = PanesRules { rtl: true, ..panes_two() }
+    let s = r.panes_of(.None)
+    // Act
+    for e in [PanesEvent.Grab { edge: 0, at: 700.0 }, .Pull(600.0), .Drop] { let _ = s.hear(e, r) }
+    // Assert
+    assert panes_are(s, [40.0, 60.0])
+}
+
+test "the keys move an edge, and the end of them is one change" {
+    // Arrange
+    let r = panes_two()
+    let s = r.panes_of(.None)
+    // Act
+    let done = [s.hear(e, r) for e in [PanesEvent.Step { edge: 0, by: 0.01 }, .Step { edge: 0, by: 0.1 }, .KeyUp, .KeyUp]]
+    let steps = panes_are(s, [41.0, 59.0])
+    let _ = s.hear(.Limit { edge: 0, last: true }, r)
+    let last = panes_are(s, [100.0, 0.0])
+    let _ = s.hear(.Limit { edge: 0, last: false }, r)
+    // Assert
+    assert done == [PanesDone.Moved, .Moved, .Keep, .Nothing] && steps && last && panes_are(s, [0.0, 100.0])
+}
+
+test "a folded pane opens at the size that it had" {
+    // Arrange
+    let r = panes_two()
+    let s = r.panes_of(.None)
+    let _ = s.hear(.Size { pane: 0, to: .Points(400.0) }, r)
+    // Act
+    let folds = s.hear(.Fold(0), r)
+    let folded = panes_are(s, [0.0, 100.0]) && s.is_folded(0, r)
+    let again = s.hear(.FoldPane { pane: 0, on: true }, r)
+    let opens = s.hear(.FoldPane { pane: 0, on: false }, r)
+    // Assert
+    assert folds is .Keep && folded && again is .Nothing && opens is .Keep && panes_are(s, [40.0, 60.0])
+}
+
+test "a pane that the hand folded opens at the size before the hand" {
+    // Arrange
+    let r = panes_two()
+    let s = r.panes_of(.None)
+    for e in [PanesEvent.Grab { edge: 0, at: 300.0 }, .Pull(220.0), .Pull(20.0), .Drop] { let _ = s.hear(e, r) }
+    // Act
+    let _ = s.hear(.Reset(0), r)
+    // Assert
+    assert panes_are(s, [30.0, 70.0])
+}
+
+test "a double click puts an edge back where it started" {
+    // Arrange
+    let r = PanesRules { panes: [Pane { start: .Some(.Part(0.3)) }, Pane { start: .Some(.Part(0.3)) }, Pane {}], space: 1000.0 }
+    let s = r.panes_of(.None)
+    let _ = s.hear(.Set([0.1, 0.4, 0.5]), r)
+    // Act
+    let _ = s.hear(.Reset(0), r)
+    let first = panes_are(s, [30.0, 20.0, 50.0])
+    let _ = s.hear(.Reset(1), r)
+    // Assert
+    assert first && panes_are(s, [30.0, 30.0, 40.0])
+}
+
+test "limits in points hold when the space changes, also below the hand" {
+    // Arrange
+    let r = PanesRules { panes: [Pane { start: .Some(.Part(0.3)), min: .Points(300.0) }, Pane {}], space: 1000.0 }
+    let small = PanesRules { space: 600.0, ..r.clone_of() }
+    let (s, hand) = (r.panes_of(.None), r.panes_of(.None))
+    // Act
+    let done = s.hear(.Fit, small)
+    let _ = hand.hear(.Grab { edge: 0, at: 300.0 }, r)
+    let waits = hand.hear(.Fit, small)
+    let keeps = hand.hear(.Drop, small)
+    // Assert
+    assert done is .Moved && panes_are(s, [50.0, 50.0]) && waits is .Nothing && keeps is .Keep && panes_are(hand, [50.0, 50.0])
+}
+
+priv fn PanesRules.clone_of(r: PanesRules) -> PanesRules { PanesRules { panes: r.panes.clone(), space: r.space, off: r.off.clone(), down: r.down, rtl: r.rtl, step: r.step, far: r.far } }
+
+test "an edge that is off does not move for the user, and does for the application" {
+    // Arrange
+    let r = PanesRules { off: [0], ..panes_two() }
+    let s = r.panes_of(.None)
+    // Act
+    let user = [s.hear(e, r) for e in [PanesEvent.Grab { edge: 0, at: 0.0 }, .Pull(90.0), .Step { edge: 0, by: 0.1 }, .Fold(0), .Reset(0)]]
+    let done = s.hear(.Size { pane: 1, to: .Part(0.5) }, r)
+    // Assert
+    assert user == [PanesDone.Nothing, .Nothing, .Nothing, .Nothing, .Nothing] && done is .Keep && panes_are(s, [50.0, 50.0])
+}
+
+test "panes that come and go keep the sizes of the others" {
+    // Arrange
+    let r = panes_two()
+    let s = r.panes_of(.None)
+    let more = PanesRules { panes: [r.panes[0], r.panes[1], Pane { start: .Some(.Part(0.2)) }], space: 1000.0 }
+    let _ = s.hear(.Set([0.25, 0.75]), r)
+    // Act
+    s.relist(more) { i => if i < 2 { .Some(i) } else { .None } }
+    let three = panes_are(s, [20.0, 60.0, 20.0])
+    s.relist(r) { i => .Some(i) }
+    // Assert
+    assert three && panes_are(s, [25.0, 75.0])
+}
+
+// Every order of the hand, of the keys and of the space
+
+@derive(Eq, std.Show, Copy)
+priv enum PanesAct { Grab { edge: u64 }, Pull { at: u64 }, Drop, Cancel, Step { edge: u64, on: bool }, KeyUp, Fold { edge: u64 }, Reset { edge: u64 }, Space { small: bool } }
+
+@derive(Eq, std.Show)
+priv struct PanesWorld { s: Panes, small: bool, before: Vec<f32>, left: u64, wrong: str }
+
+impl std.Hash for PanesWorld { fn hash(v: Self) -> u64 { shown_hash(v) } }
+
+priv struct PanesModel { turns: u64 = 5, no_fit: bool = false, no_back: bool = false }
+
+impl verify.Named<PanesAct> for PanesModel { fn action_name(_m: Self, a: PanesAct) -> str { std.text.show(a) } }
+
+priv fn panes_model(small: bool) -> PanesRules { PanesRules { panes: [Pane { start: .Some(.Points(200.0)), min: .Points(150.0), folds: true }, Pane { min: .Points(100.0) }, Pane { start: .Some(.Points(200.0)), min: .Points(100.0), max: .Points(500.0) }], space: if small { 500.0 } else { 1000.0 }, step: 0.1 } }
+
+impl verify.Model<PanesWorld, PanesAct> for PanesModel {
+    fn init(m: Self, mut out: Vec<PanesWorld>) { out.push(PanesWorld { s: panes_model(false).panes_of(.None), small: false, before: [], left: m.turns, wrong: "" }) }
+
+    fn actions(_m: Self, w: PanesWorld, mut out: Vec<PanesAct>) {
+        if w.left == 0 { return }
+        if w.s.held is .Some(_) {
+            for at in [0u64, 300, 900] { out.push(.Pull(at)) }
+            out.push(.Drop)
+            out.push(.Cancel)
+        } else {
+            for edge in [0u64, 1] {
+                for a in [PanesAct.Grab(edge), .Step { edge, on: true }, .Step { edge, on: false }, .Fold(edge), .Reset(edge)] { out.push(a) }
+            }
+        }
+        if w.s.keyed is .Some(_) { out.push(.KeyUp) }
+        out.push(.Space(!w.small))
+    }
+
+    fn step(m: Self, old: PanesWorld, act: PanesAct) -> Option<PanesWorld> {
+        let w = PanesWorld { left: old.left - 1, wrong: "", ..old.clone() }
+        if act is .Space(small) { w.small = small }
+        if act is .Grab(_) { w.before = old.s.sizes.clone() }
+        let r = panes_model(w.small)
+        let event: PanesEvent = match act {
+            .Grab(edge) => .Grab { edge, at: 300.0 }
+            .Pull(at) => .Pull(at.to_f32())
+            .Drop => .Drop
+            .Cancel => .Cancel
+            .Step { edge, on } => .Step { edge, by: if on { 0.1 } else { -0.1 } }
+            .KeyUp => .KeyUp
+            .Fold(edge) => .Fold(edge)
+            .Reset(edge) => .Reset(edge)
+            .Space(_) => .Fit
+        }
+        let done = if m.no_fit && act is .Space(_) { PanesDone.Nothing } else if m.no_back && act is .Cancel { w.s.hear(.Drop, r) } else { w.s.hear(event, r) }
+        if done is .Nothing && !same_sizes(old.s.sizes, w.s.sizes) && !(act is .Cancel | .Drop && same_sizes(w.s.sizes, w.before)) { w.wrong = "the_answer_says_each_change" }
+        if act is .Cancel && !same_sizes(w.s.sizes, panes_fit(w.before, r.limits())) { w.wrong = "a_cancel_puts_the_sizes_back" }
+        if act is .Drop | .Cancel { w.before = [] }
+        .Some(w)
+    }
+
+    fn check(_m: Self, w: PanesWorld, mut out: Vec<verify.FailureId>) {
+        must(w.wrong.is_empty(), w.wrong, mut out)
+        must(std.f32.abs(pane_sum(w.s.sizes) - 1.0) < 0.001, "the_panes_fill_the_space", mut out)
+        let limits = panes_model(w.small).limits()
+        if w.s.held is .Some(_) { return }
+        for i in 0..3u64 { must(limits[i].permits(w.s.sizes[i]), "each_pane_is_in_its_limits", mut out) }
+    }
+}
+
+test "model: no order of the hand, of the keys and of the space breaks a limit" {
+    let space = verify.spec<PanesModel, PanesWorld, PanesAct>(PanesModel {}).explore(.{ name: "panes", deadlock: false })
+    assert space.states_len() > 1000
+}
+
+test "model: the check finds panes that do not follow the space" {
+    let proof = verify.spec<PanesModel, PanesWorld, PanesAct>(PanesModel { turns: 3, no_fit: true }).try_explore(.{ name: "panes", deadlock: false }).verdict
+    verify.breaks("does_not_follow_the_space", proof, op: .Some("state")).assert_caught()
+}
+
+test "model: the check finds a cancel that keeps the sizes" {
+    let proof = verify.spec<PanesModel, PanesWorld, PanesAct>(PanesModel { turns: 4, no_back: true }).try_explore(.{ name: "panes", deadlock: false }).verdict
+    verify.breaks("keeps_the_sizes", proof, op: .Some("state")).assert_caught()
+}
+
+// The scene
+
+priv struct PanesApp { s: Panes, down: bool = false, keeps: u64 = 0 }
+
+@derive(Eq, std.Show)
+priv enum PanesMsg { Panes { event: PanesEvent } }
+
+/// Three panes in 780 points, with two edges of 10 points.
+priv fn PanesApp.rules(a: PanesApp) -> PanesRules { PanesRules { panes: [Pane { start: .Some(.Points(200.0)), min: .Points(100.0) }, Pane { min: .Points(100.0) }, Pane { start: .Some(.Points(200.0)) }], space: if a.down { 580.0 } else { 780.0 }, down: a.down } }
+
+impl ui.App<PanesMsg> for PanesApp {
+    fn draw(a: Self, mut v: ui.View<PanesMsg>) {
+        let r = a.rules()
+        let at = 0.0f32
+        v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            for i in 0..3u64 {
+                at += a.s.shown(i, r)
+                if i == 2 { break }
+                let area = if a.down { Area { x: 0.0, y: at, w: 800.0, h: 10.0 } } else { Area { x: at, y: 0.0, w: 10.0, h: 600.0 } }
+                float_at(mut v, "edge$i", area) { mut v =>
+                    v.rect("line", ui.Box { w: .Fill, h: .Fill })
+                    on_pane_edge(mut v, a.s, i, r, "Size") { move e => .Panes(e) }
+                }
+                at += 10.0
+            }
+        }
+    }
+
+    fn on(mut a: Self, m: PanesMsg, mut _cmds: ui.Cmds<PanesMsg>) {
+        let r = a.rules()
+        match m { .Panes(event) => if a.s.hear(event, r) is .Keep { a.keeps += 1 } }
+    }
+}
+
+priv fn panes_stage(down: bool) -> HandStage<PanesApp, PanesMsg> {
+    let app = PanesApp { s: Panes {}, down }
+    app.s = app.rules().panes_of(.None)
+    hand_stage<PanesApp, PanesMsg>(move app)
+}
+
+priv fn PanesApp.points(a: PanesApp) -> Vec<f32> { [std.f32.round(a.s.shown(i, a.rules())) for i in 0..3u64] }
+
+test "in the scene the hand moves an edge, and the pane after it passes the rest on" {
+    // Arrange
+    let d = panes_stage(false)
+    // Act
+    d.down(205.0, 300.0)
+    d.pull(255.0, 300.0)
+    let near = d.app.points()
+    d.pull(555.0, 300.0)
+    let far = d.app.points()
+    d.up(555.0, 300.0)
+    // Assert
+    assert near == [250.0, 330.0, 200.0] && far == [550.0, 100.0, 130.0] && d.app.keeps == 1
+}
+
+test "in the scene Escape puts the sizes back, and a double click puts the edge at its start" {
+    // Arrange
+    let d = panes_stage(false)
+    // Act
+    d.down(205.0, 300.0)
+    d.pull(305.0, 300.0)
+    d.key(.Escape)
+    d.up(305.0, 300.0)
+    let back = d.app.points()
+    d.down(205.0, 300.0)
+    d.pull(305.0, 300.0)
+    d.up(305.0, 300.0)
+    d.down(305.0, 300.0)
+    d.up(305.0, 300.0)
+    d.down(305.0, 300.0)
+    d.up(305.0, 300.0)
+    // Assert
+    assert back == [200.0, 380.0, 200.0] && d.app.points() == [200.0, 380.0, 200.0]
+}
+
+test "in the scene the arrows along the group move the edge that has the focus" {
+    // Arrange
+    let d = panes_stage(true)
+    // Act
+    d.focus(ui.key("root").child("edge0").child("at").child("line"))
+    d.key(.Right)
+    let across = d.app.points()
+    d.key(.Down, ui.Mods { shift: true })
+    let along = d.app.points()
+    d.key(.Home)
+    // Assert
+    assert across == [200.0, 180.0, 200.0] && along == [258.0, 122.0, 200.0] && d.app.points() == [100.0, 280.0, 200.0]
+}

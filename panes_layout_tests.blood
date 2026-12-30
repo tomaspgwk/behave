@@ -1,0 +1,143 @@
+namespace behave
+
+/// The tests write the sizes in parts of 100.
+priv fn of_100(sizes: [f32]) -> Vec<f32> { [s / 100.0 for s in sizes] }
+priv fn is_100(sizes: [f32], want: [f32]) -> bool { same_sizes(sizes, of_100(want)) }
+
+priv fn pane_limit(min: f32, max: f32) -> PaneLimit { PaneLimit { min: min / 100.0, max: max / 100.0 } }
+priv fn pane_folds(min: f32) -> PaneLimit { PaneLimit { min: min / 100.0, folds: true } }
+priv fn pane_start(size: f32) -> PaneLimit { PaneLimit { start: .Some(size / 100.0) } }
+priv fn pane_free() -> PaneLimit { PaneLimit {} }
+
+priv fn moved_100(sizes: [f32], limits: [PaneLimit], edge: u64, by: f32, off: [u64]) -> Vec<f32> { panes_move(of_100(sizes), limits, edge, by / 100.0, off, 0.5) }
+
+test "a size in points is a part of the space, and the limits do not cross" {
+    // Arrange
+    let p = Pane { start: .Some(.Points(250.0)), min: .Points(300.0), max: .Part(0.2), folds: true, folded: .Points(400.0) }
+    // Act
+    let l = p.limit(1000.0)
+    // Assert
+    assert l == PaneLimit { min: 0.3, max: 0.3, folds: true, folded: 0.3, start: .Some(0.25) } && PaneSize.Points(50.0).part(0.0) == 0.0
+}
+
+test "the two panes of an edge give and take the same" {
+    // Act
+    let on = moved_100([30.0, 70.0], [pane_free(), pane_free()], 0, 10.0, [])
+    let back = moved_100([30.0, 70.0], [pane_free(), pane_free()], 0, -10.0, [])
+    let same = [moved_100([30.0, 70.0], [pane_limit(0.0, 30.0), pane_free()], 0, 10.0, []), moved_100([30.0, 70.0], [pane_free(), pane_free()], 1, 10.0, [])]
+    // Assert
+    assert is_100(on, [40.0, 60.0]) && is_100(back, [20.0, 80.0]) && is_100(same[0], [30.0, 70.0]) && is_100(same[1], [30.0, 70.0])
+}
+
+test "a pane at its minimum passes the rest to the next one, up to an edge that is off" {
+    // Arrange
+    let limits = [pane_free(), pane_limit(20.0, 100.0), pane_free(), pane_limit(10.0, 100.0)]
+    let sizes = [20.0f32, 30.0, 30.0, 20.0]
+    // Act
+    let all = moved_100(sizes, limits, 0, 30.0, [])
+    let stops = moved_100(sizes, limits, 0, 30.0, [1])
+    let back = moved_100(sizes, limits, 2, -40.0, [1])
+    let none = moved_100([20.0, 30.0, 0.0, 50.0], limits, 2, -5.0, [1])
+    // Assert
+    assert is_100(all, [50.0, 20.0, 10.0, 20.0]) && is_100(stops, [30.0, 20.0, 30.0, 20.0]) && is_100(back, [20.0, 30.0, 0.0, 50.0]) && is_100(none, [20.0, 30.0, 0.0, 50.0])
+}
+
+test "a pane folds after half of the way, and opens at its minimum" {
+    // Arrange
+    let limits = [pane_folds(20.0), pane_free()]
+    // Act
+    let ways = [moved_100([30.0, 70.0], limits, 0, -15.0, []), moved_100([30.0, 70.0], limits, 0, -21.0, []), moved_100([0.0, 100.0], limits, 0, 5.0, []), moved_100([0.0, 100.0], limits, 0, 12.0, [])]
+    let keys = [panes_move(of_100([20.0, 80.0]), limits, 0, -0.01, [], 1.0), panes_move(of_100([0.0, 100.0]), limits, 0, 0.01, [], 1.0)]
+    // Assert
+    assert is_100(ways[0], [20.0, 80.0]) && is_100(ways[1], [0.0, 100.0]) && is_100(ways[2], [0.0, 100.0]) && is_100(ways[3], [20.0, 80.0])
+    assert is_100(keys[0], [0.0, 100.0]) && is_100(keys[1], [20.0, 80.0])
+}
+
+test "a pane does not fold or open when the others cannot take or give its space" {
+    // Act
+    let folds = moved_100([30.0, 70.0], [pane_folds(20.0), pane_limit(0.0, 75.0)], 0, -25.0, [])
+    let opens = moved_100([0.0, 100.0], [pane_folds(30.0), pane_limit(80.0, 100.0)], 0, 40.0, [])
+    // Assert
+    assert is_100(folds, [25.0, 75.0]) && is_100(opens, [0.0, 100.0])
+}
+
+test "the bounds of an edge are as far as the panes permit" {
+    // Arrange
+    let folds = PaneLimit { max: 0.6, ..pane_folds(10.0) }
+    let three = [pane_free(), pane_limit(20.0, 100.0), pane_free()]
+    // Act
+    let one = pane_bounds(of_100([30.0, 70.0]), [folds, pane_limit(30.0, 100.0)], 0, [])
+    let two = pane_bounds(of_100([30.0, 70.0]), [pane_limit(10.0, 100.0), pane_limit(50.0, 100.0)], 0, [])
+    let locked = pane_bounds(of_100([20.0, 30.0, 50.0]), three, 0, [1])
+    let free = pane_bounds(of_100([20.0, 30.0, 50.0]), three, 0, [])
+    // Assert
+    assert is_100([one.0, one.1], [0.0, 60.0]) && is_100([two.0, two.1], [10.0, 50.0]) && is_100([locked.0, locked.1], [0.0, 30.0]) && is_100([free.0, free.1], [0.0, 80.0])
+}
+
+test "sizes that do not fill the space, or are out of their limits, fit" {
+    // Act
+    let scaled = panes_fit([1.0, 3.0], [pane_free(), pane_free()])
+    let low = panes_fit(of_100([10.0, 90.0]), [pane_limit(20.0, 100.0), pane_free()])
+    let high = panes_fit(of_100([50.0, 50.0]), [pane_limit(0.0, 30.0), pane_free()])
+    // Assert
+    assert is_100(scaled, [25.0, 75.0]) && is_100(low, [20.0, 80.0]) && is_100(high, [30.0, 70.0])
+}
+
+test "a folded pane stays folded, but opens for space that nobody else can take" {
+    // Act
+    let stays = panes_fit(of_100([0.0, 50.0, 50.0]), [pane_folds(20.0), pane_free(), pane_free()])
+    let full = panes_fit(of_100([100.0, 0.0]), [pane_limit(0.0, 90.0), pane_folds(35.0)])
+    let opens = panes_fit(of_100([100.0, 0.0]), [pane_limit(0.0, 66.7), pane_folds(20.0)])
+    // Assert
+    assert is_100(stays, [0.0, 50.0, 50.0]) && is_100(full, [100.0, 0.0]) && is_100(opens, [66.7, 33.3])
+}
+
+test "panes without a start share what is left, and the ones that stay keep their proportion" {
+    // Arrange
+    // Act
+    let shared = panes_start([pane_start(40.0), pane_free(), pane_free()])
+    let more = panes_carry([.Some(0.25), .Some(0.75), .None], [pane_free(), pane_free(), pane_start(20.0)])
+    let less = panes_carry([.Some(0.2), .Some(0.6)], [pane_free(), pane_free()])
+    let new = panes_carry([.None, .None], [pane_start(30.0), pane_free()])
+    // Assert
+    assert is_100(shared, [40.0, 30.0, 30.0]) && is_100(more, [20.0, 60.0, 20.0]) && is_100(less, [25.0, 75.0]) && is_100(new, [30.0, 70.0])
+}
+
+test "a pane takes a size by the edge after it, and the last one by the edge before it" {
+    // Arrange
+    let limits = [pane_free(), pane_free(), pane_free()]
+    let sizes = of_100([30.0, 40.0, 30.0])
+    // Act
+    let first = pane_resized(sizes, limits, 0, 0.2, [], 0.5)
+    let last = pane_resized(sizes, limits, 2, 0.4, [], 0.5)
+    // Assert
+    assert is_100(first, [20.0, 50.0, 30.0]) && is_100(last, [30.0, 30.0, 40.0])
+}
+
+test "Enter folds the pane before an edge, or the one after when only that one folds" {
+    // Act
+    let folds = [pane_to_fold([pane_folds(9.0), pane_folds(9.0)], 0), pane_to_fold([pane_free(), pane_folds(9.0)], 0), pane_to_fold([pane_free(), pane_free()], 0)]
+    // Assert
+    assert folds == [Option.Some(0u64), .Some(1u64), .None]
+}
+
+test "property: a movement keeps the space full and each pane in its limits" {
+    verify.property(seed: 11, trials: 500) { mut t =>
+        // Arrange
+        let n = t.uint_span(2, 7)
+        let limits: Vec<PaneLimit> = []
+        for _ in 0..n {
+            let min = t.uint_span(0, 14).to_f32()
+            let folds = t.uint_span(0, 2) == 0
+            limits.push(PaneLimit { min: min / 100.0, max: std.f32.min(1.0, (min + t.uint_span(20, 99).to_f32()) / 100.0), folds, folded: if folds { min / 200.0 } else { 0.0 } })
+        }
+        let sizes = panes_fit([t.uint_span(1, 100).to_f32() for _ in 0..n], limits)
+        let off: Vec<u64> = [i for i in 0..n if t.uint_span(0, 4) == 0]
+        // Act
+        let next = panes_move(sizes, limits, t.uint_span(0, n - 2), (t.uint_span(0, 200).to_f32() - 100.0) / 100.0, off, 0.5)
+        // Assert
+        let good = std.f32.abs(pane_sum(next) - 1.0) < 0.001
+        for i in 0..n { good = good && (limits[i].permits(next[i]) || !limits[i].permits(sizes[i])) }
+        good
+    }
+}

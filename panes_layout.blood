@@ -1,0 +1,202 @@
+/// The sizes of panes in a line: their limits, what one gives when another grows, and how they fill
+/// the space. A size is a part of the space, thus the sizes of a group add up to 1.
+namespace behave
+
+/// A size as the application writes it.
+@derive(Eq, std.Show, Copy)
+pub enum PaneSize {
+    /// A part of the space, from 0 to 1.
+    Part { of: f32 }
+    Points { size: f32 }
+}
+
+@derive(Eq, std.Show, Copy)
+pub struct Pane {
+    /// Without it, the panes share what is left.
+    pub start: Option<PaneSize> = .None
+    pub min: PaneSize = .Part { of: 0.0 }
+    pub max: PaneSize = .Part { of: 1.0 }
+    /// It can go below its minimum, to `folded`.
+    pub folds: bool = false
+    pub folded: PaneSize = .Part { of: 0.0 }
+}
+
+/// The limits of a pane in the present space.
+@derive(Eq, std.Show, Copy)
+pub struct PaneLimit { pub min: f32 = 0.0, pub max: f32 = 1.0, pub folds: bool = false, pub folded: f32 = 0.0, pub start: Option<f32> = .None }
+
+/// Sizes that are nearer than this are the same.
+priv const PANE_NEAR: f32 = 0.00001
+
+pub fn PaneSize.part(p: PaneSize, space: f32) -> f32 { ui.clamp01(match p { .Part(of) => of, .Points(size) => if space > 0.0 { size / space } else { 0.0 } }) }
+
+pub fn Pane.limit(p: Pane, space: f32) -> PaneLimit {
+    let min = p.min.part(space)
+    PaneLimit {
+        min
+        max: std.f32.max(p.max.part(space), min)
+        folds: p.folds
+        folded: std.f32.min(p.folded.part(space), min)
+        start: if p.start is .Some(s) { .Some(s.part(space)) } else { .None }
+    }
+}
+
+pub fn PaneLimit.is_folded(p: PaneLimit, size: f32) -> bool { p.folds && size <= p.folded + PANE_NEAR && p.folded < p.min }
+
+/// The sizes at the start.
+pub fn panes_start(limits: [PaneLimit]) -> Vec<f32> {
+    let (given, free) = (0.0f32, 0u64)
+    for p in limits { if p.start is .Some(size) { given += size } else { free += 1 } }
+    let share = if free > 0 { std.f32.max(1.0 - given, 0.0) / free.to_f32() } else { 0.0 }
+    panes_fit([p.start ?? share for p in limits], limits)
+}
+
+/// Sizes that each pane permits and that add up to 1. A folded pane stays folded.
+pub fn panes_fit(sizes: [f32], limits: [PaneLimit]) -> Vec<f32> {
+    let total = pane_sum(sizes)
+    let scale: f32 = if total > PANE_NEAR && !same_size(total, 1.0) { 1.0 / total } else { 1.0 }
+    let next = [limits[i].settle(sizes[i] * scale, sizes[i] * scale, 0.5) for i in 0..sizes.len()]
+    let left = 1.0 - pane_sum(next)
+    for i in 0..next.len() {
+        if std.f32.abs(left) <= PANE_NEAR { return next }
+        if limits[i].is_folded(next[i]) { continue }
+        let change = if left > 0.0 { std.f32.min(left, limits[i].max - next[i]) } else { std.f32.max(left, limits[i].min - next[i]) }
+        next[i] += change
+        left -= change
+    }
+    if std.f32.abs(left) <= PANE_NEAR || next.is_empty() { return next }
+    // The rest goes to the last pane where it fits, which can open a folded one. When it fits in
+    // none, the last open one takes it.
+    let to = next.len() - 1
+    let fits = false
+    for i in 0..next.len() {
+        if limits[i].permits(next[i] + left) {
+            to = i
+            fits = true
+        }
+    }
+    if !fits { for i in 0..next.len() { if !limits[i].is_folded(next[i]) { to = i } } }
+    next[to] += left
+    next
+}
+
+/// The sizes after some panes came or went. `was` says the old size of each pane, or nothing for a
+/// new one. The ones that stay keep their proportion.
+pub fn panes_carry(was: [Option<f32>], limits: [PaneLimit]) -> Vec<f32> {
+    let (kept, fresh, n) = (0.0f32, 0.0f32, was.len())
+    let some = false
+    for i in 0..n {
+        if was[i] is .Some(size) {
+            kept += size
+            some = true
+        } else { fresh += limits[i].start ?? (1.0 / n.to_f32()) }
+    }
+    if !some { return panes_start(limits) }
+    let room = std.f32.max(1.0 - fresh, 0.0)
+    let sizes: Vec<f32> = []
+    for i in 0..n { sizes.push(if was[i] is .Some(size) { if kept > 0.0 { size / kept * room } else { 0.0 } } else { limits[i].start ?? (1.0 / n.to_f32()) }) }
+    panes_fit(sizes, limits)
+}
+
+/// The sizes after the edge between the panes `edge` and `edge + 1` moves by `by`. The pane that the
+/// edge leaves grows. The ones on the other side give their space, the nearest one first, up to an
+/// edge that is off. `soon` is the part of the way to its folded size at which a pane folds: a half
+/// for the hand, and all of it for a key.
+pub fn panes_move(sizes: [f32], limits: [PaneLimit], edge: u64, by: f32, off: [u64], soon: f32) -> Vec<f32> {
+    let same = sizes.to_vec()
+    if std.f32.abs(by) < PANE_NEAR || edge + 1 >= sizes.len() { return same }
+    let grows = if by > 0.0 { edge } else { edge + 1 }
+    let givers = pane_givers(sizes.len(), edge, by > 0.0, off)
+    let (start, limit) = (sizes[grows], limits[grows])
+    let room = limit.max - start
+    let most = 0.0f32
+    for i in givers { most += std.f32.max(sizes[i] - limits[i].least(), 0.0) }
+    let wanted = limit.settle(start + std.f32.min(std.f32.min(std.f32.abs(by), room), most), start, soon) - start
+    if wanted <= PANE_NEAR { return same }
+    let next = same.clone()
+    let given = 0.0f32
+    for i in givers {
+        let rest = wanted - given
+        if rest <= PANE_NEAR { break }
+        let to = std.f32.min(sizes[i], limits[i].settle(sizes[i] - rest, sizes[i], soon))
+        // The pane that folds gives more than the other one can take, thus it stops at its minimum.
+        if given + sizes[i] - to > room + PANE_NEAR { to = std.f32.min(sizes[i], std.f32.max(limits[i].min, sizes[i] - rest)) }
+        next[i] = to
+        given += sizes[i] - to
+    }
+    if given <= PANE_NEAR || !limit.permits(start + given) { return same }
+    next[grows] = start + given
+    next
+}
+
+/// The sizes with one pane at `to`, by the edge after it or the one before it: the one that gets
+/// nearer.
+pub fn pane_resized(sizes: [f32], limits: [PaneLimit], at: u64, to: f32, off: [u64], soon: f32) -> Vec<f32> {
+    let best = sizes.to_vec()
+    let ways: Vec<Vec<f32>> = []
+    if at + 1 < sizes.len() && !has_id(off, at) { ways.push(panes_move(sizes, limits, at, to - sizes[at], off, soon)) }
+    if at > 0 && !has_id(off, at - 1) { ways.push(panes_move(sizes, limits, at - 1, sizes[at] - to, off, soon)) }
+    for way in ways { if std.f32.abs(way[at] - to) < std.f32.abs(best[at] - to) - PANE_NEAR { best = way.clone() } }
+    best
+}
+
+/// The smallest and the largest size that the pane before an edge can have from here.
+pub fn pane_bounds(sizes: [f32], limits: [PaneLimit], edge: u64, off: [u64]) -> (f32, f32) {
+    let low = panes_move(sizes, limits, edge, limits[edge].least() - sizes[edge], off, 1.0)[edge]
+    let high = panes_move(sizes, limits, edge, limits[edge].max - sizes[edge], off, 1.0)[edge]
+    (low, high)
+}
+
+/// The pane that Enter and a double click on an edge fold: the one before it, or the one after it
+/// when only that one folds.
+pub fn pane_to_fold(limits: [PaneLimit], edge: u64) -> Option<u64> {
+    for i in [edge, edge + 1] { if i < limits.len() && limits[i].folds { return .Some(i) } }
+    .None
+}
+
+fn same_size(a: f32, b: f32) -> bool { std.f32.abs(a - b) < PANE_NEAR }
+
+fn same_sizes(a: [f32], b: [f32]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if !same_size(a[i], b[i]) { return false } }
+    true
+}
+
+fn pane_sum(sizes: [f32]) -> f32 {
+    let total = 0.0f32
+    for s in sizes { total += s }
+    total
+}
+
+/// The smallest size, which can be the folded one.
+fn PaneLimit.least(p: PaneLimit) -> f32 { if p.folds { p.folded } else { p.min } }
+
+fn PaneLimit.permits(p: PaneLimit, size: f32) -> bool { (size >= p.min - PANE_NEAR && size <= p.max + PANE_NEAR) || (p.folds && same_size(size, p.folded)) }
+
+/// The size that a pane takes for `to`. Between its minimum and its folded size, it goes to one of
+/// the two.
+priv fn PaneLimit.settle(p: PaneLimit, to: f32, now: f32, soon: f32) -> f32 {
+    if to >= p.min - PANE_NEAR { return std.f32.min(std.f32.max(to, p.min), p.max) }
+    if !p.folds { return p.min }
+    let way = p.min - p.folded
+    if now <= p.folded + PANE_NEAR { return if to > p.folded + way * (1.0 - soon) + PANE_NEAR { p.min } else { p.folded } }
+    if to < p.folded + way * soon - PANE_NEAR { p.folded } else { p.min }
+}
+
+/// The panes that give their space, from the edge outward.
+priv fn pane_givers(n: u64, edge: u64, on: bool, off: [u64]) -> Vec<u64> {
+    let givers: Vec<u64> = []
+    if on {
+        for i in edge + 1..n {
+            if i > edge + 1 && has_id(off, i - 1) { break }
+            givers.push(i)
+        }
+    } else {
+        for k in 0..edge + 1 {
+            let i = edge - k
+            if i < edge && has_id(off, i) { break }
+            givers.push(i)
+        }
+    }
+    givers
+}

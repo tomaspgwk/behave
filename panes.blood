@@ -1,0 +1,228 @@
+/// A group of panes whose edges the user moves. For one pane with one edge, see `split.blood`.
+namespace behave
+
+@derive(Eq, std.Show)
+pub struct Panes {
+    /// The size of each pane, as a part of the space. Keep these.
+    pub sizes: Vec<f32> = []
+    pub held: Option<PanesGrab> = .None
+    /// The sizes at the start, where a double click puts an edge.
+    pub start: Vec<f32> = []
+    /// The sizes before the present series of keys.
+    pub keyed: Option<Vec<f32>> = .None
+    /// The size of each pane before it folded.
+    pub opened: Vec<f32> = []
+}
+
+/// The edge in the hand: where the hand took it, and the sizes at that time.
+@derive(Eq, std.Show)
+pub struct PanesGrab { pub edge: u64, pub at: f32, pub sizes: Vec<f32> }
+
+@derive(Eq, std.Show)
+pub struct PanesRules {
+    pub panes: Vec<Pane>
+    /// The points that the panes share, without their edges.
+    pub space: f32
+    /// The edges that do not move. An edge has the number of the pane before it.
+    pub off: Vec<u64> = []
+    /// The panes are one below the other.
+    pub down: bool = false
+    pub rtl: bool = false
+    /// How far an arrow moves an edge, as a part of the space, and with Shift.
+    pub step: f32 = 0.01
+    pub far: f32 = 0.1
+}
+
+@derive(Eq, std.Show)
+pub enum PanesEvent {
+    /// The hand on an edge, at a place along the group.
+    Grab { edge: u64, at: f32 }
+    Pull { at: f32 }
+    Drop
+    /// Puts the sizes back.
+    Cancel
+    /// An arrow: more is to the end of the group.
+    Step { edge: u64, by: f32 }
+    /// As far as the panes permit.
+    Limit { edge: u64, last: bool }
+    /// The key came up, or the edge lost the focus.
+    KeyUp
+    /// Enter: folds or opens a pane beside the edge.
+    Fold { edge: u64 }
+    /// A double click: the same, or puts the edge back where it started.
+    Reset { edge: u64 }
+    /// The application changes a pane, or all of them.
+    FoldPane { pane: u64, on: bool }
+    Size { pane: u64, to: PaneSize }
+    Set { sizes: Vec<f32> }
+    /// The space or the limits changed.
+    Fit
+}
+
+/// `Moved`: the sizes changed, but the user did not end. `Keep`: now is the time to save them.
+@derive(Eq, std.Hash, std.Show, Copy)
+pub enum PanesDone { Nothing, Moved, Keep }
+
+/// The panes at their start. `saved` has the sizes of the last time, if there are some.
+pub fn PanesRules.panes_of(r: PanesRules, saved: Option<Vec<f32>>) -> Panes {
+    let limits = r.limits()
+    let sizes = panes_start(limits)
+    if saved is .Some(s) && s.len() == r.panes.len() { sizes = panes_fit(s, limits) }
+    Panes { sizes: sizes.clone(), start: sizes, opened: [0.0f32 for _ in r.panes] }
+}
+
+pub fn Panes.hear(mut s: Panes, event: PanesEvent, r: PanesRules) -> PanesDone {
+    let limits = r.limits()
+    match event {
+        .Grab { edge, at } => {
+            if has_id(r.off, edge) || edge + 1 >= s.sizes.len() { return .Nothing }
+            s.held = .Some(PanesGrab { edge, at, sizes: s.sizes.clone() })
+            .Nothing
+        }
+        .Pull(at) => {
+            let .Some(g) = s.held else { return .Nothing }
+            // Each move starts from the press, thus a pane that folded opens again on the way back.
+            let by = (at - g.at) / r.space * (if r.rtl && !r.down { -1.0 } else { 1.0 })
+            let next = panes_move(g.sizes, limits, g.edge, by, r.off, 0.5)
+            s.put(next, g.sizes.clone(), limits)
+        }
+        .Drop => s.release(false, limits)
+        .Cancel => s.release(true, limits)
+        .Step { edge, by } => s.key(edge, by, limits, r)
+        .Limit { edge, last } => if edge + 1 >= s.sizes.len() { .Nothing } else { s.key(edge, (if last { limits[edge].max } else { limits[edge].least() }) - s.sizes[edge], limits, r) }
+        .KeyUp => {
+            let was = std.mem.replace(mut s.keyed, .None)
+            let .Some(sizes) = was else { return .Nothing }
+            if same_sizes(sizes, s.sizes) { .Nothing } else { .Keep }
+        }
+        .Fold(edge) => {
+            if has_id(r.off, edge) { return .Nothing }
+            let .Some(pane) = pane_to_fold(limits, edge) else { return .Nothing }
+            s.fold(pane, !limits[pane].is_folded(s.sizes[pane]), limits, r.off)
+        }
+        .Reset(edge) => {
+            s.held = .None
+            if has_id(r.off, edge) || edge + 1 >= s.sizes.len() { return .Nothing }
+            if pane_to_fold(limits, edge) is .Some(_) { return s.hear(.Fold(edge), r) }
+            // The place of an edge is all the space before it, thus the other edges do not matter.
+            let to = panes_fit(s.start, limits)
+            let by = 0.0f32
+            for i in 0..edge + 1 { by += to[i] - s.sizes[i] }
+            s.keep(panes_move(s.sizes, limits, edge, by, r.off, 1.0), limits)
+        }
+        .FoldPane { pane, on } => if pane < s.sizes.len() { s.fold(pane, on, limits, []) } else { .Nothing }
+        .Size { pane, to } => if pane < s.sizes.len() { s.keep(pane_resized(s.sizes, limits, pane, to.part(r.space), [], 0.5), limits) } else { .Nothing }
+        .Set(sizes) => if sizes.len() == s.sizes.len() { s.keep(panes_fit(sizes, limits), limits) } else { .Nothing }
+        .Fit => {
+            if s.held is .Some(_) { return .Nothing }
+            let was = s.sizes.clone()
+            s.put(panes_fit(was, limits), was, limits)
+        }
+    }
+}
+
+/// Follows the panes after some came or went. `place` says where a present pane was, or nothing for
+/// a new one.
+pub fn Panes.relist(mut s: Panes, r: PanesRules, place: |u64| -> Option<u64>) {
+    let limits = r.limits()
+    let was: Vec<Option<f32>> = []
+    let opened: Vec<f32> = []
+    for i in 0..r.panes.len() {
+        let at = place(i)
+        was.push(if at is .Some(k) { .Some(s.sizes[k]) } else { .None })
+        opened.push(if at is .Some(k) { s.opened[k] } else { 0.0 })
+    }
+    let sizes = panes_carry(was, limits)
+    s = Panes { sizes: sizes.clone(), start: sizes, opened }
+}
+
+pub fn Panes.is_folded(s: Panes, pane: u64, r: PanesRules) -> bool { r.panes[pane].limit(r.space).is_folded(s.sizes[pane]) }
+
+/// The size of a pane in points.
+pub fn Panes.shown(s: Panes, pane: u64, r: PanesRules) -> f32 { s.sizes[pane] * r.space }
+
+pub fn PanesRules.limits(r: PanesRules) -> Vec<PaneLimit> { [p.limit(r.space) for p in r.panes] }
+
+/// Puts the hand and the keys on an edge, which is the node just closed. The node is all of the
+/// place where the hand can take it, thus it is wider than the line that the application draws.
+/// `label` is its name for a screen reader.
+pub fn on_pane_edge<Msg>(mut v: ui.View<Msg>, s: Panes, edge: u64, r: PanesRules, label: str, send: |move PanesEvent| -> Msg) {
+    let held = s.held is .Some(g) && g.edge == edge
+    let off = has_id(r.off, edge)
+    let limits = r.limits()
+    if !off {
+        v.on_input({ move e =>
+            let at = if r.down { e.rect.y + e.y } else { e.rect.x + e.x }
+            match e.kind {
+                .Down { button: .Left, clicks } => .Send(send(if clicks == 2 { .Reset(edge) } else { .Grab { edge, at } }))
+                .Move => if held { .Send(send(.Pull(at))) } else { .Pass }
+                .Up { .. } => if held { .Send(send(.Drop)) } else { .Pass }
+                .Cancel => if held { .Send(send(.Drop)) } else { .Pass }
+                .Key { key, .. } => {
+                    if held && key is .Escape { return .Send(send(.Cancel)) }
+                    if has_command(e.mods) { return .Pass }
+                    match key {
+                        .Home => .Send(send(.Limit { edge, last: false }))
+                        .End => .Send(send(.Limit { edge, last: true }))
+                        .Enter => .Send(send(.Fold(edge)))
+                        _ => {
+                            let .Some(to) = arrow_of(key) else { return .Pass }
+                            let along = if r.down { to.y } else if r.rtl { -to.x } else { to.x }
+                            if along == 0.0 { .Pass } else { .Send(send(.Step { edge, by: along * (if e.mods.shift { r.far } else { r.step }) })) }
+                        }
+                    }
+                }
+                .KeyUp { .. } | .Blur => if s.keyed is .Some(_) { .Send(send(.KeyUp)) } else { .Pass }
+                _ => .Pass
+            }
+        })
+    }
+    v.describe(if off { ui.DISABLED } else { 0 }, "")
+    v.describe_label(label)
+    if edge + 1 < s.sizes.len() {
+        let (low, high) = pane_bounds(s.sizes, limits, edge, r.off)
+        v.describe_range(s.sizes[edge] * 100.0, low * 100.0, high * 100.0, !off)
+    }
+}
+
+/// Puts new sizes, and remembers the size of each pane that folds. `from` has the ones before the
+/// present movement.
+priv fn Panes.put(mut s: Panes, move next: Vec<f32>, from: [f32], limits: [PaneLimit]) -> PanesDone {
+    if same_sizes(next, s.sizes) { return .Nothing }
+    for i in 0..next.len() {
+        if limits[i].is_folded(next[i]) && !limits[i].is_folded(s.sizes[i]) { s.opened[i] = if limits[i].is_folded(from[i]) { s.sizes[i] } else { from[i] } }
+    }
+    s.sizes = move next
+    .Moved
+}
+
+priv fn Panes.keep(mut s: Panes, move next: Vec<f32>, limits: [PaneLimit]) -> PanesDone {
+    let was = s.sizes.clone()
+    if s.put(move next, was, limits) is .Nothing { .Nothing } else { .Keep }
+}
+
+/// The hand leaves the edge. The limits can have changed below it.
+priv fn Panes.release(mut s: Panes, back: bool, limits: [PaneLimit]) -> PanesDone {
+    let held = std.mem.replace(mut s.held, .None)
+    let .Some(g) = held else { return .Nothing }
+    let to = panes_fit(if back { g.sizes.clone() } else { s.sizes.clone() }, limits)
+    let _ = s.put(move to, g.sizes.clone(), limits)
+    if same_sizes(g.sizes, s.sizes) { .Nothing } else { .Keep }
+}
+
+priv fn Panes.key(mut s: Panes, edge: u64, by: f32, limits: [PaneLimit], r: PanesRules) -> PanesDone {
+    if has_id(r.off, edge) || s.held is .Some(_) { return .Nothing }
+    let was = s.sizes.clone()
+    let done = s.put(panes_move(was, limits, edge, by, r.off, 1.0), was, limits)
+    if !(done is .Nothing) && s.keyed is .None { s.keyed = .Some(was) }
+    done
+}
+
+priv fn Panes.fold(mut s: Panes, pane: u64, on: bool, limits: [PaneLimit], off: [u64]) -> PanesDone {
+    let p = limits[pane]
+    if !p.folds || on == p.is_folded(s.sizes[pane]) { return .Nothing }
+    let to = if on { p.folded } else { std.f32.max(p.min, if s.opened[pane] > 0.0 { s.opened[pane] } else { p.start ?? p.min }) }
+    let next = pane_resized(s.sizes, limits, pane, to, off, 1.0)
+    if p.is_folded(next[pane]) != on { return .Nothing }
+    s.keep(move next, limits)
+}
