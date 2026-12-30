@@ -1,0 +1,353 @@
+namespace behave
+
+/// A view of 200 by 200 on a content of 500 by 1000.
+priv const SCROLL_INNER: ScrollBox = ScrollBox { w: 200.0, h: 200.0, all_w: 500.0, all_h: 1000.0 }
+
+priv fn scroll_at(x: f32, y: f32) -> ScrollArea { ScrollArea { x, y } }
+
+test "a thumb has the size of the part in view, and goes to the end of its lane" {
+    // Arrange
+    let r = ScrollRules {}
+    let long = ScrollBox { w: 200.0, h: 200.0, all_w: 0.0, all_h: 100000.0 }
+    // Act
+    let thumbs = [scroll_at(0.0, y).thumb(false, SCROLL_INNER, 200.0, r) for y in [0.0f32, 400.0, 800.0, -50.0, 900.0]]
+    let small = scroll_at(0.0, 99800.0).thumb(false, long, 200.0, r)
+    let none = [scroll_at(0.0, 0.0).thumb(false, SCROLL_INNER, 0.0, r), scroll_at(0.0, 0.0).thumb(true, long, 200.0, r)]
+    // Assert
+    assert [t.at for t in thumbs] == [0.0, 80.0, 160.0, 0.0, 160.0] && thumbs[0].size == 40.0 && small == Thumb { at: 184.0, size: 16.0 } && none == [Thumb { at: 0.0, size: 0.0 }, Thumb { at: 0.0, size: 0.0 }]
+}
+
+test "the edges say how far the content goes, and a fraction of a point is none" {
+    // Arrange
+    let fits = ScrollBox { all_h: 200.4, ..SCROLL_INNER }
+    // Act
+    let middle = scroll_at(0.0, 200.0).edges(false, SCROLL_INNER)
+    let near = (scroll_at(0.0, 0.6).edges(false, SCROLL_INNER).at_start(), scroll_at(0.0, 799.4).edges(false, SCROLL_INNER).at_end(), scroll_at(0.0, 798.0).edges(false, SCROLL_INNER).at_end())
+    let whole = scroll_at(0.0, 0.0).edges(false, fits)
+    // Assert
+    assert middle == ScrollEdges { before: 200.0, after: 600.0, part: 0.25 } && near.0 && near.1 && !near.2 && whole.at_start() && whole.at_end() && whole.part == 0.0
+}
+
+test "the hand moves the content as far along as the thumb, and an undo puts it back" {
+    // Arrange
+    let s = scroll_at(0.0, 400.0)
+    let r = ScrollRules {}
+    let _ = s.hear(.Down { across: false, at: 100.0, lane: 200.0, jump: false }, SCROLL_INNER, r, 0)
+    let seen: Vec<f32> = []
+    // Act
+    for at in [120.0f32, -900.0, 1100.0] {
+        s.hear(.Move(at), SCROLL_INNER, r, 10)
+        seen.push(s.y)
+    }
+    s.hear(.Undo, SCROLL_INNER, r, 20)
+    // Assert
+    assert seen == [500.0, 0.0, 800.0] && s.y == 400.0 && s.held is .None
+}
+
+test "a thumb as long as its lane does not move" {
+    // Arrange
+    let s = ScrollArea {}
+    let fits = ScrollBox { all_h: 200.0, ..SCROLL_INNER }
+    // Act
+    s.hear(.Down { across: false, at: 50.0, lane: 200.0, jump: true }, fits, ScrollRules {}, 0)
+    s.hear(.Move(90.0), fits, ScrollRules {}, 10)
+    // Assert
+    assert s.y == 0.0
+}
+
+test "a press on the lane goes by pages until the thumb is below the pointer" {
+    // Arrange
+    let s = ScrollArea {}
+    let r = ScrollRules {}
+    // Act
+    s.hear(.Down { across: false, at: 150.0, lane: 200.0, jump: false }, SCROLL_INNER, r, 0)
+    let seen: Vec<f32> = [s.y]
+    let wakes = s.repeat.wakes_at()
+    while s.repeat.wakes_at() is .Some(at) {
+        s.hear(.Tick, SCROLL_INNER, r, at)
+        seen.push(s.y)
+    }
+    s.hear(.Up, SCROLL_INNER, r, 5000)
+    // Assert
+    assert seen == [175.0, 350.0, 525.0, 700.0, 700.0] && wakes == .Some(400) && s.press is .None && s.repeat.press is .None
+}
+
+test "a press with a jump puts the middle of the thumb there and holds it" {
+    // Arrange
+    let seen: Vec<f32> = []
+    // Act
+    for at in [100.0f32, 5.0, 195.0] {
+        let s = scroll_at(0.0, 600.0)
+        s.hear(.Down { across: false, at, lane: 200.0, jump: true }, SCROLL_INNER, ScrollRules {}, 0)
+        s.hear(.Move(at), SCROLL_INNER, ScrollRules {}, 1)
+        seen.push(s.y)
+    }
+    // Assert
+    assert seen == [400.0, 0.0, 800.0]
+}
+
+test "the bars show by their rule" {
+    // Arrange
+    let fits = ScrollBox { all_h: 200.0, ..SCROLL_INNER }
+    let (still, over, moved) = (ScrollArea {}, ScrollArea {}, ScrollArea {})
+    over.hear(.Over(true), SCROLL_INNER, ScrollRules {}, 0)
+    moved.hear(.Wheel { dx: 0.0, dy: 10.0 }, SCROLL_INNER, ScrollRules {}, 0)
+    // Act
+    let shows: Vec<Vec<bool>> = []
+    for show in [ScrollShow.Auto, .Always, .Moving, .Over] {
+        let r = ScrollRules { show }
+        shows.push([still.shows(false, SCROLL_INNER, r, 1), over.shows(false, SCROLL_INNER, r, 1), moved.shows(false, SCROLL_INNER, r, 1), over.shows(false, fits, r, 1)])
+    }
+    // Assert
+    assert shows == [[true, true, true, false], [true, true, true, true], [false, false, true, false], [false, true, true, false]] && !moved.shows(true, SCROLL_INNER, ScrollRules {}, 1)
+}
+
+test "a bar stays for a moment after the wheel, after the hand and after the pointer" {
+    // Arrange
+    let r = ScrollRules {}
+    let (wheel, hand, over) = (ScrollArea {}, ScrollArea {}, ScrollArea {})
+    // Act
+    wheel.hear(.Wheel { dx: 0.0, dy: 10.0 }, SCROLL_INNER, r, 100)
+    hand.hear(.Down { across: false, at: 10.0, lane: 200.0, jump: false }, SCROLL_INNER, r, 0)
+    let held = hand.shows(false, SCROLL_INNER, r, 9000)
+    hand.hear(.Up, SCROLL_INNER, r, 9000)
+    over.hear(.Over(true), SCROLL_INNER, r, 0)
+    over.hear(.Over(false), SCROLL_INNER, r, 1000)
+    // Assert
+    assert wheel.shows(false, SCROLL_INNER, r, 849) && !wheel.shows(false, SCROLL_INNER, r, 850) && wheel.wakes_at() == .Some(850)
+    assert held && hand.shows(false, SCROLL_INNER, r, 9599) && !hand.shows(false, SCROLL_INNER, r, 9600) && over.shows(false, SCROLL_INNER, r, 1599) && !over.shows(false, SCROLL_INNER, r, 1600)
+}
+
+test "an area that stays at its end follows the content until the user scrolls up" {
+    // Arrange
+    let r = ScrollRules { stick: true }
+    let s = ScrollArea {}
+    let more = ScrollBox { all_h: 1300.0, ..SCROLL_INNER }
+    // Act
+    s.hear(.Fit, SCROLL_INNER, r, 0)
+    let start = (s.y, s.shows(false, SCROLL_INNER, r, 1))
+    s.hear(.Fit, more, r, 10)
+    let grown = s.y
+    s.hear(.Wheel { dx: 0.0, dy: -100.0 }, more, r, 20)
+    s.hear(.Fit, ScrollBox { all_h: 1500.0, ..SCROLL_INNER }, r, 30)
+    let free = s.y
+    s.hear(.End(true), ScrollBox { all_h: 1500.0, ..SCROLL_INNER }, r, 40)
+    s.hear(.Fit, ScrollBox { all_h: 1600.0, ..SCROLL_INNER }, r, 50)
+    // Assert
+    assert start == (800.0, false) && grown == 1100.0 && free == 1000.0 && s.y == 1400.0
+}
+
+test "content that grows does not move the thumb out of the hand" {
+    // Arrange
+    let r = ScrollRules { stick: true }
+    let s = ScrollArea {}
+    let more = ScrollBox { all_h: 1300.0, ..SCROLL_INNER }
+    s.hear(.Fit, SCROLL_INNER, r, 0)
+    s.hear(.Down { across: false, at: 170.0, lane: 200.0, jump: false }, SCROLL_INNER, r, 10)
+    // Act
+    s.hear(.Fit, more, r, 20)
+    let held = s.y
+    s.hear(.Up, more, r, 30)
+    // Assert
+    assert held == 800.0 && s.y == 1100.0
+}
+
+test "the content does not stay past its end when it gets smaller" {
+    // Arrange
+    let s = scroll_at(300.0, 800.0)
+    // Act
+    s.hear(.Fit, ScrollBox { all_w: 250.0, all_h: 300.0, ..SCROLL_INNER }, ScrollRules {}, 0)
+    // Assert
+    assert s.x == 50.0 && s.y == 100.0
+}
+
+test "from the right to the left, the wheel and the arrows go the other way" {
+    // Arrange
+    let r = ScrollRules { rtl: true }
+    let s = ScrollArea {}
+    // Act
+    s.hear(.Wheel { dx: -100.0, dy: 0.0 }, SCROLL_INNER, r, 0)
+    let wheel = s.x
+    s.hear(.Key(.Right), SCROLL_INNER, r, 0)
+    let right = s.x
+    s.hear(.Key(.Left), SCROLL_INNER, r, 0)
+    // Assert
+    assert wheel == 100.0 && right == 60.0 && s.x == 100.0
+}
+
+test "the ends of an area that only goes across are the left and the right" {
+    // Arrange
+    let wide = ScrollBox { all_h: 200.0, ..SCROLL_INNER }
+    let s = ScrollArea {}
+    // Act
+    s.hear(.End(true), wide, ScrollRules {}, 0)
+    let last = s.x
+    s.hear(.End(false), wide, ScrollRules {}, 0)
+    // Assert
+    assert last == 300.0 && s.x == 0.0
+}
+
+// The scene
+
+priv struct ScrollApp { outer: ScrollArea = ScrollArea {}, s: ScrollArea = ScrollArea {}, clicks: u64 = 0 }
+
+@derive(Eq, std.Show, Copy)
+priv enum ScrollMsg { Outer { event: ScrollEvent }, Inner { event: ScrollEvent }, Click }
+
+priv const SCROLL_OUTER: ScrollBox = ScrollBox { w: 400.0, h: 400.0, all_w: 400.0, all_h: 600.0 }
+
+impl ui.App<ScrollMsg> for ScrollApp {
+    fn draw(a: Self, mut v: ui.View<ScrollMsg>) {
+        let r = ScrollRules { show: .Always }
+        v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            scroll_view(mut v, "outer", a.outer, SCROLL_OUTER, r, ui.Style {}) { mut v =>
+                v.stack("area", ui.Box { w: .Fixed(210.0), h: .Fixed(200.0) }) { mut v =>
+                    scroll_view(mut v, "paper", a.s, SCROLL_INNER, r, ui.Style {}) { mut v =>
+                        v.col("lines", ui.Box { w: .Fill, h: .Fill }) { mut v => for i in 0..20u64 { v.button_box("line$i", "Line", .Fixed(100.0), .Fixed(50.0), ui.StyleId.none(), .Click) } }
+                    }
+                    on_scroll_area(mut v, a.s, SCROLL_INNER, r) { e => .Inner(e) }
+                    float_at(mut v, "bar", Area { x: 200.0, y: 0.0, w: 10.0, h: 200.0 }) { mut v =>
+                        v.rect("lane", ui.Box { w: .Fill, h: .Fill })
+                        on_scroll_lane(mut v, a.s, false, SCROLL_INNER, r) { e => .Inner(e) }
+                    }
+                }
+            }
+            on_scroll_area(mut v, a.outer, SCROLL_OUTER, r) { e => .Outer(e) }
+        }
+    }
+
+    fn on(mut a: Self, m: ScrollMsg, mut _cmds: ui.Cmds<ScrollMsg>) {
+        match m {
+            .Outer(event) => a.outer.hear(event, SCROLL_OUTER, ScrollRules {}, 0)
+            .Inner(event) => a.s.hear(event, SCROLL_INNER, ScrollRules {}, 0)
+            .Click => a.clicks += 1
+        }
+    }
+}
+
+priv fn scroll_by(dx: f32, dy: f32) -> ui.Input { .Wheel { x: 50.0, y: 100.0, dx, dy } }
+
+test "in the scene the wheel scrolls the inner area, and then the one around it" {
+    // Arrange
+    let d = hand_stage<ScrollApp, ScrollMsg>(ScrollApp {})
+    // Act
+    d.put(scroll_by(0.0, 100.0))
+    d.put(scroll_by(0.0, 5000.0))
+    let inner = (d.app.s.y, d.app.outer.y)
+    d.put(scroll_by(0.0, 50.0))
+    // Assert
+    assert inner == (800.0, 0.0) && d.app.s.y == 800.0 && d.app.outer.y == 50.0
+}
+
+test "in the scene the hand pulls the thumb, the Escape puts it back, and the lines keep their clicks" {
+    // Arrange
+    let d = hand_stage<ScrollApp, ScrollMsg>(ScrollApp {})
+    // Act
+    d.down(205.0, 20.0)
+    d.pull(205.0, 60.0)
+    let pulled = d.app.s.y
+    d.key(.Escape)
+    let back = d.app.s.y
+    d.up(205.0, 60.0)
+    d.down(205.0, 150.0)
+    let page = d.app.s.y
+    d.up(205.0, 150.0)
+    d.down(50.0, 60.0)
+    d.up(50.0, 60.0)
+    // Assert
+    assert pulled == 200.0 && back == 0.0 && page == 175.0 && d.app.clicks == 1
+}
+
+test "in the scene the keys scroll the area that has the focus" {
+    // Arrange
+    let d = hand_stage<ScrollApp, ScrollMsg>(ScrollApp {})
+    d.focus(ui.key("root").child("outer").child("content").child("at").child("area").child("paper"))
+    let seen: Vec<(f32, f32)> = []
+    // Act
+    for key in [ui.KeyIn.Down, .PageDown, .Right, .End, .Home] {
+        d.key(key)
+        seen.push((d.app.s.x, d.app.s.y))
+    }
+    // Assert
+    assert seen == [(0.0f32, 40.0f32), (0.0f32, 215.0f32), (40.0f32, 215.0f32), (40.0f32, 800.0f32), (40.0f32, 0.0f32)]
+}
+
+// Every order of the hand, of the wheel and of the content
+
+@derive(Eq, std.Show, Copy)
+priv enum ScrollAct { Down { at: u64 }, Move { at: u64 }, Up, Undo, Wheel { up: bool }, Grow { all: u64 }, End, Wait }
+
+@derive(Eq, std.Show)
+priv struct ScrollAreaWorld { s: ScrollArea, all: u64, down: bool, now: u64, left: u64, wrong: str }
+
+impl std.Hash for ScrollAreaWorld { fn hash(v: Self) -> u64 { shown_hash(v) } }
+
+priv struct ScrollAreaModel { turns: u64 = 6, keep_press: bool = false }
+
+impl verify.Named<ScrollAct> for ScrollAreaModel { fn action_name(_m: Self, a: ScrollAct) -> str { std.text.show(a) } }
+
+priv fn ScrollAreaWorld.paper(w: ScrollAreaWorld) -> ScrollBox { ScrollBox { all_h: w.all.to_f32(), ..SCROLL_INNER } }
+
+impl verify.Model<ScrollAreaWorld, ScrollAct> for ScrollAreaModel {
+    fn init(m: Self, mut out: Vec<ScrollAreaWorld>) {
+        let w = ScrollAreaWorld { s: ScrollArea {}, all: 1000, down: false, now: 0, left: m.turns, wrong: "" }
+        w.s.hear(.Fit, w.paper(), ScrollRules { stick: true }, 0)
+        out.push(w)
+    }
+
+    fn actions(_m: Self, w: ScrollAreaWorld, mut out: Vec<ScrollAct>) {
+        if w.left == 0 { return }
+        if w.down {
+            for at in [20u64, 180] { out.push(.Move(at)) }
+            out.push(.Up)
+            out.push(.Undo)
+        } else { for at in [20u64, 180] { out.push(.Down(at)) } }
+        for up in [true, false] { out.push(.Wheel(up)) }
+        for all in [100u64, 1000, 1400] { if all != w.all { out.push(.Grow(all)) } }
+        out.push(.End)
+        if w.s.wakes_at() is .Some(_) { out.push(.Wait) }
+    }
+
+    fn step(m: Self, old: ScrollAreaWorld, act: ScrollAct) -> Option<ScrollAreaWorld> {
+        let w = ScrollAreaWorld { now: old.now + 50, left: old.left - 1, wrong: "", ..old.clone() }
+        if act is .Down(_) { w.down = true }
+        if act is .Up { w.down = false }
+        if act is .Grow(all) { w.all = all }
+        if act is .Wait { w.now = old.s.wakes_at() ?? 0 }
+        let event: ScrollEvent = match act {
+            .Down(at) => .Down { across: false, at: at.to_f32(), lane: 200.0, jump: false }
+            .Move(at) => .Move(at.to_f32())
+            .Up => .Up
+            .Undo => .Undo
+            .Wheel(up) => .Wheel { dx: 0.0, dy: if up { -300.0 } else { 300.0 } }
+            .Grow(_) => .Fit
+            .End => .End(true)
+            .Wait => .Tick
+        }
+        let before = w.s.clone()
+        w.s.hear(event, w.paper(), ScrollRules { stick: true }, w.now)
+        if m.keep_press && act is .Up { w.s.press = before.press }
+        if act is .Grow(_) && old.s.end.following && !(old.s.held is .Some(_)) && w.s.y != w.paper().most(false) { w.wrong = "the_end_stays_in_view" }
+        if act is .Wait && w.s.wakes_at() is .Some(at) && at <= w.now { w.wrong = "the_clock_goes_on" }
+        .Some(w)
+    }
+
+    fn check(_m: Self, w: ScrollAreaWorld, mut out: Vec<verify.FailureId>) {
+        must(w.wrong.is_empty(), w.wrong, mut out)
+        must(w.s.y >= 0.0 && w.s.y <= w.paper().most(false), "the_content_is_in_its_limits", mut out)
+        must(w.down || (w.s.held is .None && w.s.press is .None && w.s.repeat.press is .None), "nothing_stays_with_a_hand_that_left", mut out)
+        must(!(w.s.held is .Some(_) && w.s.press is .Some(_)), "the_hand_does_one_thing", mut out)
+        let t = w.s.thumb(false, w.paper(), 200.0, ScrollRules {})
+        must(t.at >= 0.0 && t.at + t.size <= 200.001, "the_thumb_is_in_its_lane", mut out)
+    }
+}
+
+test "model: no order of the hand and of the content takes the scroll out of its limits" {
+    let space = verify.spec<ScrollAreaModel, ScrollAreaWorld, ScrollAct>(ScrollAreaModel {}).explore(.{ name: "scroll_area", deadlock: false })
+    assert space.states_len() > 1000
+}
+
+test "model: the check finds a press that stays after the hand" {
+    let proof = verify.spec<ScrollAreaModel, ScrollAreaWorld, ScrollAct>(ScrollAreaModel { turns: 3, keep_press: true }).try_explore(.{ name: "scroll_area", deadlock: false }).verdict
+    verify.breaks("the_press_stays", proof, op: .Some("state")).assert_caught()
+}
