@@ -1,0 +1,7 @@
+behave
+Copyright (c) 2026 tomaspgwk
+
+Parts of behave are derived from UI SDK (https://github.com/vercel-labs/ui),
+Copyright Vercel, Inc., and are under the Apache License, Version 2.0 (LICENSE-APACHE).
+They were rewritten in Blood and changed. PORT.md lists them.
+The other parts are under the MIT License (LICENSE).

@@ -1,0 +1,12 @@
+/// One entry of a list, a menu, a tree or a set of tabs, as the behaviors see it.
+namespace behave
+
+@derive(Eq, std.Hash, std.Show)
+pub struct Entry {
+    /// The text that a search and a screen reader use.
+    pub text: str = ""
+    /// The user cannot select it.
+    pub off: bool = false
+}
+
+pub fn entries_of(texts: [str]) -> Vec<Entry> { [Entry { text: t.clone() } for t in texts] }
