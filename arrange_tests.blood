@@ -1,0 +1,290 @@
+namespace behave
+
+priv const LIST: ArrangeRule = ArrangeRule {}
+priv const GRID: ArrangeRule = ArrangeRule { way: .Grid }
+
+/// Entries of 40 points, and the entry 9 of 100.
+priv fn stacked(order: [u64]) -> Vec<Area> { line_areas([if i == 9 { 100.0f32 } else { 40.0 } for i in order], 100.0, 0.0, true) }
+priv fn tiled(order: [u64]) -> Vec<Area> { grid_areas(order.len(), 3, 100.0, 40.0, 0.0) }
+
+/// Presses the entry `id`, `y` points below the top of the list, and goes to each place.
+priv fn dragged(mut s: Arrange, order: [u64], id: u64, from: Spot, path: [Spot], rule: ArrangeRule, place: |[u64]| -> Vec<Area>) -> Vec<u64> {
+    let _ = s.hear(.Press { id, at: from, fixed: false }, order, [], rule, place)
+    for at in path { let _ = s.hear(.Pull(at), order, [], rule, place) }
+    s.order(order)
+}
+
+test "entries go to a place as one block, in the order of the list" {
+    // Arrange
+    let order = [1u64, 2, 3, 4, 5]
+    // Act
+    let one = arranged(order, [1], 2)
+    let block = arranged(order, [4, 2], 0)
+    let past = arranged(order, [1, 5], 99)
+    // Assert
+    assert one == [2, 3, 1, 4, 5] && block == [2, 4, 1, 3, 5] && past == [2, 3, 4, 1, 5]
+}
+
+test "an entry passes another one when its first edge is after the middle of that one" {
+    // Arrange
+    let s = Arrange {}
+    // Act
+    let up = dragged(mut s, [1, 2, 3, 4], 2, Spot { x: 10.0, y: 79.0 }, [Spot { x: 10.0, y: 58.0 }], LIST, stacked)
+    let before = dragged(mut s, [2, 1, 3, 4], 1, Spot { x: 10.0, y: 41.0 }, [Spot { x: 10.0, y: 60.0 }], LIST, stacked)
+    let after = dragged(mut s, [2, 1, 3, 4], 1, Spot { x: 10.0, y: 41.0 }, [Spot { x: 10.0, y: 62.0 }], LIST, stacked)
+    // Assert
+    assert up == [2, 1, 3, 4] && before == [2, 1, 3, 4] && after == [2, 3, 1, 4]
+}
+
+test "a small entry passes a tall one one time, and does not go back" {
+    // Arrange
+    let s = Arrange {}
+    // Act
+    let once = dragged(mut s, [1, 9, 3], 1, Spot {}, [Spot { y: 55.0 }], LIST, stacked)
+    let _ = s.hear(.Pull(Spot { y: 56.0 }), [1, 9, 3], [], LIST, stacked)
+    // Assert
+    assert once == [9, 1, 3] && s.order([1, 9, 3]) == [9, 1, 3]
+}
+
+test "a line from right to left has its first entry at the right" {
+    // Arrange
+    let s = Arrange {}
+    // Act
+    let left = dragged(mut s, [1, 2, 3], 1, Spot { x: 250.0 }, [Spot { x: 190.0 }], ArrangeRule { way: .Across, rtl: true }) { order => [Area { x: 200.0 - i.to_f32() * 100.0, w: 100.0, h: 40.0 } for i in 0..order.len()] }
+    // Assert
+    assert left == [2, 1, 3]
+}
+
+test "a grid finds the row of the hand, and then the place in that row" {
+    // Arrange
+    let s = Arrange {}
+    let six = [1u64, 2, 3, 4, 5, 6]
+    // Act
+    let along = dragged(mut s, six, 4, Spot { x: 50.0, y: 60.0 }, [Spot { x: 160.0, y: 60.0 }], GRID, tiled)
+    let _ = s.hear(.Pull(Spot { x: 260.0, y: 20.0 }), six, [], GRID, tiled)
+    // Assert
+    assert along == [1, 2, 3, 5, 4, 6] && s.order(six) == [1, 2, 4, 3, 5, 6]
+}
+
+test "the keyboard moves an entry of a grid by one or by a row, and not out of the grid" {
+    // Arrange
+    let s = Arrange {}
+    let six = [1u64, 2, 3, 4, 5, 6]
+    let seen: Vec<Vec<u64>> = []
+    let _ = s.hear(.Take(2), six, [], GRID, tiled)
+    // Act
+    for key in [SortKey.Up, .Down, .Down, .Right, .First] {
+        let _ = s.hear(.Go(key), six, [], GRID, tiled)
+        seen.push(s.order(six))
+    }
+    // Assert
+    assert seen == [[1, 2, 3, 4, 5, 6], [1, 3, 4, 5, 2, 6], [1, 3, 4, 5, 2, 6], [1, 3, 4, 5, 6, 2], [2, 1, 3, 4, 5, 6]]
+}
+
+test "a group goes together where the user took it, and a cancel puts each entry back" {
+    // Arrange
+    let s = Arrange {}
+    let six = [1u64, 2, 3, 4, 5, 6]
+    // Act
+    let _ = s.hear(.Take(5), six, [2, 5], LIST, stacked)
+    let taken = s.order(six)
+    let has = s.has(2) && !s.has(1)
+    let _ = s.hear(.Go(.Down), six, [2, 5], LIST, stacked)
+    let note = s.note
+    let copy = s.clone()
+    let done = s.hear(.Drop, six, [2, 5], LIST, stacked)
+    let _ = copy.hear(.Cancel, six, [2, 5], LIST, stacked)
+    // Assert
+    assert taken == [1, 3, 4, 2, 5, 6] && has && done == ArrangeDone.Move { ids: [2, 5], to: 4 }
+    assert note == .Some(SortNote { step: .Move, place: 6, total: 6, count: 2 }) && copy.order(six) == six
+}
+
+test "an entry out of the selection moves alone" {
+    // Arrange
+    let s = Arrange {}
+    // Act
+    let _ = s.hear(.Take(1), [1, 2, 3], [2, 3], LIST, stacked)
+    let _ = s.hear(.Go(.Last), [1, 2, 3], [2, 3], LIST, stacked)
+    // Assert
+    assert s.order([1, 2, 3]) == [2, 3, 1]
+}
+
+test "a list that changes keeps the entry where the user put it" {
+    // Arrange
+    let s = Arrange {}
+    let _ = s.hear(.Take(1), [1, 2, 3, 4], [], LIST, stacked)
+    let still = s.clone()
+    let _ = s.hear(.Go(.Down), [1, 2, 3, 4], [], LIST, stacked)
+    let now = [4u64, 3, 2, 1, 5]
+    // Act
+    s.follow([1, 2, 3, 4], now)
+    still.follow([1, 2, 3, 4], now)
+    let gone = still.clone()
+    gone.follow(now, [4, 3])
+    // Assert
+    assert s.order(now) == [4, 1, 3, 2, 5] && still.order(now) == now && still.hear(.Drop, now, [], LIST, stacked) is .Nothing && gone.held is .None
+}
+
+test "a group that the application turns around stays where the user put it" {
+    // Arrange
+    let s = Arrange {}
+    let _ = s.hear(.Take(1), [1, 2, 3, 4], [1, 2], LIST, stacked)
+    let _ = s.hear(.Go(.Down), [1, 2, 3, 4], [1, 2], LIST, stacked)
+    // Act
+    s.follow([1, 2, 3, 4], [2, 1, 3, 4])
+    // Assert
+    assert s.order([2, 1, 3, 4]) == [3, 2, 1, 4]
+}
+
+// The list in a window
+
+priv struct Tiles { arrange: Arrange = Arrange {}, order: Vec<u64> = [1, 2, 3, 4, 5, 6], active: u64 = 1, clicks: Vec<u64> = [], opens: u64 = 0, passed: u64 = 0 }
+
+@derive(Eq, std.Show, Copy)
+priv enum TileMsg { Arrange { event: ArrangeEvent }, Open, Passed }
+
+impl ui.App<TileMsg> for Tiles {
+    fn draw(a: Self, mut v: ui.View<TileMsg>) {
+        let shown = a.arrange.order(a.order)
+        let areas = tiled(shown)
+        v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.stack("tiles", ui.Box { w: .Fixed(300.0), h: .Fixed(80.0) }) { mut v =>
+                for i in 0..shown.len() { v.col_ix(shown[i], ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: areas[i].y, right: 0.0, bottom: 0.0, left: areas[i].x } }) { mut v => v.button_box("open", "Open", .Fixed(20.0), .Fixed(20.0), ui.StyleId.none(), .Open) } }
+            }
+            on_arrange(mut v, a.arrange, shown, areas, .Some(a.active), { id => id != 6 }, "Tiles", "", { event => .Arrange(event) }) { move e => if e.kind is .Key { .. } { .Send(.Passed) } else { .Pass } }
+        }
+    }
+
+    fn on(mut a: Self, m: TileMsg, mut _cmds: ui.Cmds<TileMsg>) {
+        match m {
+            .Arrange(event) => match a.arrange.hear(event, a.order.clone(), [], GRID, tiled) {
+                .Nothing => {}
+                .Click(id) => a.clicks.push(id)
+                .Move { ids, to } => a.order = arranged(a.order, ids, to)
+            }
+            .Open => a.opens += 1
+            .Passed => a.passed += 1
+        }
+    }
+}
+
+test "the pointer moves a tile, and a button in it keeps its click" {
+    // Arrange
+    let d = hand_stage<Tiles, TileMsg>(Tiles {})
+    // Act
+    d.down(50.0, 30.0)
+    d.pull(130.0, 30.0)
+    d.pull(170.0, 32.0)
+    let copy = d.app.arrange.copy_area()
+    d.up(170.0, 32.0)
+    d.down(10.0, 10.0)
+    d.up(10.0, 10.0)
+    d.down(50.0, 30.0)
+    d.up(50.0, 30.0)
+    // Assert
+    assert d.app.order == [2, 1, 3, 4, 5, 6] && copy == .Some(Area { x: 120.0, y: 2.0, w: 100.0, h: 40.0 }) && d.app.opens == 1 && d.app.clicks == [2]
+}
+
+test "an entry that cannot move has a click, and Escape ends a drag" {
+    // Arrange
+    let d = hand_stage<Tiles, TileMsg>(Tiles {})
+    // Act
+    d.down(250.0, 75.0)
+    d.pull(50.0, 75.0)
+    d.up(50.0, 75.0)
+    d.down(150.0, 30.0)
+    d.pull(50.0, 30.0)
+    let held = d.app.arrange.has(2)
+    d.key(.Escape)
+    d.up(50.0, 30.0)
+    // Assert
+    assert d.app.clicks == [6] && held && d.app.order == [1, 2, 3, 4, 5, 6] && d.app.arrange.held is .None
+}
+
+test "the keys order the tiles, and the application gets the others" {
+    // Arrange
+    let d = hand_stage<Tiles, TileMsg>(Tiles {})
+    d.focus(ui.key("root").child("tiles"))
+    // Act
+    d.key(.Right)
+    d.key(.Space)
+    d.key(.Right)
+    d.key(.Down)
+    d.key(.PageUp)
+    d.key(.Space)
+    // Assert
+    assert d.app.passed == 1 && d.app.order == [2, 3, 4, 5, 1, 6] && d.app.arrange.held is .None
+}
+
+// Every order of the pointer, of the keys and of the list
+
+@derive(Eq, std.Show)
+priv struct ArrangeWorld { arrange: Arrange, order: Vec<u64>, down: bool, back: bool, start: Vec<u64>, turns: u64 }
+
+impl std.Hash for ArrangeWorld { fn hash(w: Self) -> u64 { shown_hash(w) } }
+
+@derive(Eq, std.Show, Copy)
+priv enum ArrangeAct { Send { event: ArrangeEvent }, Remove { id: u64 }, Turn }
+
+priv struct ArrangeModel { turns: u64 = 5, no_follow: bool = false }
+
+impl verify.Named<ArrangeAct> for ArrangeModel { fn action_name(_m: Self, a: ArrangeAct) -> str { std.text.show(a) } }
+
+impl verify.Model<ArrangeWorld, ArrangeAct> for ArrangeModel {
+    fn init(m: Self, mut out: Vec<ArrangeWorld>) { out.push(ArrangeWorld { arrange: Arrange {}, order: [1, 2, 3, 4], down: false, back: false, start: [1, 2, 3, 4], turns: m.turns }) }
+
+    fn actions(_m: Self, w: ArrangeWorld, mut out: Vec<ArrangeAct>) {
+        if w.turns == 0 { return }
+        if w.down {
+            for y in [-50.0f32, 50.0, 150.0] { out.push(.Send(.Pull(Spot { y }))) }
+            out.push(.Send(.Drop))
+        } else { for id in [1u64, 2] { out.push(.Send(.Press { id, at: Spot { y: 60.0 }, fixed: false })) } }
+        for e in [ArrangeEvent.Take(3), .Go(.Down), .Go(.First), .Cancel] { out.push(.Send(e)) }
+        if w.order.len() > 2 {
+            out.push(.Remove(w.order[0]))
+            out.push(.Remove(w.order[w.order.len() - 1]))
+        }
+        out.push(.Turn)
+    }
+
+    fn step(m: Self, old: ArrangeWorld, a: ArrangeAct) -> Option<ArrangeWorld> {
+        let w = old.clone()
+        w.turns -= 1
+        w.back = false
+        match a {
+            .Send(e) => {
+                if e is .Press { .. } { w.down = true }
+                if e is .Drop { w.down = false }
+                w.back = e is .Cancel
+                w.start = w.order.clone()
+                if w.arrange.hear(e, old.order, [2, 3], LIST, stacked) is .Move { ids, to } { w.order = arranged(old.order, ids, to) }
+            }
+            .Remove(id) => w.order = [i for i in old.order if i != id]
+            .Turn => w.order = [old.order[old.order.len() - 1 - i] for i in 0..old.order.len()]
+        }
+        if !(a is .Send(_)) && !m.no_follow { w.arrange.follow(old.order, w.order) }
+        .Some(w)
+    }
+
+    fn check(_m: Self, w: ArrangeWorld, mut out: Vec<verify.FailureId>) {
+        let shown = w.arrange.order(w.order)
+        must(shown.len() == w.order.len() && count_of(w.order) { id => has_id(shown, id) } == w.order.len(), "each_entry_is_on_the_screen_one_time", mut out)
+        must(!w.back || w.order == w.start, "a_cancel_changes_nothing", mut out)
+        if w.arrange.held is .Some(h) {
+            must(has_id(w.order, h.id) && has_id(h.ids, h.id), "the_entry_of_the_hand_is_in_the_list", mut out)
+            must(count_of(h.ids) { id => !has_id(w.order, id) } == 0, "the_group_of_the_hand_is_in_the_list", mut out)
+            must(h.to <= w.order.len() - h.ids.len(), "the_place_is_in_the_list", mut out)
+            must(w.down || h.keys, "no_entry_stays_with_a_hand_that_left", mut out)
+        }
+    }
+}
+
+test "model: no order of the hand and of the list loses an entry" {
+    let space = verify.spec<ArrangeModel, ArrangeWorld, ArrangeAct>(ArrangeModel {}).explore(.{ name: "arrange", deadlock: false })
+    assert space.states_len() > 1000
+}
+
+test "model: the check finds a movement that does not follow the list" {
+    let proof = verify.spec<ArrangeModel, ArrangeWorld, ArrangeAct>(ArrangeModel { no_follow: true, turns: 3 }).try_explore(.{ name: "arrange", deadlock: false }).verdict
+    verify.breaks("the_list_changes_alone", proof, op: .Some("state")).assert_caught()
+}

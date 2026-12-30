@@ -1,0 +1,204 @@
+namespace behave
+
+priv const ZOOMS: CanvasRule = CanvasRule {}
+priv const PAPER: Spot = Spot { x: 400.0, y: 300.0 }
+
+test "a place of the node goes to the surface and back" {
+    // Arrange
+    let v = CanvasView { x: 50.0, y: 20.0, zoom: 2.0 }
+    // Act
+    let there = v.to_canvas(Spot { x: 150.0, y: 120.0 })
+    // Assert
+    assert there == Spot { x: 50.0, y: 50.0 } && v.to_screen(there) == Spot { x: 150.0, y: 120.0 } && v.visible(PAPER) == Area { x: -25.0, y: -10.0, w: 200.0, h: 150.0 }
+}
+
+test "the zoom keeps the place of the pointer, between its limits" {
+    // Arrange
+    let v = CanvasView { x: 30.0, y: -10.0, zoom: 0.5 }
+    let at = Spot { x: 100.0, y: 100.0 }
+    // Act
+    let near_view = v.zoom_to(2.0, at, ZOOMS)
+    let most = v.zoom_to(100.0, at, ZOOMS)
+    let least = v.zoom_to(0.0, at, ZOOMS)
+    // Assert
+    for next in [near_view, most, least] { assert near_spot(next.to_canvas(at), v.to_canvas(at)) }
+    assert near_view.zoom == 2.0 && most.zoom == 4.0 && least.zoom == 0.1
+}
+
+test "a fit shows all the area in the middle of the space that the bars leave" {
+    // Arrange
+    let area = Area { w: 800.0, h: 400.0 }
+    // Act
+    let plain = canvas_fit(Area { w: 800.0, h: 600.0 }, PAPER, ui.Insets.zero(), 1.0, ZOOMS)
+    let bars = canvas_fit(area, PAPER, ui.Insets { top: 0.0, right: 0.0, bottom: 100.0, left: 0.0 }, 1.0, ZOOMS)
+    let small = canvas_fit(Area { x: 10.0, y: 10.0, w: 20.0, h: 20.0 }, PAPER, ui.Insets.zero(), 1.0, ZOOMS)
+    // Assert
+    assert plain == CanvasView { zoom: 0.5 } && bars == CanvasView { zoom: 0.5 } && small.zoom == 1.0 && small.to_screen(Spot { x: 20.0, y: 20.0 }) == PAPER.times(0.5)
+}
+
+test "the view goes only as far as necessary to show a thing" {
+    // Arrange
+    let v = CanvasView {}
+    let area = Area { x: 450.0, y: 10.0, w: 50.0, h: 30.0 }
+    // Act
+    let side = v.reveal(area, PAPER, ui.Insets.zero())
+    let bar = v.reveal(Area { x: 10.0, y: 200.0, w: 10.0, h: 60.0 }, PAPER, ui.Insets { top: 0.0, right: 0.0, bottom: 64.0, left: 0.0 })
+    let large = v.reveal(Area { x: 100.0, y: 0.0, w: 600.0, h: 10.0 }, PAPER, ui.Insets.zero())
+    // Assert
+    assert side == CanvasView { x: -100.0 } && bar == CanvasView { y: -24.0 } && large == CanvasView { x: -200.0 } && side.reveal(area, PAPER, ui.Insets.zero()) == side
+}
+
+priv struct Paper { canvas: Canvas = Canvas {}, view: CanvasView = CanvasView {}, moving: Move = Move {}, clicks: u64 = 0 }
+
+@derive(Eq, std.Show, Copy)
+priv enum PaperMsg { Canvas { event: CanvasEvent }, Move { event: MoveEvent } }
+
+impl ui.App<PaperMsg> for Paper {
+    fn draw(a: Self, mut v: ui.View<PaperMsg>) {
+        v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.stack("paper", ui.Box { w: .Fixed(400.0), h: .Fixed(300.0) }) { mut v =>
+                v.col("note", ui.Box { w: .Fixed(50.0), h: .Fixed(50.0) }) { _ => {} }
+                if !a.canvas.space { on_move(mut v, a.moving, 1, "Note", "") { event => .Move(event) } }
+            }
+            on_canvas(mut v, a.canvas, "Paper", "100 %", { event => .Canvas(event) }) { move _e => .Pass }
+        }
+    }
+
+    fn on(mut a: Self, m: PaperMsg, mut _cmds: ui.Cmds<PaperMsg>) {
+        match m {
+            .Canvas(event) => match a.canvas.hear(event, a.view, PAPER, ZOOMS) {
+                .Nothing => {}
+                .Click => a.clicks += 1
+                .Set(view) => a.view = view
+            }
+            .Move(event) => { let _ = a.moving.hear(event, MoveRules { scale: a.view.zoom }) }
+        }
+    }
+}
+
+test "a drag on an empty place moves the view, and a press that stays is a click" {
+    // Arrange
+    let d = hand_stage<Paper, PaperMsg>(Paper {})
+    // Act
+    d.down(200.0, 200.0)
+    d.pull(230.0, 190.0)
+    let pans = d.app.canvas.pans()
+    d.up(230.0, 190.0)
+    d.down(200.0, 200.0)
+    d.up(201.0, 200.0)
+    // Assert
+    assert d.app.view == CanvasView { x: 30.0, y: -10.0 } && d.app.clicks == 1 && pans && !d.app.canvas.pans()
+}
+
+test "the wheel moves the view, and with Control it changes the zoom at the pointer" {
+    // Arrange
+    let d = hand_stage<Paper, PaperMsg>(Paper {})
+    d.pull(100.0, 100.0)
+    // Act
+    d.put(.Wheel { x: 100.0, y: 100.0, dx: 10.0, dy: 30.0 })
+    let moved_view = d.app.view
+    let below = moved_view.to_canvas(Spot { x: 100.0, y: 100.0 })
+    d.host(ui.engine.EV_SCROLL, WITH_CTRL, 0, 20 * 16)
+    // Assert
+    assert moved_view == CanvasView { x: -10.0, y: -30.0 } && near(d.app.view.zoom, std.f32.exp(0.2)) && near_spot(d.app.view.to_canvas(Spot { x: 100.0, y: 100.0 }), below)
+}
+
+test "the keys change the zoom, and another key is for the application" {
+    // Arrange
+    let d = hand_stage<Paper, PaperMsg>(Paper {})
+    d.focus(ui.key("root").child("paper"))
+    // Act
+    d.key(.Char('+'))
+    let large = d.app.view.zoom
+    d.key(.Char('0'))
+    let whole = d.app.view.zoom
+    d.put(.Commit { text: "-" })
+    d.key(.Char('a'))
+    // Assert
+    assert large == 1.25 && near(whole, 1.0) && near(d.app.view.zoom, 0.8)
+}
+
+test "the middle button moves the view, and the left one moves the thing" {
+    // Arrange
+    let d = hand_stage<Paper, PaperMsg>(Paper {})
+    let middle = 2u32 << ui.engine.BUTTON_SHIFT
+    d.pull(200.0, 20.0)
+    // Act
+    d.host(ui.engine.EV_DOWN, middle, 200 * 16, 20 * 16)
+    d.pull(240.0, 20.0)
+    d.host(ui.engine.EV_UP, middle, 240 * 16, 20 * 16)
+    let view = d.app.view
+    d.down(20.0, 20.0)
+    d.pull(40.0, 20.0)
+    // Assert
+    assert view == CanvasView { x: 40.0 } && d.app.view == view && d.app.moving.away(1) == Spot { x: 20.0 }
+}
+
+test "with Space down a press on a thing moves the view, until Space goes up" {
+    // Arrange
+    let d = hand_stage<Paper, PaperMsg>(Paper {})
+    d.focus(ui.key("root").child("paper"))
+    // Act
+    d.key(.Space)
+    d.down(20.0, 20.0)
+    d.pull(60.0, 20.0)
+    d.up(60.0, 20.0)
+    let view = d.app.view
+    d.host(ui.engine.EV_KEY_UP, 0, 32, 32)
+    // Assert
+    assert view == CanvasView { x: 40.0 } && !d.app.canvas.space && d.app.moving.held is .None
+}
+
+// Every order of the hand, the wheel and the keys
+
+@derive(Eq, std.Show)
+priv struct PaperWorld { canvas: Canvas, view: CanvasView, down: bool, turns: u64, slip: bool }
+
+impl std.Hash for PaperWorld { fn hash(w: Self) -> u64 { shown_hash(w) } }
+
+priv struct CanvasModel { turns: u64 = 5, zoom_in_hand: bool = false }
+
+impl verify.Named<CanvasEvent> for CanvasModel { fn action_name(_m: Self, e: CanvasEvent) -> str { std.text.show(e) } }
+
+impl verify.Model<PaperWorld, CanvasEvent> for CanvasModel {
+    fn init(m: Self, mut out: Vec<PaperWorld>) { out.push(PaperWorld { canvas: Canvas {}, view: CanvasView {}, down: false, turns: m.turns, slip: false }) }
+
+    fn actions(_m: Self, w: PaperWorld, mut out: Vec<CanvasEvent>) {
+        if w.turns == 0 { return }
+        if w.down {
+            for x in [101.0f32, 164.0] { out.push(.Pull(Spot { x, y: 100.0 })) }
+            out.push(.Drop)
+        } else { out.push(.Press(Spot { x: 100.0, y: 100.0 })) }
+        for e in [CanvasEvent.Pan(Spot { y: -32.0 }), .Zoom { by: 4.0, at: .Some(Spot { x: 40.0, y: 0.0 }) }, .Zoom { by: 0.01, at: .None }, .Whole] { out.push(e) }
+    }
+
+    fn step(m: Self, old: PaperWorld, e: CanvasEvent) -> Option<PaperWorld> {
+        let w = old.clone()
+        w.turns -= 1
+        w.slip = false
+        if e is .Press(_) { w.down = true }
+        if e is .Drop { w.down = false }
+        if m.zoom_in_hand && e is .Zoom { by, .. } { w.view = w.view.zoom_to(w.view.zoom * by, Spot {}, ZOOMS) }
+        if w.canvas.hear(e, w.view, PAPER, ZOOMS) is .Set(view) { w.view = view }
+        if w.canvas.held is .Some(h) {
+            if e is .Pull(at) { if h.pulled { w.slip = !near_spot(w.view.to_canvas(at), h.from.to_canvas(h.at)) } }
+        }
+        .Some(w)
+    }
+
+    fn check(_m: Self, w: PaperWorld, mut out: Vec<verify.FailureId>) {
+        must(w.view.zoom >= ZOOMS.min && w.view.zoom <= ZOOMS.max, "the_zoom_is_between_its_limits", mut out)
+        must(!w.slip, "the_place_that_the_hand_took_stays_below_it", mut out)
+        must(w.down || w.canvas.held is .None, "the_view_does_not_follow_a_hand_that_left", mut out)
+    }
+}
+
+test "model: no order of the hand and of the wheel loses the place below the hand" {
+    let space = verify.spec<CanvasModel, PaperWorld, CanvasEvent>(CanvasModel {}).explore(.{ name: "canvas", deadlock: false })
+    assert space.states_len() > 200
+}
+
+test "model: the check finds a zoom that changes while the hand has the view" {
+    let proof = verify.spec<CanvasModel, PaperWorld, CanvasEvent>(CanvasModel { zoom_in_hand: true }).try_explore(.{ name: "canvas", deadlock: false }).verdict
+    verify.breaks("the_zoom_changes_in_the_hand", proof, op: .Some("state")).assert_caught()
+}

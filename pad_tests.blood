@@ -1,0 +1,159 @@
+namespace behave
+
+priv const PERCENT: PadRange = PadRange { x: PadAxis { min: 0.0, max: 100.0, step: 1.0 }, y: PadAxis { min: 0.0, max: 100.0, step: 1.0 } }
+
+test "a step does not add the error of the decimals, and stays on the surface" {
+    // Arrange
+    let s = Pad {}
+    let value = Spot { x: 0.1, y: 0.95 }
+    // Act
+    for _ in 0..2u64 { if s.hear(.Step(Spot { x: 10.0, y: 1.0 }), value, PadRange {}) is .Keep(to) { value = to } }
+    let past = s.hear(.Step(Spot { y: 10.0 }), value, PadRange {})
+    // Assert
+    assert near_spot(value, Spot { x: 0.3, y: 0.97 })
+    assert past is .Keep(to) && to.y == 1.0
+}
+
+test "the last step is the last that the axis has" {
+    // Arrange
+    let s = Pad {}
+    let range = PadRange { x: PadAxis { min: 1.0, max: 10.0, step: 2.0 }, ..PERCENT }
+    // Act
+    let last = s.hear(.End(true), Spot { x: 1.0 }, range)
+    // Assert
+    assert last is .Keep(to) && to.x == 9.0
+}
+
+test "a move without a press, and a key that changes nothing, do nothing" {
+    // Arrange
+    let s = Pad {}
+    // Act
+    let pull = s.hear(.Pull(Spot { x: 0.5, y: 0.5 }), Spot {}, PERCENT)
+    let key = s.hear(.End(false), Spot {}, PERCENT)
+    let drop = s.hear(.Drop, Spot {}, PERCENT)
+    // Assert
+    assert pull is .Nothing && key is .Nothing && drop is .Nothing
+}
+
+@derive(Eq)
+priv struct PadApp { pad: Pad = Pad {}, value: Spot = Spot { x: 50.0, y: 50.0 }, kept: Vec<Spot> = [], rtl: bool = false }
+
+impl ui.App<PadEvent> for PadApp {
+    fn draw(a: Self, mut v: ui.View<PadEvent>) {
+        v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.col("pad", ui.Box { w: .Fixed(200.0), h: .Fixed(100.0) }) { _ => {} }
+            on_pad(mut v, a.pad, a.value, PERCENT, "Point", "50, 50", a.rtl) { e => e }
+            v.button("after", "After", .Drop)
+        }
+    }
+
+    fn on(mut a: Self, e: PadEvent, mut _cmds: ui.Cmds<PadEvent>) {
+        match a.pad.hear(e, a.value, PERCENT) {
+            .Nothing => {}
+            .Set(to) => a.value = to
+            .Keep(to) => {
+                a.value = to
+                a.kept.push(to)
+            }
+        }
+    }
+}
+
+test "a press goes to the point, a drag follows the hand out of the surface, and the release keeps the value" {
+    // Arrange
+    let d = hand_stage<PadApp, PadEvent>(PadApp {})
+    // Act
+    d.down(50.0, 25.0)
+    let pressed = d.app.value
+    d.pull(500.0, 90.0)
+    let pulled = d.app.value
+    d.up(500.0, 90.0)
+    // Assert
+    assert pressed == Spot { x: 25.0, y: 75.0 } && pulled == Spot { x: 100.0, y: 10.0 } && d.app.kept == [pulled]
+}
+
+test "the keys move the point after a press, and Shift goes ten steps" {
+    // Arrange
+    let d = hand_stage<PadApp, PadEvent>(PadApp {})
+    d.focus(ui.key("root").child("pad"))
+    // Act
+    d.key(.Right)
+    d.key(.Up, ui.Mods { shift: true })
+    d.key(.PageDown)
+    d.key(.Right, ui.Mods { opt: true })
+    let moved = d.app.value
+    d.key(.End)
+    // Assert
+    assert moved == Spot { x: 51.0, y: 50.0 } && d.app.value.x == 100.0 && d.app.kept.len() == 4
+}
+
+test "from right to left, the surface starts at the right" {
+    // Arrange
+    let d = hand_stage<PadApp, PadEvent>(PadApp { rtl: true })
+    // Act
+    d.down(50.0, 50.0)
+    d.up(50.0, 50.0)
+    d.key(.Right)
+    // Assert
+    assert d.app.value == Spot { x: 74.0, y: 50.0 }
+}
+
+test "the surface is a stop of the Tab key" {
+    // Arrange
+    let d = hand_stage<PadApp, PadEvent>(PadApp {})
+    // Act
+    d.key(.Tab)
+    d.key(.Right)
+    // Assert
+    assert d.app.value.x == 51.0
+}
+
+// Every order of the events of a surface
+
+@derive(Eq, std.Show)
+priv struct PadWorld { pad: Pad, value: Spot, down: bool, turns: u64 }
+
+impl std.Hash for PadWorld { fn hash(w: Self) -> u64 { shown_hash(w) } }
+
+priv struct PadModel { turns: u64 = 5, lose_drop: bool = false }
+
+impl verify.Named<PadEvent> for PadModel { fn action_name(_m: Self, e: PadEvent) -> str { std.text.show(e) } }
+
+impl verify.Model<PadWorld, PadEvent> for PadModel {
+    fn init(m: Self, mut out: Vec<PadWorld>) { out.push(PadWorld { pad: Pad {}, value: Spot { x: 40.0, y: 40.0 }, down: false, turns: m.turns }) }
+
+    fn actions(_m: Self, w: PadWorld, mut out: Vec<PadEvent>) {
+        if w.turns == 0 { return }
+        for x in [-0.4f32, 0.0, 0.333, 1.2] { out.push(if w.down { .Pull(Spot { x, y: 0.5 }) } else { .Press(Spot { x, y: 0.5 }) }) }
+        if w.down { out.push(.Drop) }
+        for e in [PadEvent.Step(Spot { x: 10.0, y: -10.0 }), .Page(true), .Page(false), .End(true), .End(false)] { out.push(e) }
+    }
+
+    fn step(m: Self, old: PadWorld, e: PadEvent) -> Option<PadWorld> {
+        let w = old.clone()
+        w.turns -= 1
+        if e is .Press { .. } { w.down = true }
+        if e is .Drop { w.down = false }
+        if e is .Drop && m.lose_drop { return .Some(w) }
+        match w.pad.hear(e, w.value, PERCENT) {
+            .Nothing => {}
+            .Set(to) | .Keep(to) => w.value = to
+        }
+        .Some(w)
+    }
+
+    fn check(_m: Self, w: PadWorld, mut out: Vec<verify.FailureId>) {
+        for n in [w.value.x, w.value.y] { must(n >= 0.0 && n <= 100.0 && n == std.f32.round(n), "the_value_is_a_step_of_its_axis", mut out) }
+        must(w.pad.held == w.down, "the_surface_is_held_only_while_the_button_is_down", mut out)
+    }
+}
+
+test "model: a surface always has a good value, and lets it go with the button" {
+    let space = verify.spec<PadModel, PadWorld, PadEvent>(PadModel {}).explore(.{ name: "pad", deadlock: false })
+    assert space.states_len() > 100
+}
+
+test "model: the check finds a surface that does not hear the release" {
+    let proof = verify.spec<PadModel, PadWorld, PadEvent>(PadModel { lose_drop: true }).try_explore(.{ name: "pad", deadlock: false }).verdict
+    verify.breaks("release_is_lost", proof, op: .Some("state")).assert_caught()
+}

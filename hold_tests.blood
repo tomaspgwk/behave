@@ -1,0 +1,196 @@
+namespace behave
+
+priv const CONFIRM: HoldRules = HoldRules { delay_ms: 1000 }
+
+test "a press is held after its delay, one time" {
+    // Arrange
+    let s = Hold {}
+    let _ = s.hear(.Press(.Some(Spot {})), CONFIRM, 100)
+    // Act
+    let early = s.hear(.Tick, CONFIRM, 1099)
+    let half = s.part(CONFIRM, 600)
+    let held = s.hear(.Tick, CONFIRM, 1100)
+    let again = s.hear(.Tick, CONFIRM, 9000)
+    // Assert
+    assert early is .Nothing && half == 0.5 && held is .Held(1) && again is .Nothing && s.wakes_at() is .None && s.part(CONFIRM, 1100) == 1.0
+}
+
+test "a short press is a click, and a held one is not" {
+    // Arrange
+    let s = Hold {}
+    // Act
+    let _ = s.hear(.Press(.None), CONFIRM, 0)
+    let short = s.hear(.Release, CONFIRM, 300)
+    let _ = s.hear(.Press(.None), CONFIRM, 1000)
+    let _ = s.hear(.Tick, CONFIRM, 2000)
+    let long = s.hear(.Release, CONFIRM, 2100)
+    // Assert
+    assert short is .Click && long is .Release && s.press is .None
+}
+
+test "a held press says it again until the application stops it" {
+    // Arrange
+    let s = Hold {}
+    let rules = HoldRules { delay_ms: 300, every_ms: 50 }
+    let _ = s.hear(.Press(.None), rules, 0)
+    // Act
+    let first = s.hear(.Tick, rules, 300)
+    let second = s.hear(.Tick, rules, 350)
+    s.rest()
+    let third = s.hear(.Tick, rules, 400)
+    // Assert
+    assert first is .Held(1) && second is .Held(2) && third is .Nothing && s.press is .Some(_)
+}
+
+test "a pointer that goes far is not a press, but it can move after the press is held" {
+    // Arrange
+    let s = Hold {}
+    let _ = s.hear(.Press(.Some(Spot {})), CONFIRM, 0)
+    // Act
+    let close = s.hear(.Pull(Spot { x: 6.0, y: 8.0 }), CONFIRM, 10)
+    let _ = s.hear(.Tick, CONFIRM, 1000)
+    let after = s.hear(.Pull(Spot { x: 90.0 }), CONFIRM, 1010)
+    let _ = s.hear(.Press(.Some(Spot {})), CONFIRM, 2000)
+    let far = s.hear(.Pull(Spot { x: 11.0 }), CONFIRM, 2010)
+    // Assert
+    assert close is .Nothing && after is .Nothing && far is .Cancel && s.hear(.Release, CONFIRM, 2020) is .Nothing
+}
+
+priv struct Danger { hold: Hold = Hold {}, now: u64 = 0, done: Vec<HoldDone> = [] }
+
+impl ui.App<HoldEvent> for Danger {
+    fn draw(a: Self, mut v: ui.View<HoldEvent>) {
+        v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.col("delete", ui.Box { w: .Fixed(100.0), h: .Fixed(40.0) }) { _ => {} }
+            on_hold(mut v, a.hold, "Delete") { e => e }
+            v.button("other", "Other", .Tick)
+        }
+    }
+
+    fn on(mut a: Self, e: HoldEvent, mut _cmds: ui.Cmds<HoldEvent>) {
+        let done = a.hold.hear(e, CONFIRM, a.now)
+        if !(done is .Nothing) { a.done.push(done) }
+    }
+}
+
+test "the pointer holds the button, and a short press is one click" {
+    // Arrange
+    let d = hand_stage<Danger, HoldEvent>(Danger {})
+    // Act
+    d.down(20.0, 20.0)
+    d.app.now = 1000
+    d.app.on(.Tick, mut ui.Cmds.new<HoldEvent>())
+    d.up(20.0, 20.0)
+    d.down(20.0, 20.0)
+    d.up(20.0, 20.0)
+    // Assert
+    assert d.app.done == [HoldDone.Held(1), .Release, .Click]
+}
+
+test "a key holds the button until it goes up, and its repeats do nothing" {
+    // Arrange
+    let d = hand_stage<Danger, HoldEvent>(Danger {})
+    d.focus(ui.key("root").child("delete"))
+    // Act
+    d.key(.Space)
+    d.key(.Space)
+    d.app.now = 1000
+    d.app.on(.Tick, mut ui.Cmds.new<HoldEvent>())
+    d.host(ui.engine.EV_KEY_UP, 0, 32, 32)
+    // Assert
+    assert d.app.done == [HoldDone.Held(1), .Release]
+}
+
+test "Escape and a lost focus cancel the press, and its release is not a click" {
+    // Arrange
+    let d = hand_stage<Danger, HoldEvent>(Danger {})
+    // Act
+    d.down(20.0, 20.0)
+    d.key(.Escape)
+    d.up(20.0, 20.0)
+    d.key(.Enter)
+    d.focus(ui.key("root").child("other"))
+    d.key(.Tab)
+    // Assert
+    assert d.app.done == [HoldDone.Cancel, .Cancel] && d.app.hold.press is .None
+}
+
+test "a screen reader presses the button as a click" {
+    // Arrange
+    let d = hand_stage<Danger, HoldEvent>(Danger {})
+    // Act
+    d.put(.Activate { id: ui.key("root").child("delete") })
+    // Assert
+    assert d.app.done == [HoldDone.Click]
+}
+
+// Every order of a press and of the clock
+
+@derive(Eq, std.Show)
+priv struct HoldWorld { hold: Hold, now: u64, down: bool, since: u64, held: u64, clicks: u64, long_click: bool, early: bool }
+
+impl std.Hash for HoldWorld { fn hash(w: Self) -> u64 { shown_hash(w) } }
+
+@derive(Eq, std.Show, Copy)
+priv enum HoldAct { Send { event: HoldEvent }, Wait }
+
+priv struct HoldModel { end: u64 = 8, early_tick: bool = false }
+
+priv const QUICK: HoldRules = HoldRules { delay_ms: 2, every_ms: 1, slack: 10.0 }
+
+impl verify.Named<HoldAct> for HoldModel { fn action_name(_m: Self, a: HoldAct) -> str { std.text.show(a) } }
+
+impl verify.Model<HoldWorld, HoldAct> for HoldModel {
+    fn init(_m: Self, mut out: Vec<HoldWorld>) { out.push(HoldWorld { hold: Hold {}, now: 0, down: false, since: 0, held: 0, clicks: 0, long_click: false, early: false }) }
+
+    fn actions(m: Self, w: HoldWorld, mut out: Vec<HoldAct>) {
+        if w.now < m.end { out.push(.Wait) }
+        out.push(.Send(.Tick))
+        if w.down {
+            for e in [HoldEvent.Release, .Cancel, .Pull(Spot { x: 4.0 }), .Pull(Spot { x: 40.0 })] { out.push(.Send(e)) }
+        } else if w.clicks < 3 { out.push(.Send(.Press(.Some(Spot {})))) }
+    }
+
+    fn step(m: Self, old: HoldWorld, a: HoldAct) -> Option<HoldWorld> {
+        let w = old.clone()
+        let .Send(e) = a else {
+            w.now += 1
+            return .Some(w)
+        }
+        if e is .Press(_) {
+            w.down = true
+            w.since = w.now
+            w.held = 0
+        }
+        if e is .Release { w.down = false }
+        match w.hold.hear(e, QUICK, w.now + (if m.early_tick && e is .Tick { 1 } else { 0 })) {
+            .Held(count) => {
+                w.held = count
+                if w.now < w.since + QUICK.delay_ms { w.early = true }
+            }
+            .Click => {
+                w.clicks += 1
+                if w.held > 0 { w.long_click = true }
+            }
+            _ => {}
+        }
+        .Some(w)
+    }
+
+    fn check(_m: Self, w: HoldWorld, mut out: Vec<verify.FailureId>) {
+        must(!w.early, "a_press_is_not_held_before_its_delay", mut out)
+        must(!w.long_click, "a_held_press_is_not_a_click", mut out)
+        must(w.down || w.hold.press is .None, "no_press_stays_after_the_release", mut out)
+        must(w.down || w.hold.wakes_at() is .None, "a_control_without_a_press_does_not_wake", mut out)
+    }
+}
+
+test "model: no order of a press holds it early, or clicks after it" {
+    let space = verify.spec<HoldModel, HoldWorld, HoldAct>(HoldModel {}).explore(.{ name: "hold", deadlock: false })
+    assert space.states_len() > 200
+}
+
+test "model: the check finds a clock that goes fast" {
+    let proof = verify.spec<HoldModel, HoldWorld, HoldAct>(HoldModel { early_tick: true }).try_explore(.{ name: "hold", deadlock: false }).verdict
+    verify.breaks("the_delay_is_short", proof, op: .Some("state")).assert_caught()
+}

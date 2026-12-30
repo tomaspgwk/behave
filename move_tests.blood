@@ -1,0 +1,204 @@
+namespace behave
+
+priv const BOARD: MoveRules = MoveRules { step: 10.0, large: 50.0, bounds: .Some(Area { w: 200.0, h: 100.0 }) }
+
+test "a press that the hand does not move is a click" {
+    // Arrange
+    let s = Move {}
+    // Act
+    let _ = s.hear(.Press { key: 4, at: Spot { x: 10.0, y: 10.0 } }, BOARD)
+    let _ = s.hear(.Pull { at: Spot { x: 12.0, y: 8.0 }, free: false }, BOARD)
+    let away = s.away(4)
+    // Assert
+    assert away == Spot {} && s.hear(.Drop, BOARD) is .Click(4) && s.held is .None
+}
+
+test "a thing starts under the hand, also after the first points of the drag" {
+    // Arrange
+    let s = Move {}
+    // Act
+    let _ = s.hear(.Press { key: 4, at: Spot { x: 10.0, y: 10.0 } }, BOARD)
+    let _ = s.hear(.Pull { at: Spot { x: 14.0, y: 10.0 }, free: false }, BOARD)
+    // Assert
+    assert s.away(4) == Spot { x: 4.0 } && s.away(5) == Spot {}
+}
+
+test "the zoom of the surface does not change where the hand has a thing" {
+    // Arrange
+    let s = Move {}
+    let rules = MoveRules { scale: 2.0, ..BOARD }
+    // Act
+    let _ = s.hear(.Press { key: 1, at: Spot {} }, rules)
+    let _ = s.hear(.Pull { at: Spot { x: 100.0, y: 40.0 }, free: false }, rules)
+    // Assert
+    assert s.hear(.Drop, rules) == MoveDone.Shift { key: 1, by: Spot { x: 50.0, y: 20.0 } }
+}
+
+test "a thing goes to the grid, and stays in its bounds" {
+    // Arrange
+    let at = Spot { x: 13.0, y: 20.0 }
+    // Act
+    let near_place = BOARD.place(at, Spot { x: 14.0, y: 4.0 })
+    let far_place = BOARD.place(at, Spot { x: 900.0, y: -900.0 })
+    let line = MoveRules { axis: .X, ..BOARD }.place(Spot { x: 13.0, y: 7.0 }, Spot { x: 10.0 })
+    // Assert
+    assert near_place == Spot { x: 30.0, y: 20.0 } && far_place == Spot { x: 200.0, y: 0.0 } && line == Spot { x: 20.0, y: 7.0 }
+}
+
+test "a small step puts a thing on its grid" {
+    // Arrange
+    let rules = MoveRules { step: 0.5 }
+    // Act
+    let to = rules.place(Spot { x: 1.2 }, Spot { x: 0.5 })
+    // Assert
+    assert to.x == 1.5
+}
+
+test "an axis that is locked does not move" {
+    // Arrange
+    let s = Move {}
+    let rules = MoveRules { axis: .Y, ..BOARD }
+    // Act
+    let side = s.hear(.Nudge { key: 1, to: Spot { x: 1.0 }, large: false }, rules)
+    let _ = s.hear(.Press { key: 1, at: Spot {} }, rules)
+    let _ = s.hear(.Pull { at: Spot { x: 30.0, y: 30.0 }, free: false }, rules)
+    // Assert
+    assert side is .Nothing && s.away(1) == Spot { y: 30.0 }
+}
+
+test "the application can put the thing on a line while the hand has it" {
+    // Arrange
+    let s = Move {}
+    // Act
+    let _ = s.hear(.Press { key: 1, at: Spot {} }, BOARD)
+    s.snap(Spot { x: 100.0 })
+    let before = s.away(1)
+    let _ = s.hear(.Pull { at: Spot { x: 95.0, y: 20.0 }, free: false }, BOARD)
+    s.snap(Spot { x: 100.0, y: 20.0 })
+    // Assert
+    assert before == Spot {} && s.hear(.Drop, BOARD) == MoveDone.Shift { key: 1, by: Spot { x: 100.0, y: 20.0 } }
+}
+
+priv struct Desk { moving: Move = Move {}, spots: Vec<Spot> = [Spot { x: 20.0, y: 20.0 }, Spot { x: 200.0, y: 20.0 }], clicks: Vec<u64> = [], frees: u64 = 0 }
+
+impl ui.App<MoveEvent> for Desk {
+    fn draw(a: Self, mut v: ui.View<MoveEvent>) {
+        v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            for i in 0..a.spots.len() {
+                let p = a.spots[i].plus(a.moving.away(i))
+                v.col_ix(i, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: p.y, right: 0.0, bottom: 0.0, left: p.x } }) { mut v =>
+                    v.col("note", ui.Box { w: .Fixed(60.0), h: .Fixed(40.0) }) { _ => {} }
+                    on_move(mut v, a.moving, i, "Note", "20, 20") { e => e }
+                }
+            }
+        }
+    }
+
+    fn on(mut a: Self, e: MoveEvent, mut _cmds: ui.Cmds<MoveEvent>) {
+        if e is .Pull { free: true, .. } { a.frees += 1 }
+        match a.moving.hear(e, BOARD) {
+            .Nothing => {}
+            .Click(key) => a.clicks.push(key)
+            .Shift { key, by } => a.spots[key] = BOARD.place(a.spots[key], by)
+        }
+    }
+}
+
+test "the pointer moves a note and leaves the others, and Escape puts it back" {
+    // Arrange
+    let d = hand_stage<Desk, MoveEvent>(Desk {})
+    // Act
+    d.down(30.0, 30.0)
+    d.pull(60.0, 50.0)
+    d.pull(72.0, 61.0)
+    d.up(72.0, 61.0)
+    let put = d.app.spots.clone()
+    d.down(70.0, 60.0)
+    d.pull(150.0, 60.0)
+    let held = d.app.moving.away(0)
+    d.key(.Escape)
+    d.pull(170.0, 60.0)
+    d.up(170.0, 60.0)
+    // Assert
+    assert put == [Spot { x: 60.0, y: 50.0 }, Spot { x: 200.0, y: 20.0 }]
+    assert held == Spot { x: 80.0 } && d.app.spots == put && d.app.clicks.is_empty()
+}
+
+test "Alt and an arrow move the note with the focus, and an arrow alone does not" {
+    // Arrange
+    let d = hand_stage<Desk, MoveEvent>(Desk {})
+    d.down(30.0, 30.0)
+    d.up(30.0, 30.0)
+    // Act
+    d.key(.Right)
+    d.key(.Right, ui.Mods { opt: true })
+    d.key(.Down, ui.Mods { opt: true, shift: true })
+    // Assert
+    assert d.app.clicks == [0] && d.app.spots[0] == Spot { x: 30.0, y: 70.0 }
+}
+
+test "the application knows that Alt is down during a drag" {
+    // Arrange
+    let d = hand_stage<Desk, MoveEvent>(Desk {})
+    // Act
+    d.down(30.0, 30.0)
+    d.host(ui.engine.EV_MOVE, WITH_ALT, 60 * 16, 50 * 16)
+    // Assert
+    assert d.app.frees == 1
+}
+
+// Every order of the events of the hand
+
+@derive(Eq, std.Show)
+priv struct MoveWorld { moving: Move, spot: Spot, start: Spot, down: bool, back: bool, turns: u64 }
+
+impl std.Hash for MoveWorld { fn hash(w: Self) -> u64 { shown_hash(w) } }
+
+priv struct MoveModel { turns: u64 = 6, keep_after_cancel: bool = false }
+
+impl verify.Named<MoveEvent> for MoveModel { fn action_name(_m: Self, e: MoveEvent) -> str { std.text.show(e) } }
+
+impl verify.Model<MoveWorld, MoveEvent> for MoveModel {
+    fn init(m: Self, mut out: Vec<MoveWorld>) { out.push(MoveWorld { moving: Move {}, spot: Spot { x: 20.0, y: 20.0 }, start: Spot { x: 20.0, y: 20.0 }, down: false, back: false, turns: m.turns }) }
+
+    fn actions(_m: Self, w: MoveWorld, mut out: Vec<MoveEvent>) {
+        if w.turns == 0 { return }
+        if w.down {
+            for x in [-500.0f32, 1.0, 34.0] { out.push(.Pull { at: Spot { x, y: 16.0 }, free: false }) }
+            out.push(.Drop)
+        } else { out.push(.Press { key: 0, at: Spot {} }) }
+        out.push(.Cancel)
+        for to in [Spot { x: 1.0 }, Spot { y: -1.0 }] { out.push(.Nudge { key: 0, to, large: to.y != 0.0 }) }
+    }
+
+    fn step(m: Self, old: MoveWorld, e: MoveEvent) -> Option<MoveWorld> {
+        let w = old.clone()
+        w.turns -= 1
+        if e is .Press { .. } {
+            w.down = true
+            w.back = false
+            w.start = w.spot
+        }
+        if e is .Drop { w.down = false }
+        if e is .Cancel { w.back = w.down }
+        if !(e is .Cancel && m.keep_after_cancel) { if w.moving.hear(e, BOARD) is .Shift { by, .. } { w.spot = BOARD.place(w.spot, by) } }
+        if e is .Nudge { .. } { w.start = w.spot }
+        .Some(w)
+    }
+
+    fn check(_m: Self, w: MoveWorld, mut out: Vec<verify.FailureId>) {
+        must(w.spot.x >= 0.0 && w.spot.x <= 200.0 && w.spot.y >= 0.0 && w.spot.y <= 100.0, "the_thing_is_in_its_bounds", mut out)
+        must(w.down || w.moving.held is .None, "no_thing_stays_with_a_hand_that_left", mut out)
+        must(!w.back || w.spot == w.start, "a_cancelled_drag_moves_nothing", mut out)
+    }
+}
+
+test "model: no order of the hand takes a thing out of its bounds or moves it after a cancel" {
+    let space = verify.spec<MoveModel, MoveWorld, MoveEvent>(MoveModel {}).explore(.{ name: "move", deadlock: false })
+    assert space.states_len() > 200
+}
+
+test "model: the check finds a drag that does not hear the cancel" {
+    let proof = verify.spec<MoveModel, MoveWorld, MoveEvent>(MoveModel { keep_after_cancel: true }).try_explore(.{ name: "move", deadlock: false }).verdict
+    verify.breaks("cancel_is_lost", proof, op: .Some("state")).assert_caught()
+}

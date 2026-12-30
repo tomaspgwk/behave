@@ -9,6 +9,8 @@ pub struct Sort {
     pub off: bool = false
     /// How many rows the hand took, to give each drag its own motion.
     pub serial: u64 = 0
+    /// What the last row did, for a screen reader.
+    pub note: Option<SortNote> = .None
 }
 
 @derive(Eq, std.Show, Copy)
@@ -21,6 +23,8 @@ pub struct Held {
     pub scroll: f32 = 0.0
     /// The hand left it, and it goes to its place.
     pub landed: bool = false
+    /// The keyboard has it, and not the pointer.
+    pub keys: bool = false
 }
 
 /// The list at this moment. `[first, end)` are the entries that can move.
@@ -35,6 +39,11 @@ pub enum SortEvent {
     Cancel
     /// The row is in its place. Send it `LAND_MS` after `SortDone.Land`.
     Settle
+    /// The keyboard takes the row `from`, which is at `area`. `Drop` and `Cancel` end it too.
+    Take { from: u64, area: Area }
+    Step { down: bool }
+    /// The first place, or the last one.
+    End { last: bool }
 }
 
 /// What the owner of the list must do after an event.
@@ -57,23 +66,47 @@ pub fn Sort.hear(mut s: Sort, event: SortEvent, b: SortBox) -> SortDone {
     match event {
         .Pull { from, area, dy } => {
             if s.off { return .Nothing }
-            let old = if s.held is .Some(h) { if h.landed { return .Nothing } else { h } } else {
+            let old = if s.held is .Some(h) { if h.landed || h.keys { return .Nothing } else { h } } else {
                 if std.num.max(dy, -dy) < PULL_MIN { return .Nothing }
                 s.serial += 1
+                s.say(.Take, from, b)
                 Held { from, to: from, area, scroll: b.scroll }
             }
             s.held = .Some(Held { dy, ..old })
             s.aim(b)
+            if s.held is .Some(h) { if h.to != old.to { s.say(.Move, h.to, b) } }
             .Nothing
         }
         .Drop => {
             s.off = false
             let .Some(h) = s.held else { return .Nothing }
+            if h.landed { return .Nothing }
+            s.say(.Drop, h.to, b)
+            if h.keys {
+                s.stop()
+                return if h.from == h.to { .Nothing } else { .Move { from: h.from, to: h.to } }
+            }
             s.held = .Some(Held { landed: true, ..h })
             .Land
         }
         .Cancel => {
+            if s.held is .Some(h) { s.say(.Cancel, h.from, b) }
             s.stop()
+            .Nothing
+        }
+        .Take { from, area } => {
+            if s.off || s.held is .Some(_) || from < b.first || from >= b.end { return .Nothing }
+            s.serial += 1
+            s.held = .Some(Held { from, to: from, area, scroll: b.scroll, keys: true })
+            s.say(.Take, from, b)
+            .Nothing
+        }
+        .Step(down) => {
+            if s.held is .Some(h) { s.put(if down { h.to + 1 } else { h.to.saturating_sub(1) }, b) }
+            .Nothing
+        }
+        .End(last) => {
+            s.put(if last { b.end } else { b.first }, b)
             .Nothing
         }
         .Settle => {
@@ -90,6 +123,10 @@ pub fn Sort.aim(mut s: Sort, b: SortBox) {
     let .Some(h) = s.held else { return }
     if h.landed { return }
     if h.from < b.first || h.from >= b.end { return s.stop() }
+    if h.keys {
+        s.held = .Some(Held { to: std.num.clamp(h.to, b.first, b.end - 1), ..h })
+        return
+    }
     let far = h.dy + b.scroll - h.scroll
     let place = std.num.max(h.from.to_f32() + std.f32.round(far / b.row), 0.0)
     s.held = .Some(Held { to: std.num.clamp(place.to_u64(), b.first, b.end - 1), ..h })
@@ -109,22 +146,31 @@ pub fn Sort.stop(mut s: Sort) {
 /// How far the list must scroll in this frame, because the row is at one of its edges.
 pub fn Sort.edge(s: Sort, b: SortBox) -> f32 {
     let .Some(h) = s.held else { return 0.0 }
-    if h.landed { return 0.0 }
+    if h.landed || h.keys { return 0.0 }
     let y = h.area.y + h.dy
     let above = b.top + EDGE_H - y
     let below = y + h.area.h - (b.bottom - EDGE_H)
     if above > 0.0 && b.scroll > 0.0 { -std.num.min(above * 0.25, EDGE_SPEED) } else if below > 0.0 && b.scroll < b.most { std.num.min(below * 0.25, EDGE_SPEED) } else { 0.0 }
 }
 
+/// How far the list must scroll to show the row that the keyboard has. Call it after each key.
+pub fn Sort.seek(s: Sort, b: SortBox) -> f32 {
+    let .Some(h) = s.held else { return 0.0 }
+    if !h.keys { return 0.0 }
+    let y = h.top(b)
+    let by = if y < b.top { y - b.top } else if y + h.area.h > b.bottom { y + h.area.h - b.bottom } else { 0.0 }
+    std.num.clamp(b.scroll + by, 0.0, b.most) - b.scroll
+}
+
 /// The top of the row that moves: below the hand, and at the end in its new place.
 pub fn Held.top(h: Held, b: SortBox) -> f32 {
-    if h.landed { return h.area.y + (h.to.to_f32() - h.from.to_f32()) * b.row - (b.scroll - h.scroll) }
+    if h.landed || h.keys { return h.area.y + (h.to.to_f32() - h.from.to_f32()) * b.row - (b.scroll - h.scroll) }
     std.num.clamp(h.area.y + h.dy, b.top - 8.0, std.num.max(b.bottom - h.area.h + 8.0, b.top))
 }
 
 /// The same, with the motion of the hand and of the landing.
 pub fn Sort.glide<Msg>(s: Sort, mut v: ui.View<Msg>, h: Held, b: SortBox) -> f32 {
-    std.num.max(v.spring("held${s.serial}", h.top(b), if h.landed { motion.SWIFT } else { motion.LEAD }), 0.0)
+    std.num.max(v.spring("held${s.serial}", h.top(b), if h.landed || h.keys { motion.SWIFT } else { motion.LEAD }), 0.0)
 }
 
 /// Puts an entry in its new place.
@@ -142,14 +188,45 @@ pub fn moved<T>(mut list: Vec<T>, from: u64, to: u64) {
 /// Makes the open row one that the hand can move. A press without a movement sends `click`.
 pub fn on_sort<Msg: std.Clone>(mut v: ui.View<Msg>, s: Sort, i: u64, move click: Msg, send: |SortEvent| -> Msg) {
     let busy = s.held is .Some(_) || s.off
+    let keys = if s.held is .Some(h) { h.keys } else { false }
     v.on_drag(|e: ui.DragEvent| -> Option<Msg> {
         match e.kind {
             .Start => .None
             .Move => .Some(send(.Pull { from: i, area: area_of(e.rect), dy: e.dy }))
-            .End => .Some(if busy { send(.Drop) } else { click.clone() })
+            .End => .Some(if keys { send(.Cancel) } else if busy { send(.Drop) } else { click.clone() })
             .Cancel => .Some(send(.Cancel))
         }
     })
+}
+
+/// Puts the keys on the node just closed, which is the list and one stop of `Tab`. Space or Enter
+/// takes the row `active`, which is at `area`. The arrows, Home and End move it, Space or Enter drops
+/// it, and Escape or a lost focus puts it back. `said` is the text of `Sort.note`. `rest` gets the
+/// events that this does not use, for example the arrows while no row is in the hand.
+pub fn on_sort_keys<Msg>(mut v: ui.View<Msg>, s: Sort, active: Option<u64>, area: Area, name: str, said: str, send: |SortEvent| -> Msg, rest: |move ui.InputEvent| -> ui.Reply<Msg>) {
+    let held = if s.held is .Some(h) { h.keys } else { false }
+    v.on_input({ move e =>
+        let (code, mods) = match e.kind {
+            .Key { key, .. } => (key, e.mods)
+            .Blur => if held { return .Send(send(.Cancel)) } else { return rest(move e) }
+            _ => return rest(move e)
+        }
+        // The focus goes to the next control, and then the row goes back.
+        if held && code is .Tab { return .Pass }
+        let .Some(key) = sort_key(code, mods, held) else { return if held { .Take } else { rest(move e) } }
+        match key {
+            .Take => if active is .Some(from) { .Send(send(.Take { from, area })) } else { rest(move e) }
+            .Drop => .Send(send(.Drop))
+            .Cancel => .Send(send(.Cancel))
+            .Up => .Send(send(.Step(false)))
+            .Down => .Send(send(.Step(true)))
+            .First => .Send(send(.End(false)))
+            .Last => .Send(send(.End(true)))
+            .Left | .Right => .Take
+        }
+    })
+    v.describe_label(name)
+    v.describe(0, said)
 }
 
 /// The lines `[first, end)` of a list of `count`, the first one at `top`. `head` is how many lines
@@ -196,6 +273,18 @@ pub fn sort_list<Msg>(mut v: ui.View<Msg>, key: str, s: Sort, at: SortLines, hei
         if from >= last { held_line(mut v, from, line) }
     }
 }
+
+/// Moves the row that the keyboard has.
+priv fn Sort.put(mut s: Sort, to: u64, b: SortBox) {
+    let .Some(h) = s.held else { return }
+    if !h.keys || b.end <= b.first { return }
+    let place = std.num.clamp(to, b.first, b.end - 1)
+    if place == h.to { return }
+    s.held = .Some(Held { to: place, ..h })
+    s.say(.Move, place, b)
+}
+
+priv fn Sort.say(mut s: Sort, step: SortStep, at: u64, b: SortBox) { s.note = .Some(SortNote { step, place: at.saturating_sub(b.first) + 1, total: b.end.saturating_sub(b.first) }) }
 
 /// The entry that has the empty place above it. It can be the one after the last.
 priv fn Held.gap(h: Held) -> u64 { if h.to > h.from { h.to + 1 } else { h.to } }

@@ -1,0 +1,114 @@
+/// A press that must last: to confirm, to talk, or to open more options. A short one is a click.
+namespace behave
+
+@derive(Eq, std.Show, Copy)
+pub struct Hold { pub press: Option<HoldPress> = .None }
+
+@derive(Eq, std.Show, Copy)
+pub struct HoldPress {
+    /// Where the pointer was, in the window. A key has no place.
+    pub at: Option<Spot>
+    pub since_ms: u64
+    /// When the next `Held` is. Nothing: there are no more.
+    pub next_ms: Option<u64>
+    pub count: u64 = 0
+}
+
+@derive(Eq, std.Show, Copy)
+pub struct HoldRules {
+    pub delay_ms: u64 = 500
+    /// How frequently a held press says it again. Zero: one time.
+    pub every_ms: u64 = 0
+    /// How far the pointer can go before the press is held. Farther, it is not a press.
+    pub slack: f32 = 10.0
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum HoldEvent {
+    /// `at` is the place of the pointer. A key gives nothing.
+    Press { at: Option<Spot> }
+    Pull { at: Spot }
+    Release
+    Cancel
+    /// Send it at `Hold.wakes_at`.
+    Tick
+    /// A screen reader pressed the control.
+    Tap
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum HoldDone {
+    Nothing
+    Click
+    /// The press lasted. `count` is one for the first time.
+    Held { count: u64 }
+    /// The user left a held press.
+    Release
+    Cancel
+}
+
+pub fn Hold.hear(mut s: Hold, event: HoldEvent, rules: HoldRules, now_ms: u64) -> HoldDone {
+    match event {
+        .Press(at) => {
+            s.press = .Some(HoldPress { at, since_ms: now_ms, next_ms: .Some(now_ms + rules.delay_ms) })
+            .Nothing
+        }
+        .Pull(at) => {
+            let .Some(p) = s.press else { return .Nothing }
+            let .Some(from) = p.at else { return .Nothing }
+            if p.count > 0 || at.minus(from).far() <= rules.slack { return .Nothing }
+            s.press = .None
+            .Cancel
+        }
+        .Tick => {
+            let .Some(p) = s.press else { return .Nothing }
+            let .Some(next) = p.next_ms else { return .Nothing }
+            if now_ms < next { return .Nothing }
+            s.press = .Some(HoldPress { count: p.count + 1, next_ms: if rules.every_ms > 0 { .Some(now_ms + rules.every_ms) } else { .None }, ..p })
+            .Held(p.count + 1)
+        }
+        .Release => {
+            let .Some(p) = s.press else { return .Nothing }
+            s.press = .None
+            if p.count == 0 { .Click } else { .Release }
+        }
+        .Cancel => {
+            if s.press is .None { return .Nothing }
+            s.press = .None
+            .Cancel
+        }
+        .Tap => if s.press is .None { .Click } else { .Nothing }
+    }
+}
+
+/// Stops the repeats, for example at a limit. The press continues until its end.
+pub fn Hold.rest(mut s: Hold) { if s.press is .Some(p) { s.press = .Some(HoldPress { next_ms: .None, ..p }) } }
+
+/// When to send `Tick`.
+pub fn Hold.wakes_at(s: Hold) -> Option<u64> { if s.press is .Some(p) { p.next_ms } else { .None } }
+
+/// How much of the delay the press has, from 0 to 1.
+pub fn Hold.part(s: Hold, rules: HoldRules, now_ms: u64) -> f32 {
+    let .Some(p) = s.press else { return 0.0 }
+    if p.count > 0 || rules.delay_ms == 0 { 1.0 } else { ui.clamp01(now_ms.saturating_sub(p.since_ms).to_f32() / rules.delay_ms.to_f32()) }
+}
+
+/// Puts the behavior on the node just closed, which is a button. Space and Enter press it too.
+pub fn on_hold<Msg>(mut v: ui.View<Msg>, s: Hold, name: str, send: |HoldEvent| -> Msg) {
+    let pressed = s.press is .Some(_)
+    let by_key = if s.press is .Some(p) { p.at is .None } else { false }
+    v.on_click(send(.Tap))
+    v.on_input({ move e =>
+        match e.kind {
+            .Down { button: .Left, .. } => if by_key { .Take } else { .Send(send(.Press(.Some(spot_of(e))))) }
+            .Move => if pressed && !by_key { .Send(send(.Pull(spot_of(e)))) } else { .Pass }
+            .Up { .. } => if pressed && !by_key { .Send(send(.Release)) } else { .Pass }
+            .Cancel | .Blur => if pressed { .Send(send(.Cancel)) } else { .Pass }
+            .Key { key: .Escape, .. } => if pressed { .Send(send(.Cancel)) } else { .Pass }
+            .Key { key, repeat } => if !is_press_key(key) || has_command(e.mods) { .Pass } else if pressed || repeat { .Take } else { .Send(send(.Press(.None))) }
+            .KeyUp { key } => if by_key && is_press_key(key) { .Send(send(.Release)) } else { .Pass }
+            _ => .Pass
+        }
+    })
+    v.describe_label(name)
+}

@@ -1,0 +1,72 @@
+/// Scrolls the parts of a window while the hand has a thing near one of their edges, so that a drag
+/// can go to a place that is out of the screen.
+namespace behave
+
+/// A part of the window that scrolls. The areas have the same start as the place of the hand.
+@derive(Eq, std.Show, Copy)
+pub struct ScrollPort {
+    pub area: Area
+    pub scroll: Spot = Spot {}
+    /// The largest scroll of each axis. Zero: the axis does not scroll.
+    pub most: Spot
+    /// What a fixed header or a bar covers from each side. The edge starts after it.
+    pub cover: ui.Insets = ui.Insets.zero()
+    /// The part that has this one, as its place in the list.
+    pub parent: Option<u64> = .None
+}
+
+@derive(Eq, std.Show, Copy)
+pub struct AutoScrollRules {
+    /// How far from an edge the scroll starts.
+    pub edge: f32 = 48.0
+    /// The largest movement of one step.
+    pub speed: f32 = 18.0
+}
+
+@derive(Eq, std.Show, Copy)
+pub struct AutoScroll {
+    /// The last part that the hand was over. A hand past its edge continues to scroll it.
+    pub last: Option<u64> = .None
+}
+
+@derive(Eq, std.Show, Copy)
+pub struct ScrollBy { pub port: u64, pub by: Spot }
+
+/// The time between two steps, while the hand has a thing.
+pub const AUTO_SCROLL_MS: u64 = 16
+
+/// How much each part scrolls in this step, with the hand at `at`. `ports` has the parts that are
+/// inside others before them. `other` says that a thing out of the parts is below the hand, for
+/// example a place to drop. Find the target of the drag again after each scroll.
+pub fn AutoScroll.step(mut s: AutoScroll, at: Spot, ports: [ScrollPort], other: bool, rules: AutoScrollRules) -> Vec<ScrollBy> {
+    let over: Option<u64> = .None
+    for i in 0..ports.len() { if over is .None && ports[i].area.holds(at) { over = .Some(i) } }
+    if over is .Some(_) || other { s.last = over }
+    if s.last is .Some(i) { if i >= ports.len() { s.last = .None } }
+    let done: Vec<ScrollBy> = []
+    let (x_done, y_done) = (false, false)
+    let next = s.last
+    while next is .Some(i) {
+        let p = ports[i]
+        // Past an edge, the hand must be in line with the part, and not at its side.
+        let x = if x_done || at.y < p.area.y || at.y > p.area.bottom() { 0.0 } else { scroll_room(edge_speed(at.x, p.area.x + p.cover.left, p.area.right() - p.cover.right, rules), p.scroll.x, p.most.x) }
+        let y = if y_done || at.x < p.area.x || at.x > p.area.right() { 0.0 } else { scroll_room(edge_speed(at.y, p.area.y + p.cover.top, p.area.bottom() - p.cover.bottom, rules), p.scroll.y, p.most.y) }
+        if x != 0.0 { x_done = true }
+        if y != 0.0 { y_done = true }
+        if x != 0.0 || y != 0.0 { done.push(ScrollBy { port: i, by: Spot { x, y } }) }
+        next = if p.parent is .Some(up) { if up > i && up < ports.len() { p.parent } else { .None } } else { .None }
+    }
+    done
+}
+
+/// The end of the drag.
+pub fn AutoScroll.stop(mut s: AutoScroll) { s.last = .None }
+
+/// The speed along one axis: more when the hand is nearer to an edge, and less than zero to the start.
+priv fn edge_speed(at: f32, start: f32, end: f32, rules: AutoScrollRules) -> f32 {
+    let edge = std.num.min(rules.edge, (end - start) / 3.0)
+    if edge <= 0.0 { 0.0 } else if at < start + edge { -rules.speed * ui.clamp01((start + edge - at) / edge) } else if at > end - edge { rules.speed * ui.clamp01((at - end + edge) / edge) } else { 0.0 }
+}
+
+/// The part of a movement that the limits of the scroll permit.
+priv fn scroll_room(by: f32, scroll: f32, most: f32) -> f32 { std.num.clamp(scroll + by, 0.0, std.num.max(most, 0.0)) - std.num.clamp(scroll, 0.0, std.num.max(most, 0.0)) }

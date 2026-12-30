@@ -1,0 +1,108 @@
+/// A value in two dimensions that the user picks on a surface: a colour, a focal point, an XY pad.
+namespace behave
+
+@derive(Eq, std.Show, Copy)
+pub struct Pad { pub held: bool = false }
+
+@derive(Eq, std.Show, Copy)
+pub struct PadAxis { pub min: f32 = 0.0, pub max: f32 = 1.0, pub step: f32 = 0.01 }
+
+/// `x` goes from left to right, and `y` from the bottom to the top, like a chart.
+@derive(Eq, std.Show, Copy)
+pub struct PadRange { pub x: PadAxis = PadAxis {}, pub y: PadAxis = PadAxis {} }
+
+@derive(Eq, std.Show, Copy)
+pub enum PadEvent {
+    /// `at` is a part of the surface, from 0 to 1 on each axis, with `y` from the bottom.
+    Press { at: Spot }
+    Pull { at: Spot }
+    /// The hand left the surface, or the window took the pointer: the value stays.
+    Drop
+    /// The keyboard moves the value `by` steps of each axis.
+    Step { by: Spot }
+    /// A tenth of the vertical axis, up or down.
+    Page { up: bool }
+    /// The first or the last value of the horizontal axis.
+    End { last: bool }
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum PadDone {
+    Nothing
+    /// A value of a drag that continues.
+    Set { value: Spot }
+    /// The value at the end of a drag, or after a key: the one to keep.
+    Keep { value: Spot }
+}
+
+pub fn Pad.hear(mut s: Pad, event: PadEvent, value: Spot, range: PadRange) -> PadDone {
+    let (to, keep) = match event {
+        .Press(at) => {
+            s.held = true
+            (range.under(at), false)
+        }
+        .Pull(at) => {
+            if !s.held { return .Nothing }
+            (range.under(at), false)
+        }
+        .Drop => {
+            if !s.held { return .Nothing }
+            s.held = false
+            return .Keep(value)
+        }
+        .Step(by) => (Spot { x: value.x + by.x * range.x.step, y: value.y + by.y * range.y.step }, true)
+        .Page(up) => (Spot { y: value.y + (range.y.max - range.y.min) * (if up { 0.1f32 } else { -0.1f32 }), ..value }, true)
+        .End(last) => (Spot { x: if last { range.x.max } else { range.x.min }, ..value }, true)
+    }
+    let next = Spot { x: range.x.near(to.x), y: range.y.near(to.y) }
+    if next == value { .Nothing } else if keep { .Keep(next) } else { .Set(next) }
+}
+
+/// Where the value is on the surface, from 0 to 1, with `y` from the bottom.
+pub fn PadRange.part(r: PadRange, value: Spot) -> Spot { Spot { x: r.x.part(value.x), y: r.y.part(value.y) } }
+
+/// Puts the behavior on the node just closed, which is the surface. The arrows go one step, and ten
+/// with Shift. `said` is the value as a screen reader says it, with the two axes.
+pub fn on_pad<Msg>(mut v: ui.View<Msg>, s: Pad, value: Spot, range: PadRange, name: str, said: str, rtl: bool, send: |PadEvent| -> Msg) {
+    let held = s.held
+    v.on_input({ move e =>
+        let across = if e.rect.w > 0.0 { ui.clamp01(e.x / e.rect.w) } else { 0.0 }
+        let at = Spot { x: if rtl { 1.0 - across } else { across }, y: if e.rect.h > 0.0 { 1.0 - ui.clamp01(e.y / e.rect.h) } else { 0.0 } }
+        match e.kind {
+            .Down { button: .Left, .. } => .Send(send(.Press(at)))
+            .Move => if held { .Send(send(.Pull(at))) } else { .Pass }
+            .Up { .. } | .Cancel => if held { .Send(send(.Drop)) } else { .Pass }
+            .Key { key, .. } => if pad_key(key, e.mods, rtl) is .Some(event) { .Send(send(event)) } else { .Pass }
+            _ => .Pass
+        }
+    })
+    v.describe_range(value.x, range.x.min, range.x.max, false, true)
+    v.describe_label(name)
+    v.describe(0, said)
+}
+
+priv fn pad_key(key: ui.KeyIn, mods: ui.Mods, rtl: bool) -> Option<PadEvent> {
+    if has_command(mods) { return .None }
+    let times = if mods.shift { 10.0f32 } else { 1.0f32 }
+    if arrow_of(key) is .Some(to) { return .Some(.Step(Spot { x: to.x * (if rtl { -times } else { times }), y: -to.y * times })) }
+    match key {
+        .PageUp => .Some(.Page(true))
+        .PageDown => .Some(.Page(false))
+        .Home => .Some(.End(false))
+        .End => .Some(.End(true))
+        _ => .None
+    }
+}
+
+priv fn PadRange.under(r: PadRange, at: Spot) -> Spot { Spot { x: r.x.min + ui.clamp01(at.x) * (r.x.max - r.x.min), y: r.y.min + ui.clamp01(at.y) * (r.y.max - r.y.min) } }
+
+priv fn PadAxis.part(a: PadAxis, value: f32) -> f32 { if a.max == a.min { 0.0 } else { (value - a.min) / (a.max - a.min) } }
+
+priv fn PadAxis.near(a: PadAxis, value: f32) -> f32 { near_step(value.to_f64(), a.min.to_f64(), a.max.to_f64(), a.step.to_f64()).to_f32() }
+
+/// The step nearest to `value`, between `min` and `max`. The last step can be before `max`.
+fn near_step(value: f64, min: f64, max: f64, step: f64) -> f64 {
+    if step <= 0.0 { return std.num.clamp(value, min, max) }
+    let top = std.f64.floor((max - min) / step + 0.0001)
+    std.num.max(min + std.num.clamp(std.f64.round((value - min) / step), 0.0, top) * step, min)
+}

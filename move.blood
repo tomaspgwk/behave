@@ -1,0 +1,123 @@
+/// Things that the user puts in any place of a surface: notes on a board, the windows of a desktop.
+namespace behave
+
+@derive(Eq, std.Show, Copy)
+pub struct Move { pub held: Option<MoveHold> = .None }
+
+/// The thing that the hand has. A group moves with it: draw each of its things at `by` from its place.
+@derive(Eq, std.Show, Copy)
+pub struct MoveHold {
+    pub key: u64
+    /// Where the press was, in the window.
+    pub at: Spot
+    /// How far the thing is from its place, in the units of the surface.
+    pub by: Spot = Spot {}
+    /// The press is a drag, and not a click.
+    pub pulled: bool = false
+    /// Alt is down: the user does not want help from lines or from other things.
+    pub free: bool = false
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum MoveAxis { Both, X, Y }
+
+@derive(Eq, std.Show, Copy)
+pub struct MoveRules {
+    /// The grid of the places, and how far an arrow moves a thing.
+    pub step: f32 = 1.0
+    /// How far an arrow with Shift moves a thing.
+    pub large: f32 = 10.0
+    /// How many points of the window a unit has, like the zoom of a canvas.
+    pub scale: f32 = 1.0
+    pub axis: MoveAxis = .Both
+    /// The places that a thing can have: for a board, its area without the size of the thing.
+    pub bounds: Option<Area> = .None
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum MoveEvent {
+    Press { key: u64, at: Spot }
+    Pull { at: Spot, free: bool }
+    Drop
+    Cancel
+    /// The keyboard moves a thing in the direction `to`.
+    Nudge { key: u64, to: Spot, large: bool }
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum MoveDone {
+    Nothing
+    /// A press without a drag.
+    Click { key: u64 }
+    /// Give `MoveRules.place` to the thing, and to each one of its group.
+    Shift { key: u64, by: Spot }
+}
+
+pub fn Move.hear(mut s: Move, event: MoveEvent, rules: MoveRules) -> MoveDone {
+    match event {
+        .Press { key, at } => {
+            s.held = .Some(MoveHold { key, at })
+            .Nothing
+        }
+        .Pull { at, free } => {
+            if s.held is .Some(h) {
+                let far = at.minus(h.at)
+                if h.pulled || far.is_drag() { s.held = .Some(MoveHold { by: rules.axis.only(far.times(1.0 / rules.scale)), pulled: true, free, ..h }) }
+            }
+            .Nothing
+        }
+        .Drop => {
+            let .Some(h) = s.held else { return .Nothing }
+            s.held = .None
+            if !h.pulled { .Click(h.key) } else if h.by.is_zero() { .Nothing } else { .Shift { key: h.key, by: h.by } }
+        }
+        .Cancel => {
+            s.held = .None
+            .Nothing
+        }
+        .Nudge { key, to, large } => {
+            let by = rules.axis.only(to.times(if large { rules.large } else { rules.step }))
+            if s.held is .Some(_) || by.is_zero() { .Nothing } else { .Shift { key, by } }
+        }
+    }
+}
+
+/// Changes how far the thing is, to put it on a line or on another thing. Call it after each `Pull`.
+pub fn Move.snap(mut s: Move, by: Spot) { if s.held is .Some(h) { if h.pulled { s.held = .Some(MoveHold { by, ..h }) } } }
+
+/// How far the hand has the thing `key` from its place now.
+pub fn Move.away(s: Move, key: u64) -> Spot { if s.held is .Some(h) { if h.key == key { h.by } else { Spot {} } } else { Spot {} } }
+
+/// The place of a thing that goes `by` from `at`: on the grid, and in the bounds. An axis without a
+/// movement does not go to the grid.
+pub fn MoveRules.place(r: MoveRules, at: Spot, by: Spot) -> Spot {
+    let to = Spot { x: r.grid(at.x, by.x), y: r.grid(at.y, by.y) }
+    let .Some(b) = r.bounds else { return to }
+    Spot { x: std.num.clamp(to.x, b.x, b.right()), y: std.num.clamp(to.y, b.y, b.bottom()) }
+}
+
+/// Puts the behavior on the node just closed, which is the thing `key`. Alt and an arrow move it.
+/// `said` is its place, as a screen reader says it.
+pub fn on_move<Msg>(mut v: ui.View<Msg>, s: Move, key: u64, name: str, said: str, send: |MoveEvent| -> Msg) {
+    let held = if s.held is .Some(h) { h.key == key } else { false }
+    v.on_input({ move e =>
+        match e.kind {
+            .Down { button: .Left, .. } => .Send(send(.Press { key, at: spot_of(e) }))
+            .Move => if held { .Send(send(.Pull { at: spot_of(e), free: e.mods.opt })) } else { .Pass }
+            .Up { .. } => if held { .Send(send(.Drop)) } else { .Pass }
+            .Cancel => if held { .Send(send(.Cancel)) } else { .Pass }
+            .Key { key: k, .. } => {
+                if held && k is .Escape { return .Send(send(.Cancel)) }
+                if !e.mods.opt || e.mods.cmd || e.mods.ctrl { return .Pass }
+                if arrow_of(k) is .Some(to) { .Send(send(.Nudge { key, to, large: e.mods.shift })) } else { .Pass }
+            }
+            _ => .Pass
+        }
+    })
+    v.describe_label(name)
+    v.describe(0, said)
+}
+
+priv fn MoveRules.grid(r: MoveRules, at: f32, by: f32) -> f32 { if by == 0.0 { at } else { to_grid(at + by, r.step) } }
+
+priv fn MoveAxis.only(a: MoveAxis, by: Spot) -> Spot { match a { .Both => by, .X => Spot { x: by.x }, .Y => Spot { y: by.y } } }

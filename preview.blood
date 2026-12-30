@@ -1,0 +1,98 @@
+/// An option that the user tries before the choice: a theme, a font, a filter. Draw
+/// `s.shown ?? value`, and only a choice changes the value.
+namespace behave
+
+@derive(Eq, std.Show, Copy)
+pub struct Preview {
+    /// The option that the user tries. It is never the selected one, and never one that is off.
+    pub shown: Option<u64> = .None
+    /// The button is down, and the options below the pointer show one after the other.
+    pub sliding: bool = false
+    /// The option that the keyboard has.
+    pub stop: Roving = Roving {}
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum PreviewEvent {
+    /// The option below the pointer, for these three.
+    Press { at: Option<u64> }
+    Over { at: Option<u64> }
+    Drop { at: Option<u64> }
+    Go { step: RovingStep }
+    /// Enter: the user keeps the option of the screen, or the one that the keyboard has.
+    Keep
+    /// Escape, or the window took the pointer.
+    Back
+    /// The focus goes out of the options.
+    Leave
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum PreviewDone { Nothing, Choose { at: u64 } }
+
+pub fn Preview.hear(mut s: Preview, event: PreviewEvent, entries: [Entry], value: Option<u64>, rule: RovingRule) -> PreviewDone {
+    match event {
+        .Press(at) => {
+            s.sliding = true
+            if at is .Some(i) { if !entries[i].off { s.stop.at = at } }
+            s.shown = tried(at, entries, value)
+        }
+        .Over(at) => s.shown = tried(at, entries, value)
+        .Drop(at) => {
+            if !s.sliding { return .Nothing }
+            s.sliding = false
+            s.shown = .None
+            if tried(at, entries, value) is .Some(i) {
+                s.stop.at = .Some(i)
+                return .Choose(i)
+            }
+        }
+        .Go(step) => {
+            if s.sliding { return .Nothing }
+            if s.stop.hear(.Go(step), entries, value, rule) is .Focus(i) { s.shown = tried(.Some(i), entries, value) }
+        }
+        .Keep => {
+            if s.sliding { return .Nothing }
+            let at = if s.shown is .Some(_) { s.shown } else { s.stop.stop(entries, value, rule) }
+            s.shown = .None
+            if tried(at, entries, value) is .Some(i) { return .Choose(i) }
+        }
+        .Back => {
+            s.sliding = false
+            s.shown = .None
+        }
+        .Leave => if !s.sliding { s.shown = .None }
+    }
+    .Nothing
+}
+
+/// Puts the behavior on the node just closed, which has all the options and is one stop of `Tab`.
+/// `areas` has the place of each option in that node. With `hover`, a pointer that is not down
+/// tries the options too. `said` is the option that the user tries, and how to keep it.
+pub fn on_preview<Msg>(mut v: ui.View<Msg>, s: Preview, entries: [Entry], areas: [Area], value: Option<u64>, rule: RovingRule, hover: bool, name: str, said: str, send: |PreviewEvent| -> Msg) {
+    v.on_input({ move e =>
+        let at = area_at(areas, e.x, e.y)
+        match e.kind {
+            .Down { button: .Left, .. } => .Send(send(.Press(at)))
+            .Move => if (hover || s.sliding) && tried(at, entries, value) != s.shown { .Send(send(.Over(at))) } else { .Pass }
+            .Leave => if hover && !s.sliding && s.shown is .Some(_) { .Send(send(.Over(.None))) } else { .Pass }
+            .Up { .. } => if s.sliding { .Send(send(.Drop(at))) } else { .Pass }
+            .Cancel => if s.sliding { .Send(send(.Back)) } else { .Pass }
+            .Blur => if s.shown is .Some(_) { .Send(send(.Leave)) } else { .Pass }
+            .Key { key, .. } => {
+                if key is .Escape && (s.sliding || s.shown is .Some(_)) { return .Send(send(.Back)) }
+                if roving_key(key, e.mods, rule) is .Some(step) { return .Send(send(.Go(step))) }
+                if is_press_key(key) && !has_command(e.mods) { .Send(send(.Keep)) } else { .Pass }
+            }
+            _ => .Pass
+        }
+    })
+    v.describe_label(name)
+    v.describe(0, said)
+}
+
+/// The option to show for the one at a place: the selected one changes nothing, thus it is not one.
+priv fn tried(at: Option<u64>, entries: [Entry], value: Option<u64>) -> Option<u64> {
+    let .Some(i) = at else { return .None }
+    if at == value || entries[i].off { .None } else { at }
+}

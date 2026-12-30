@@ -1,0 +1,282 @@
+namespace behave
+
+priv const LANE: Area = Area { x: 0.0, y: 100.0, w: 300.0, h: 80.0 }
+priv const LANES: ResizeRules = ResizeRules { min_w: 100.0, min_h: 40.0, max_w: 600.0, max_h: 200.0 }
+priv const WINDOW: Area = Area { x: 100.0, y: 100.0, w: 200.0, h: 100.0 }
+
+test "a corner moves its two edges, and the others stay" {
+    // Arrange
+    let by = Spot { x: 20.0, y: 10.0 }
+    // Act
+    let se = resized(WINDOW, .Se, by, ResizeRules {})
+    let nw = resized(WINDOW, .Nw, by, ResizeRules {})
+    let e = resized(WINDOW, .E, by, ResizeRules {})
+    // Assert
+    assert se == Area { x: 100.0, y: 100.0, w: 220.0, h: 110.0 } && nw == Area { x: 120.0, y: 110.0, w: 180.0, h: 90.0 } && e == Area { x: 100.0, y: 100.0, w: 220.0, h: 100.0 }
+}
+
+test "an edge stops at the minimum, and the opposite edge does not move" {
+    // Arrange
+    let rules = ResizeRules { min_w: 80.0, min_h: 50.0 }
+    // Act
+    let w = resized(WINDOW, .W, Spot { x: 900.0 }, rules)
+    let s = resized(WINDOW, .S, Spot { y: -900.0 }, rules)
+    // Assert
+    assert w == Area { x: 220.0, w: 80.0, ..WINDOW } && s == Area { h: 50.0, ..WINDOW }
+}
+
+test "a box stays in its bounds when it moves or changes its size" {
+    // Arrange
+    let rules = ResizeRules { bounds: .Some(Area { w: 400.0, h: 300.0 }) }
+    // Act
+    let moved_box = resized(WINDOW, .Body, Spot { x: 900.0, y: -900.0 }, rules)
+    let wide = resized(WINDOW, .Se, Spot { x: 900.0, y: 900.0 }, rules)
+    let large = resized(Area { w: 900.0, h: 10.0 }, .Body, Spot { x: -50.0 }, rules)
+    // Assert
+    assert moved_box == Area { x: 200.0, y: 0.0, ..WINDOW } && wide == Area { w: 300.0, h: 200.0, ..WINDOW } && large.x == 0.0
+}
+
+test "a ratio stays on the corners and on the edges, and an edge grows from the middle" {
+    // Arrange
+    let rules = ResizeRules { ratio: 2.0, bounds: .Some(Area { w: 1000.0, h: 220.0 }) }
+    // Act
+    let corner = resized(WINDOW, .Se, Spot { x: 10.0, y: 40.0 }, ResizeRules { ratio: 2.0 })
+    let edge = resized(WINDOW, .E, Spot { x: 40.0 }, ResizeRules { ratio: 2.0 })
+    let full = resized(WINDOW, .E, Spot { x: 900.0 }, rules)
+    // Assert
+    assert corner == Area { x: 100.0, y: 100.0, w: 280.0, h: 140.0 } && edge == Area { x: 100.0, y: 90.0, w: 240.0, h: 120.0 }
+    assert full == Area { x: 100.0, y: 80.0, w: 280.0, h: 140.0 }
+}
+
+test "Shift keeps the ratio that the box had" {
+    // Arrange
+    let s = Resize {}
+    // Act
+    let _ = s.hear(.Press { key: 1, handle: .Se, at: Spot {}, from: WINDOW }, ResizeRules {})
+    let _ = s.hear(.Pull { at: Spot { x: 100.0 }, keep: true, free: false }, ResizeRules {})
+    // Assert
+    assert s.shown(1, WINDOW) == Area { w: 300.0, h: 150.0, ..WINDOW } && s.shown(2, LANE) == LANE
+}
+
+test "a drag of a handle gives one box, on the grid" {
+    // Arrange
+    let s = Resize {}
+    let rules = ResizeRules { step: 10.0, scale: 2.0 }
+    // Act
+    let _ = s.hear(.Press { key: 1, handle: .E, at: Spot { x: 300.0 }, from: WINDOW }, rules)
+    let _ = s.hear(.Pull { at: Spot { x: 328.0 }, keep: false, free: false }, rules)
+    // Assert
+    assert s.shown(1, WINDOW).w == 214.0 && s.hear(.Drop, rules) == ResizeDone.Set { key: 1, handle: .E, area: Area { w: 210.0, ..WINDOW } }
+}
+
+test "the grid does not take a box out of its bounds" {
+    // Arrange
+    let s = Resize {}
+    let rules = ResizeRules { step: 10.0, bounds: .Some(Area { w: 305.0, h: 400.0 }) }
+    // Act
+    let _ = s.hear(.Press { key: 1, handle: .E, at: Spot {}, from: WINDOW }, rules)
+    let _ = s.hear(.Pull { at: Spot { x: 50.0 }, keep: false, free: false }, rules)
+    // Assert
+    assert s.hear(.Drop, rules) is .Set { area, .. } && area.right() == 305.0
+}
+
+test "a press on an empty place makes a box in the direction of the hand" {
+    // Arrange
+    let s = Resize {}
+    // Act
+    let _ = s.hear(.Draw { key: 7, at: Spot { x: 500.0, y: 500.0 }, from: Spot { x: 50.0, y: 50.0 } }, ResizeRules {})
+    let _ = s.hear(.Pull { at: Spot { x: 470.0, y: 480.0 }, keep: false, free: false }, ResizeRules {})
+    let free_box = s.shown(7, Area {})
+    let _ = s.hear(.Pull { at: Spot { x: 470.0, y: 480.0 }, keep: true, free: false }, ResizeRules {})
+    // Assert
+    assert free_box == Area { x: 20.0, y: 30.0, w: 30.0, h: 20.0 } && s.shown(7, Area {}) == Area { x: 20.0, y: 20.0, w: 30.0, h: 30.0 }
+}
+
+test "a press that the hand does not move makes no box" {
+    // Arrange
+    let s = Resize {}
+    // Act
+    let _ = s.hear(.Draw { key: 7, at: Spot {}, from: Spot {} }, ResizeRules {})
+    let _ = s.hear(.Pull { at: Spot { x: 2.0 }, keep: false, free: false }, ResizeRules {})
+    // Assert
+    assert s.hear(.Drop, ResizeRules {}) is .Click { key: 7, .. }
+}
+
+// The handles in a window
+
+priv struct Lanes { size: Resize = Resize {}, area: Area = LANE, rules: ResizeRules = LANES, handle: ResizeHandle = .S, sets: u64 = 0 }
+
+impl ui.App<ResizeEvent> for Lanes {
+    fn draw(a: Self, mut v: ui.View<ResizeEvent>) {
+        let now = a.size.shown(1, a.area)
+        v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.col("space", ui.Box { w: .Fixed(700.0), h: .Fixed(500.0) }) { _ => {} }
+            on_draw_box(mut v, a.size, 1, Spot { x: 10.0 }, 1.0) { e => e }
+            v.col("place", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { top: now.y, right: 0.0, bottom: 0.0, left: now.x } }) { mut v =>
+                v.stack("lane", ui.Box { w: .Fixed(now.w), h: .Fixed(now.h) }) { mut v =>
+                    v.col("handle", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0) }) { _ => {} }
+                    on_resize(mut v, a.size, 1, a.handle, a.area, a.rules, "Edge", "300 x 80") { e => e }
+                }
+                on_resize(mut v, a.size, 1, .Body, a.area, a.rules, "Lane", "300 x 80") { e => e }
+            }
+        }
+    }
+
+    fn on(mut a: Self, e: ResizeEvent, mut _cmds: ui.Cmds<ResizeEvent>) {
+        if a.size.hear(e, a.rules) is .Set { area, .. } {
+            a.area = area
+            a.sets += 1
+        }
+    }
+}
+
+priv fn lane() -> ui.Id { ui.key("root").child("place").child("lane") }
+
+priv fn lane_after(handle: ResizeHandle, keys: [ui.KeyIn]) -> Area {
+    let d = hand_stage<Lanes, ResizeEvent>(Lanes { handle })
+    d.focus(lane().child("handle"))
+    for k in keys { d.key(k) }
+    d.app.area
+}
+
+test "Home and End take an edge to its limits, and the opposite edge stays" {
+    // Act
+    let small = lane_after(.S, [.Home])
+    let tall = lane_after(.S, [.End])
+    let up = lane_after(.N, [.End])
+    let left = lane_after(.W, [.Home])
+    // Assert
+    assert small == Area { h: 40.0, ..LANE } && tall == Area { h: 200.0, ..LANE } && up == Area { y: -20.0, h: 200.0, ..LANE } && left == Area { x: 200.0, w: 100.0, ..LANE }
+}
+
+test "Page moves an edge a large step, and an arrow of the other axis does nothing" {
+    // Act
+    let wide = lane_after(.E, [.PageUp, .Up])
+    let narrow = lane_after(.E, [.PageUp, .PageDown, .PageDown])
+    let up = lane_after(.N, [.PageUp])
+    let down = lane_after(.S, [.PageDown])
+    // Assert
+    assert wide.w == 310.0 && narrow.w == 290.0 && up == Area { y: 90.0, h: 90.0, ..LANE } && down == Area { h: 90.0, ..LANE }
+}
+
+test "End does nothing without a largest size, and a corner has no End" {
+    // Arrange
+    let d = hand_stage<Lanes, ResizeEvent>(Lanes { rules: ResizeRules {} })
+    d.focus(lane().child("handle"))
+    // Act
+    d.key(.End)
+    let corner = lane_after(.Se, [.End, .PageUp])
+    // Assert
+    assert d.app.area == LANE && corner == LANE
+}
+
+test "a press on a handle does not move the box, and one drag is one change" {
+    // Arrange
+    let d = hand_stage<Lanes, ResizeEvent>(Lanes {})
+    // Act
+    d.down(5.0, 105.0)
+    d.pull(5.0, 120.0)
+    d.pull(5.0, 135.0)
+    d.up(5.0, 135.0)
+    // Assert
+    assert d.app.area == Area { h: 110.0, ..LANE } && d.app.sets == 1
+}
+
+test "the box moves with the hand, and Escape puts it back" {
+    // Arrange
+    let d = hand_stage<Lanes, ResizeEvent>(Lanes {})
+    // Act
+    d.down(100.0, 150.0)
+    d.pull(130.0, 160.0)
+    let held = d.app.size.shown(1, LANE)
+    d.key(.Escape)
+    d.up(130.0, 160.0)
+    // Assert
+    assert held == Area { x: 30.0, y: 110.0, ..LANE } && d.app.area == LANE && d.app.sets == 0
+}
+
+test "a drag on the empty surface makes a box in the units of the surface, and Shift makes it square" {
+    // Arrange
+    let d = hand_stage<Lanes, ResizeEvent>(Lanes { rules: ResizeRules {} })
+    // Act
+    d.down(410.0, 300.0)
+    d.pull(500.0, 340.0)
+    let free_box = d.app.size.shown(1, LANE)
+    d.host(ui.engine.EV_MOVE, WITH_SHIFT, 500 * 16, 340 * 16)
+    d.up(500.0, 340.0)
+    // Assert
+    assert free_box == Area { x: 400.0, y: 300.0, w: 90.0, h: 40.0 } && d.app.area == Area { x: 400.0, y: 300.0, w: 90.0, h: 90.0 }
+}
+
+// Every order of the events of the hand
+
+priv const FRAME: Area = Area { w: 205.0, h: 100.0 }
+priv const FRAMES: ResizeRules = ResizeRules { min_w: 30.0, min_h: 20.0, max_w: 150.0, bounds: .Some(FRAME), step: 10.0, large: 40.0 }
+
+@derive(Eq, std.Show)
+priv struct ResizeWorld { size: Resize, area: Area, start: Area, down: bool, back: bool, turns: u64 }
+
+impl std.Hash for ResizeWorld { fn hash(w: Self) -> u64 { shown_hash(w) } }
+
+priv struct ResizeModel { turns: u64 = 5, ratio: f32 = 0.0, no_bounds: bool = false }
+
+impl verify.Named<ResizeEvent> for ResizeModel { fn action_name(_m: Self, e: ResizeEvent) -> str { std.text.show(e) } }
+
+impl verify.Model<ResizeWorld, ResizeEvent> for ResizeModel {
+    fn init(m: Self, mut out: Vec<ResizeWorld>) {
+        let area = Area { x: 60.0, y: 30.0, w: 80.0, h: 40.0 }
+        out.push(ResizeWorld { size: Resize {}, area, start: area, down: false, back: false, turns: m.turns })
+    }
+
+    fn actions(_m: Self, w: ResizeWorld, mut out: Vec<ResizeEvent>) {
+        if w.turns == 0 { return }
+        if w.down {
+            for at in [Spot { x: 77.0, y: 1.0 }, Spot { x: -900.0, y: 26.0 }, Spot { x: 24.0, y: 900.0 }] { out.push(.Pull { at, keep: false, free: false }) }
+            out.push(.Drop)
+            out.push(.Cancel)
+        } else { for handle in [ResizeHandle.N, .E, .S, .W, .Ne, .Nw, .Se, .Sw, .Body] {
+            out.push(.Press { key: 0, handle, at: Spot {}, from: w.area })
+            out.push(.Step { key: 0, handle, from: w.area, by: Spot { x: 40.0, y: -10.0 } })
+        } }
+    }
+
+    fn step(m: Self, old: ResizeWorld, e: ResizeEvent) -> Option<ResizeWorld> {
+        let w = old.clone()
+        w.turns -= 1
+        if e is .Press { .. } {
+            w.down = true
+            w.back = false
+            w.start = w.area
+        }
+        if e is .Drop { w.down = false }
+        if e is .Cancel { w.back = true }
+        if e is .Step { .. } { w.back = false }
+        if w.size.hear(e, ResizeRules { ratio: m.ratio, bounds: if m.no_bounds { .None } else { .Some(FRAME) }, ..FRAMES }) is .Set { area, .. } { w.area = area }
+        .Some(w)
+    }
+
+    fn check(m: Self, w: ResizeWorld, mut out: Vec<verify.FailureId>) {
+        for a in [w.area, w.size.shown(0, w.area)] {
+            must(a.x >= -0.01 && a.y >= -0.01 && a.right() <= FRAME.right() + 0.01 && a.bottom() <= FRAME.bottom() + 0.01, "the_box_is_in_its_bounds", mut out)
+            must(a.w >= FRAMES.min_w - 0.01 && a.h >= FRAMES.min_h - 0.01 && a.w <= FRAMES.max_w + 0.01, "the_box_is_between_its_sizes", mut out)
+            if m.ratio > 0.0 { must(near(a.w, a.h * m.ratio), "the_box_keeps_its_ratio", mut out) }
+        }
+        must(w.down || w.size.held is .None, "no_edge_stays_with_a_hand_that_left", mut out)
+        must(!w.back || w.area == w.start, "a_cancelled_drag_changes_nothing", mut out)
+    }
+}
+
+test "model: no order of the hand takes a box out of its limits" {
+    let space = verify.spec<ResizeModel, ResizeWorld, ResizeEvent>(ResizeModel {}).explore(.{ name: "resize", deadlock: false })
+    assert space.states_len() > 500
+}
+
+test "model: no order of the hand changes the ratio of a box" {
+    let space = verify.spec<ResizeModel, ResizeWorld, ResizeEvent>(ResizeModel { ratio: 2.0, turns: 4 }).explore(.{ name: "resize_ratio", deadlock: false })
+    assert space.states_len() > 200
+}
+
+test "model: the check finds a box without its bounds" {
+    let proof = verify.spec<ResizeModel, ResizeWorld, ResizeEvent>(ResizeModel { no_bounds: true, turns: 3 }).try_explore(.{ name: "resize", deadlock: false }).verdict
+    verify.breaks("bounds_are_lost", proof, op: .Some("state")).assert_caught()
+}

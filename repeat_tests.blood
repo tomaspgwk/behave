@@ -1,0 +1,161 @@
+namespace behave
+
+priv const STEPS: RepeatRules = RepeatRules {}
+
+test "a press does a step, waits, and then does more until the release" {
+    // Arrange
+    let s = Repeat {}
+    // Act
+    let first = s.hear(.Press(false), STEPS, 1000)
+    let early = s.hear(.Tick, STEPS, 1399)
+    let second = s.hear(.Tick, STEPS, 1400)
+    let third = s.hear(.Tick, STEPS, 1460)
+    let end = s.hear(.Release, STEPS, 1470)
+    // Assert
+    assert first is .Step(1) && early is .Nothing && second is .Step(2) && third is .Step(3) && end is .End(3) && s.wakes_at() is .None
+}
+
+test "the steps wait while the pointer is out of the button" {
+    // Arrange
+    let s = Repeat {}
+    let _ = s.hear(.Press(false), STEPS, 0)
+    // Act
+    let _ = s.hear(.Over(true), STEPS, 10)
+    let out = s.hear(.Tick, STEPS, 400)
+    let _ = s.hear(.Over(false), STEPS, 420)
+    let back = s.hear(.Tick, STEPS, 460)
+    // Assert
+    assert out is .Nothing && back is .Step(2)
+}
+
+test "the application stops the steps at a limit, and the press has its end" {
+    // Arrange
+    let s = Repeat {}
+    let _ = s.hear(.Press(true), STEPS, 0)
+    // Act
+    s.rest()
+    let after = s.hear(.Tick, STEPS, 5000)
+    // Assert
+    assert after is .Nothing && s.wakes_at() is .None && s.hear(.Release, STEPS, 5001) is .End(1)
+}
+
+priv struct Stepper { arrow: Repeat = Repeat {}, now: u64 = 0, steps: u64 = 0, ends: u64 = 0 }
+
+impl ui.App<RepeatEvent> for Stepper {
+    fn draw(a: Self, mut v: ui.View<RepeatEvent>) {
+        v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.col("more", ui.Box { w: .Fixed(40.0), h: .Fixed(40.0) }) { _ => {} }
+            on_repeat(mut v, a.arrow, "More") { e => e }
+        }
+    }
+
+    fn on(mut a: Self, e: RepeatEvent, mut _cmds: ui.Cmds<RepeatEvent>) {
+        match a.arrow.hear(e, STEPS, a.now) {
+            .Nothing => {}
+            .Step(_) => a.steps += 1
+            .End(_) => a.ends += 1
+        }
+    }
+}
+
+test "a click is one step, and the button knows when the pointer leaves it" {
+    // Arrange
+    let d = hand_stage<Stepper, RepeatEvent>(Stepper {})
+    // Act
+    d.down(20.0, 20.0)
+    d.up(20.0, 20.0)
+    let clicked = d.app.steps
+    d.down(20.0, 20.0)
+    d.pull(300.0, 20.0)
+    let away = if d.app.arrow.press is .Some(p) { p.away } else { false }
+    d.up(300.0, 20.0)
+    // Assert
+    assert clicked == 1 && away && d.app.steps == 2 && d.app.ends == 2
+}
+
+test "a key does one step for each press, however frequently it repeats, and a screen reader does one" {
+    // Arrange
+    let d = hand_stage<Stepper, RepeatEvent>(Stepper {})
+    d.focus(ui.key("root").child("more"))
+    // Act
+    d.key(.Enter)
+    d.key(.Enter)
+    d.host(ui.engine.EV_KEY_UP, 0, 13, 13)
+    let by_key = (d.app.steps, d.app.ends)
+    d.put(.Activate { id: ui.key("root").child("more") })
+    // Assert
+    assert by_key == (1, 1) && d.app.steps == 2 && d.app.arrow.press is .None
+}
+
+// Every order of a press and of the clock
+
+@derive(Eq, std.Show)
+priv struct RepeatWorld { arrow: Repeat, now: u64, down: bool, away: bool, since: u64, steps: u64, presses: u64, bad: bool }
+
+impl std.Hash for RepeatWorld { fn hash(w: Self) -> u64 { shown_hash(w) } }
+
+@derive(Eq, std.Show, Copy)
+priv enum RepeatAct { Send { event: RepeatEvent }, Wait }
+
+priv struct RepeatModel { end: u64 = 7, ignore_over: bool = false }
+
+priv const FAST: RepeatRules = RepeatRules { delay_ms: 2, every_ms: 1 }
+
+impl verify.Named<RepeatAct> for RepeatModel { fn action_name(_m: Self, a: RepeatAct) -> str { std.text.show(a) } }
+
+impl verify.Model<RepeatWorld, RepeatAct> for RepeatModel {
+    fn init(_m: Self, mut out: Vec<RepeatWorld>) { out.push(RepeatWorld { arrow: Repeat {}, now: 0, down: false, away: false, since: 0, steps: 0, presses: 0, bad: false }) }
+
+    fn actions(m: Self, w: RepeatWorld, mut out: Vec<RepeatAct>) {
+        if w.now < m.end { out.push(.Wait) }
+        out.push(.Send(.Tick))
+        if w.down { for e in [RepeatEvent.Release, .Cancel, .Over(!w.away)] { out.push(.Send(e)) } } else if w.presses < 2 { out.push(.Send(.Press(false))) }
+    }
+
+    fn step(m: Self, old: RepeatWorld, a: RepeatAct) -> Option<RepeatWorld> {
+        let w = old.clone()
+        let .Send(e) = a else {
+            w.now += 1
+            return .Some(w)
+        }
+        match e {
+            .Press(_) => {
+                w.down = true
+                w.away = false
+                w.since = w.now
+                w.steps = 0
+                w.presses += 1
+            }
+            .Release | .Cancel => w.down = false
+            .Over(away) => {
+                w.away = away
+                if m.ignore_over { return .Some(w) }
+            }
+            _ => {}
+        }
+        match w.arrow.hear(e, FAST, w.now) {
+            .Step(count) => {
+                w.steps += 1
+                if count != w.steps || (e is .Tick && w.away) || (count > 1 && w.now < w.since + FAST.delay_ms) { w.bad = true }
+            }
+            .End(count) => if count != w.steps { w.bad = true }
+            .Nothing => {}
+        }
+        .Some(w)
+    }
+
+    fn check(_m: Self, w: RepeatWorld, mut out: Vec<verify.FailureId>) {
+        must(!w.bad, "each_step_has_its_number_and_its_time", mut out)
+        must(w.down || w.arrow.wakes_at() is .None, "a_button_without_a_press_does_not_step", mut out)
+    }
+}
+
+test "model: no order of a press does a step early, out of the button, or after the release" {
+    let space = verify.spec<RepeatModel, RepeatWorld, RepeatAct>(RepeatModel {}).explore(.{ name: "repeat", deadlock: false })
+    assert space.states_len() > 200
+}
+
+test "model: the check finds a button that does not know where the pointer is" {
+    let proof = verify.spec<RepeatModel, RepeatWorld, RepeatAct>(RepeatModel { ignore_over: true }).try_explore(.{ name: "repeat", deadlock: false }).verdict
+    verify.breaks("the_pointer_is_out", proof, op: .Some("state")).assert_caught()
+}

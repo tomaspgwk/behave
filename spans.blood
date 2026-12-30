@@ -1,0 +1,351 @@
+/// Ranges on tracks: the events of a week, the bars of a plan, the clips of a video. The hand draws a
+/// range on an empty place, moves it, also to another track, and changes its ends.
+namespace behave
+
+/// A range on the track `track`, in the units of the tracks, for example minutes.
+@derive(Eq, std.Show, Copy)
+pub struct Span { pub id: u64, pub track: u64, pub start: f64, pub end: f64 }
+
+@derive(Eq, std.Show, Copy)
+pub struct SpansRule {
+    pub min: f64 = 0.0
+    pub max: f64 = 100.0
+    pub step: f64 = 1.0
+    /// The shortest range, which is one step or more, and the longest one.
+    pub least: f64 = 0.0
+    pub most: f64 = std.f64.INFINITY
+    /// Two ranges of a track can have the same time. If not, a drag stops before another range.
+    pub overlap: bool = true
+    /// The tracks go from left to right, like a plan, and not down, like a calendar.
+    pub across: bool = false
+    /// The length of the range that a click on an empty place makes. Zero: it makes nothing.
+    pub click: f64 = 0.0
+    pub rtl: bool = false
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum SpanAct { Draw, Move, Resize, Delete, Cancel }
+
+@derive(Eq, std.Show, Copy)
+pub enum SpanEdge { Start, End }
+
+@derive(Eq, std.Show, Copy)
+pub struct Spans {
+    pub held: Option<SpansHold> = .None
+    /// The last thing that a range did, for a screen reader.
+    pub note: Option<SpansNote> = .None
+}
+
+@derive(Eq, std.Show, Copy)
+pub struct SpansHold {
+    pub act: SpanAct
+    pub edge: SpanEdge = .End
+    /// The range before the drag, and as the hand has it now.
+    pub from: Span
+    pub now: Span
+    pub at: Spot
+    /// How far from the start of the range the hand took it.
+    pub grab: f64 = 0.0
+    /// The press is a drag, and not a click.
+    pub pulled: bool = false
+    /// The hand was in a good place. Before that, a new range is not on the screen.
+    pub placed: bool = false
+}
+
+@derive(Eq, std.Show, Copy)
+pub struct SpansNote { pub act: SpanAct, pub span: Span }
+
+/// The places are in the node that has the tracks.
+@derive(Eq, std.Show, Copy)
+pub enum SpansEvent {
+    /// A press on a range, or on one of its ends.
+    Press { id: u64, edge: Option<SpanEdge>, at: Spot }
+    /// A press on an empty place. `id` is for the new range.
+    Draw { id: u64, at: Spot }
+    /// Send it again with the same place after the tracks scroll.
+    Pull { at: Spot }
+    Drop
+    Cancel
+    /// The keyboard moves a range one step, or only its end.
+    Step { id: u64, more: bool, end: bool }
+    /// The keyboard moves a range to the next track, or to the one before.
+    Track { id: u64, next: bool }
+    Delete { id: u64 }
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum SpansDone {
+    Nothing
+    Click { id: u64 }
+    /// Put this range in the place of the one with its id, or add it.
+    Set { act: SpanAct, span: Span }
+    Delete { id: u64 }
+}
+
+/// Applies an event. `tracks` has the area of each track in the node, from its first unit to the last.
+pub fn Spans.hear(mut s: Spans, event: SpansEvent, spans: [Span], tracks: [Area], rule: SpansRule) -> SpansDone {
+    match event {
+        .Press { id, edge, at } => {
+            let .Some(span) = span_of(spans, id) else { return .Nothing }
+            let grab = rule.value_at(tracks[span.track], at) - span.start
+            s.held = .Some(if edge is .Some(e) { SpansHold { act: .Resize, edge: e, from: span, now: span, at, grab } } else { SpansHold { act: .Move, from: span, now: span, at, grab } })
+            .Nothing
+        }
+        .Draw { id, at } => {
+            let .Some(track) = track_at(tracks, at, rule) else { return .Nothing }
+            // A press on the last point of the track starts in its last step.
+            let start = std.num.max(std.num.min(rule.on_step(rule.value_at(tracks[track], at), .Down), rule.max - rule.step), rule.min)
+            let span = Span { id, track, start, end: start + rule.step }
+            s.held = .Some(SpansHold { act: .Draw, from: span, now: span, at })
+            .Nothing
+        }
+        .Pull(at) => {
+            let .Some(h) = s.held else { return .Nothing }
+            if !h.pulled && !at.minus(h.at).is_drag() { return .Nothing }
+            let next = rule.pulled(h, at, tracks)
+            let good = rule.allows(spans, next)
+            s.held = .Some(SpansHold { now: if good { next } else { h.now }, pulled: true, placed: h.placed || good, ..h })
+            .Nothing
+        }
+        .Drop => {
+            let .Some(h) = s.held else { return .Nothing }
+            s.held = .None
+            if h.pulled { return if h.placed && rule.allows(spans, h.now) && (h.now != h.from || h.act is .Draw) { s.set(h.act, h.now) } else { .Nothing } }
+            if !(h.act is .Draw) { return .Click(h.now.id) }
+            if rule.click <= 0.0 { return .Nothing }
+            let span = rule.fit(Span { end: h.from.start + rule.click, ..h.from }, .Size)
+            if rule.allows(spans, span) { s.set(.Draw, span) } else { .Nothing }
+        }
+        .Cancel => {
+            if s.held is .Some(h) { if h.pulled && !(h.act is .Draw) { s.note = .Some(SpansNote { act: .Cancel, span: h.from }) } }
+            s.held = .None
+            .Nothing
+        }
+        .Step { id, more, end } => {
+            let .Some(span) = span_of(spans, id) else { return .Nothing }
+            let by = if more { rule.step } else { -rule.step }
+            s.change(spans, span, if end { rule.fit(Span { end: span.end + by, ..span }, .Start) } else { rule.fit(Span { start: span.start + by, end: span.end + by, ..span }, .Size) }, if end { .Resize } else { .Move }, rule)
+        }
+        .Track { id, next } => {
+            let .Some(span) = span_of(spans, id) else { return .Nothing }
+            if if next { span.track + 1 >= tracks.len() } else { span.track == 0 } { return .Nothing }
+            s.change(spans, span, Span { track: if next { span.track + 1 } else { span.track - 1 }, ..span }, .Move, rule)
+        }
+        .Delete(id) => {
+            let .Some(span) = span_of(spans, id) else { return .Nothing }
+            if s.held is .Some(_) { return .Nothing }
+            s.note = .Some(SpansNote { act: .Delete, span })
+            .Delete(id)
+        }
+    }
+}
+
+/// The ranges to draw, with the one of the hand where it is now.
+pub fn Spans.shown(s: Spans, spans: [Span]) -> Vec<Span> {
+    let out = spans.to_vec()
+    let .Some(h) = s.held else { return out }
+    if !h.placed { return out }
+    for i in 0..out.len() { if out[i].id == h.now.id { out[i] = h.now } }
+    if h.act is .Draw { out.push(h.now) }
+    out
+}
+
+/// The application changed the ranges while the hand has one. The drag ends when the range is not
+/// there, or when another one is in its place and the rule does not permit it.
+pub fn Spans.follow(mut s: Spans, spans: [Span], rule: SpansRule) {
+    let .Some(h) = s.held else { return }
+    let gone = !(h.act is .Draw) && span_of(spans, h.now.id) is .None
+    if gone || (h.placed && !rule.allows(spans, h.now)) { s.held = .None }
+}
+
+/// True when the range has no other one at its time, in its track.
+pub fn is_span_free(spans: [Span], span: Span) -> bool {
+    for o in spans { if o.id != span.id && o.track == span.track && o.end > span.start && o.start < span.end { return false } }
+    true
+}
+
+/// Which part of the track a range has beside the ones at the same time.
+@derive(Eq, std.Show, Copy)
+pub struct SpanLane { pub lane: u64 = 0, pub lanes: u64 = 1 }
+
+/// The lane of each range. The ranges that touch only at an end are not at the same time.
+pub fn span_lanes(spans: [Span]) -> Vec<SpanLane> {
+    let order: Vec<u64> = [i for i in 0..spans.len()]
+    order.sort_by({ (a: u64, b: u64) -> std.Ordering =>
+        let (x, y) = (spans[a], spans[b])
+        if before_span(x, y) { .Less } else if before_span(y, x) { .Greater } else { a.cmp(b) }
+    })
+    let out: Vec<SpanLane> = Vec.filled(spans.len(), SpanLane {})
+    let group: Vec<u64> = []
+    let ends: Vec<f64> = []
+    let last = 0.0f64
+    for i in order {
+        let span = spans[i]
+        if !group.is_empty() && (spans[group[0]].track != span.track || span.start >= last) {
+            for g in group { out[g].lanes = ends.len() }
+            group.clear()
+            ends.clear()
+        }
+        let lane = ends.len()
+        for k in 0..ends.len() { if lane == ends.len() && ends[k] <= span.start { lane = k } }
+        if lane == ends.len() { ends.push(span.end) } else { ends[lane] = span.end }
+        last = if group.is_empty() { span.end } else { std.num.max(last, span.end) }
+        out[i].lane = lane
+        group.push(i)
+    }
+    for g in group { out[g].lanes = ends.len() }
+    out
+}
+
+/// Where a range is in the node.
+pub fn SpansRule.area(r: SpansRule, span: Span, track: Area, lane: SpanLane) -> Area {
+    let all = if r.max > r.min { r.max - r.min } else { 1.0 }
+    let (from, long) = (((span.start - r.min) / all).to_f32(), ((span.end - span.start) / all).to_f32())
+    let (side, part) = (lane.lane.to_f32() / lane.lanes.to_f32(), 1.0 / lane.lanes.to_f32())
+    if r.across { return Area { x: track.x + track.w * (if r.rtl { 1.0 - from - long } else { from }), y: track.y + track.h * side, w: track.w * long, h: track.h * part } }
+    Area { x: track.x + track.w * (if r.rtl { 1.0 - side - part } else { side }), y: track.y + track.h * from, w: track.w * part, h: track.h * long }
+}
+
+/// The range with another start, another end or both, for example from a form. It stays in the limits.
+pub fn SpansRule.changed(r: SpansRule, span: Span, start: Option<f64>, end: Option<f64>) -> Span {
+    let next = Span { start: start ?? span.start, end: end ?? span.end, ..span }
+    if start is .None { r.fit(next, .Start) } else if end is .None { r.fit(next, .End) } else { r.fit(Span { end: next.start + std.num.min(std.num.max(next.end - next.start, r.shortest()), std.num.min(r.most, r.max - r.min)), ..next }, .Size) }
+}
+
+/// The value below a point of a track, on a step.
+pub fn SpansRule.value(r: SpansRule, track: Area, at: Spot) -> f64 { r.on_step(r.value_at(track, at), .Near) }
+
+/// Puts the behavior on the node just closed, which has the tracks and is one stop of `Tab`. `spans`
+/// is what is on the screen, and `areas` has the place of each one. A press nearer than `edge` to an
+/// end of a range changes that end. `fresh` is the id of the next new range, or nothing when the user
+/// cannot draw. The arrows move the range `active`, with Shift its end, and Delete deletes it. `said`
+/// is the text of `Spans.note`. `rest` gets the events that this does not use.
+pub fn on_spans<Msg>(mut v: ui.View<Msg>, s: Spans, spans: [Span], areas: [Area], edge: f32, fresh: Option<u64>, active: Option<u64>, can: |u64| -> bool, rule: SpansRule, name: str, said: str, send: |SpansEvent| -> Msg, rest: |move ui.InputEvent| -> ui.Reply<Msg>) {
+    let held = s.held is .Some(_)
+    v.on_input({ move e =>
+        let at = Spot { x: e.x, y: e.y }
+        match e.kind {
+            .Down { button: .Left, .. } => {
+                if area_at(areas, e.x, e.y) is .Some(i) { if can(spans[i].id) { return .Send(send(.Press { id: spans[i].id, edge: rule.edge_at(areas[i], at, edge), at })) } } else if fresh is .Some(id) { return .Send(send(.Draw { id, at })) }
+            }
+            .Move => if held { return .Send(send(.Pull(at))) }
+            .Up { .. } => if held { return .Send(send(.Drop)) }
+            .Cancel => if held { return .Send(send(.Cancel)) }
+            .Key { key, .. } => {
+                if held { return if key is .Escape { .Send(send(.Cancel)) } else { .Take } }
+                if active is .Some(id) { if can(id) && !has_command(e.mods) { if rule.key_event(id, key, e.mods.shift) is .Some(event) { return .Send(send(event)) } } }
+            }
+            _ => {}
+        }
+        rest(move e)
+    })
+    v.describe_label(name)
+    v.describe(0, said)
+}
+
+/// What stays when a range goes back to its limits.
+@derive(Copy)
+priv enum SpanKeep { Start, End, Size }
+
+@derive(Copy)
+priv enum SpanRound { Near, Down, Up }
+
+priv fn Spans.set(mut s: Spans, act: SpanAct, span: Span) -> SpansDone {
+    s.note = .Some(SpansNote { act, span })
+    .Set { act, span }
+}
+
+priv fn Spans.change(mut s: Spans, spans: [Span], old: Span, next: Span, act: SpanAct, rule: SpansRule) -> SpansDone { if s.held is .Some(_) || next == old || !rule.allows(spans, next) { .Nothing } else { s.set(act, next) } }
+
+priv fn SpansRule.allows(r: SpansRule, spans: [Span], span: Span) -> bool { r.overlap || is_span_free(spans, span) }
+
+priv fn SpansRule.shortest(r: SpansRule) -> f64 { std.num.max(r.least, r.step) }
+
+priv fn SpansRule.fit(r: SpansRule, span: Span, keep: SpanKeep) -> Span {
+    let most = std.num.min(r.most, r.max - r.min)
+    match keep {
+        .Size => {
+            let long = span.end - span.start
+            let start = std.num.min(std.num.max(span.start, r.min), r.max - long)
+            Span { start, end: start + long, ..span }
+        }
+        // Near an end of the track there is no space for the shortest range: the other end moves too.
+        .Start => {
+            let end = std.num.min(std.num.min(r.max, span.start + most), std.num.max(span.end, span.start + r.shortest()))
+            Span { start: std.num.min(span.start, end - r.shortest()), end, ..span }
+        }
+        .End => {
+            let start = std.num.max(std.num.max(r.min, span.end - most), std.num.min(span.start, span.end - r.shortest()))
+            Span { start, end: std.num.max(span.end, start + r.shortest()), ..span }
+        }
+    }
+}
+
+/// The range when the hand is at `at`.
+priv fn SpansRule.pulled(r: SpansRule, h: SpansHold, at: Spot, tracks: [Area]) -> Span {
+    if h.from.track >= tracks.len() { return h.now }
+    match h.act {
+        .Move => {
+            let track = track_at(tracks, at, r) ?? h.from.track
+            let start = r.on_step(r.value_at(tracks[track], at) - h.grab, .Near)
+            r.fit(Span { track, start, end: start + h.from.end - h.from.start, ..h.from }, .Size)
+        }
+        .Draw => {
+            let value = r.value_at(tracks[h.from.track], at)
+            if value >= h.from.start { r.fit(Span { end: r.on_step(value, .Up), ..h.from }, .Start) } else { r.fit(Span { start: r.on_step(value, .Down), ..h.from }, .End) }
+        }
+        _ => {
+            let value = r.on_step(r.value_at(tracks[h.from.track], at), .Near)
+            match h.edge { .Start => r.fit(Span { start: value, ..h.from }, .End), .End => r.fit(Span { end: value, ..h.from }, .Start) }
+        }
+    }
+}
+
+priv fn SpansRule.value_at(r: SpansRule, track: Area, at: Spot) -> f64 {
+    let part = if r.across { if track.w > 0.0 { (at.x - track.x) / track.w } else { 0.0 } } else { if track.h > 0.0 { (at.y - track.y) / track.h } else { 0.0 } }
+    let from = ui.clamp01(if r.across && r.rtl { 1.0 - part } else { part })
+    r.min + from.to_f64() * (r.max - r.min)
+}
+
+priv fn SpansRule.on_step(r: SpansRule, value: f64, round: SpanRound) -> f64 {
+    // The places of the pointer are not exact: a value that is almost on a step is on it.
+    let steps = (value - r.min) / r.step
+    let near_one = std.f64.round(steps)
+    let n = if std.f64.abs(steps - near_one) < 0.0001 { near_one } else { match round { .Near => near_one, .Down => std.f64.floor(steps), .Up => std.f64.ceil(steps) } }
+    std.f64.round((r.min + n * r.step) * 1000000.0) / 1000000.0
+}
+
+priv fn SpansRule.edge_at(r: SpansRule, area: Area, at: Spot, edge: f32) -> Option<SpanEdge> {
+    let (from, long) = if r.across { (at.x - area.x, area.w) } else { (at.y - area.y, area.h) }
+    // In a short range the ends take not more than one third each, and the middle moves it.
+    let part = std.num.min(edge, long / 3.0)
+    let turned = r.across && r.rtl
+    if from < part { .Some(if turned { .End } else { .Start }) } else if from > long - part { .Some(if turned { .Start } else { .End }) } else { .None }
+}
+
+priv fn SpansRule.key_event(r: SpansRule, id: u64, key: ui.KeyIn, shift: bool) -> Option<SpansEvent> {
+    if key is .Delete || key is .Backspace { return .Some(.Delete(id)) }
+    let .Some(to) = arrow_of(key) else { return .None }
+    let side = if r.rtl { -to.x } else { to.x }
+    let (along, other) = if r.across { (side, to.y) } else { (to.y, side) }
+    if along != 0.0 { .Some(.Step { id, more: along > 0.0, end: shift }) } else if shift { .None } else { .Some(.Track { id, next: other > 0.0 }) }
+}
+
+/// The track that has the point, or the nearest one to its side.
+priv fn track_at(tracks: [Area], at: Spot, rule: SpansRule) -> Option<u64> {
+    let best: Option<(u64, f32)> = .None
+    for i in 0..tracks.len() {
+        let t = tracks[i]
+        let far = if rule.across { std.num.max(std.num.max(t.y - at.y, at.y - t.bottom()), 0.0) } else { std.num.max(std.num.max(t.x - at.x, at.x - t.right()), 0.0) }
+        let nearer = if best is .Some(b) { far < b.1 } else { true }
+        if nearer { best = .Some((i, far)) }
+    }
+    if best is .Some(b) { .Some(b.0) } else { .None }
+}
+
+priv fn span_of(spans: [Span], id: u64) -> Option<Span> {
+    for s in spans { if s.id == id { return .Some(s) } }
+    .None
+}
+
+priv fn before_span(a: Span, b: Span) -> bool { a.track < b.track || (a.track == b.track && (a.start < b.start || (a.start == b.start && a.end > b.end))) }

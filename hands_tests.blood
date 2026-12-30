@@ -1,0 +1,50 @@
+/// A window with a false graphics card, for the tests of the behaviors of the hand.
+namespace behave
+
+struct HandStage<S, M> { app: S, scene: ui.Scene<M>, shell: ui.FakeShell }
+
+fn hand_stage<S: ui.App<M>, M: std.Clone + std.Storable>(move app: S) -> HandStage<S, M> {
+    let d = HandStage { app: move app, scene: ui.Scene.open<M>(1024, 800.0, 600.0), shell: ui.FakeShell {} }
+    d.scene.prefer(.Instant)
+    d.paint()
+    d
+}
+
+fn HandStage.paint<S: ui.App<M>, M: std.Clone + std.Storable>(mut d: HandStage<S, M>) {
+    d.scene.invalidate()
+    let _ = d.scene.step(d.app, mut d.shell, ui.OutlineText {})
+}
+
+fn HandStage.put<S: ui.App<M>, M: std.Clone + std.Storable>(mut d: HandStage<S, M>, input: ui.Input) {
+    d.scene.input(mut d.app, input)
+    d.paint()
+}
+
+/// An event of the host, which has the modifiers of the pointer and the release of a key.
+fn HandStage.host<S: ui.App<M>, M: std.Clone + std.Storable>(mut d: HandStage<S, M>, kind: u32, mods: u32, a: i32, b: i32) {
+    let _ = ui.engine.dispatch_host_event(ui.engine.HostEvent { kind, mods, a, b, t_ns: 0 }, mut d.scene, mut d.app)
+    d.paint()
+}
+
+const WITH_SHIFT: u32 = 2
+const WITH_ALT: u32 = 4
+const WITH_CTRL: u32 = 8
+
+fn HandStage.down<S: ui.App<M>, M: std.Clone + std.Storable>(mut d: HandStage<S, M>, x: f32, y: f32) {
+    d.put(.Move { x, y })
+    d.put(.Down { x, y })
+}
+
+fn HandStage.pull<S: ui.App<M>, M: std.Clone + std.Storable>(mut d: HandStage<S, M>, x: f32, y: f32) { d.put(.Move { x, y }) }
+fn HandStage.up<S: ui.App<M>, M: std.Clone + std.Storable>(mut d: HandStage<S, M>, x: f32, y: f32) { d.put(.Up { x, y }) }
+fn HandStage.key<S: ui.App<M>, M: std.Clone + std.Storable>(mut d: HandStage<S, M>, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) { d.put(.Key { key, mods }) }
+fn HandStage.focus<S: ui.App<M>, M: std.Clone + std.Storable>(mut d: HandStage<S, M>, id: ui.Id) { d.put(.Focus { id }) }
+
+fn near(a: f32, b: f32) -> bool { std.num.max(a - b, b - a) < 0.01 }
+fn near_spot(a: Spot, b: Spot) -> bool { near(a.x, b.x) && near(a.y, b.y) }
+
+/// The hash of a state of a model that has fractions, which cannot derive one.
+fn shown_hash<T: std.Show>(state: T) -> u64 { std.text.show(state).hash() }
+
+/// Adds the rule `name` to the ones that a state breaks, unless `good`.
+fn must(good: bool, name: str, mut out: Vec<verify.FailureId>) { if !good { out.push(verify.FailureId.invariant("state", .Custom(name.clone()))) } }
