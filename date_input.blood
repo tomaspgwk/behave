@@ -1,0 +1,95 @@
+/// A date or a time that a person writes part by part, in one control. A time is a date input whose
+/// shape has no date: `TIME_INPUT`.
+namespace behave
+
+@derive(Eq, std.Show)
+pub struct DateInputRules {
+    pub shape: SegmentShape = SegmentShape {}
+    /// A limit with a date alone takes all its day.
+    pub min: Option<DateValue> = .None
+    pub max: Option<DateValue> = .None
+    pub unavailable: Vec<DateMatch> = []
+    pub off: bool = false
+    pub read_only: bool = false
+    pub rtl: bool = false
+}
+
+@derive(Eq, std.Hash, std.Show, Copy)
+pub struct DateInput { pub parts: DateSegments = DateSegments {} }
+
+/// The hours and the minutes, on a clock of 24 hours.
+pub const TIME_INPUT: SegmentShape = SegmentShape { date: false }
+
+/// The rule of `FormProblem.Other` for a day that nobody can select.
+pub const UNAVAILABLE_DAY: u64 = std.u64.MAX
+
+/// Applies an event. `now` is where the empty parts start.
+pub fn DateInput.hear(mut s: DateInput, event: DateSegmentsEvent, value: Option<DateValue>, rules: DateInputRules, locale: Locale, now: DateTime) -> DateSegmentsDone {
+    if rules.off || (rules.read_only && !(event is .Focus(_) | .Go(_))) { return .Nothing }
+    s.parts.hear(event, value, rules.shape, locale, now)
+}
+
+/// The parts to draw, with the text between them.
+pub fn DateInput.segments(s: DateInput, value: Option<DateValue>, rules: DateInputRules, locale: Locale) -> Vec<DateSegment> { s.parts.parts(value, rules.shape, locale) }
+
+/// What is wrong now. A date with only some of its parts is not a value.
+pub fn DateInput.problem(s: DateInput, value: Option<DateValue>, rules: DateInputRules, locale: Locale, required: bool) -> Option<FormProblem> {
+    let .Some(v) = value else { return if s.parts.is_partial(value, rules.shape, locale) { .Some(.NotAValue) } else if required { .Some(.Missing) } else { .None } }
+    if v.problem(rules.min, rules.max) is .Some(p) { return .Some(p) }
+    if v.date is .Some(date) && is_date_in(date, rules.unavailable) { .Some(.Other(UNAVAILABLE_DAY)) } else { .None }
+}
+
+/// The part nearest to a place. `widths` has the width of each of `segments`.
+pub fn date_part_at(segments: [DateSegment], widths: [f32], x: f32) -> Option<DateField> {
+    let best: Option<DateField> = .None
+    let (far, left) = (std.f32.INFINITY, 0.0f32)
+    for i in 0..segments.len() {
+        let right = left + widths[i]
+        let away = std.f32.max(std.f32.max(left - x, x - right), 0.0)
+        if segments[i].field is .Some(field) && away < far {
+            best = .Some(field)
+            far = away
+        }
+        left = right
+    }
+    best
+}
+
+/// Puts the behavior over the parts: draw it after them, in the same `stack`, from the left of the
+/// first one. `Tab` goes from part to part, and out after the last one. Enter also sends the form,
+/// after `DateSegmentsEvent.Finish`. The parts MUST NOT have a handler of their own.
+pub fn date_field<Msg>(mut v: ui.View<Msg>, key: str, label: str, s: DateInput, value: Option<DateValue>, rules: DateInputRules, locale: Locale, widths: [f32], send: |move DateSegmentsEvent| -> Msg) {
+    let segments = s.segments(value, rules, locale)
+    let text = ""
+    let fields: Vec<DateField> = []
+    for p in segments {
+        text.push(p.text)
+        if p.field is .Some(field) { fields.push(field) }
+    }
+    let active = s.parts.active
+    catch_text(mut v, key, label, text, TextRange { start: 0, end: text.len() }) { move caught => send(date_text_event(caught)) }
+    v.on_input_masked(ui.InputMask.of(.Down).with(.Key).with(.Focus).with(.Blur), { move e =>
+        match e.kind {
+            .Down { button: .Left, .. } => if date_part_at(segments, widths, e.x) is .Some(field) { .Send(send(.Focus(.Some(field)))) } else { .Take }
+            .Key { key: .Tab, .. } => {
+                let last = if e.mods.shift { fields[0] } else { fields[fields.len() - 1] }
+                if has_command(e.mods) || active is .None || active == .Some(last) { .Pass } else { .Send(send(.Go(!e.mods.shift))) }
+            }
+            .Key { key, .. } => if date_segment_key(key, e.mods, rules.rtl) is .Some(event) { .Send(send(event.clone())) } else { .Pass }
+            .Focus => .Send(send(.Focus(.Some(if e.mods.shift { fields[fields.len() - 1] } else { fields[0] }))))
+            .Blur => .Send(send(.Focus(.None)))
+            _ => .Pass
+        }
+    })
+    if rules.off || rules.read_only { v.describe((if rules.off { ui.DISABLED } else { 0 }) | (if rules.read_only { ui.READ_ONLY } else { 0 }), text) }
+}
+
+/// A cut, an undo and a selection are not for a part: they do nothing.
+priv fn date_text_event(text: CaughtText) -> DateSegmentsEvent {
+    match text {
+        .Write(t) => .Text(t.clone())
+        .Paste(t) => .Paste(t.clone())
+        .Erase(backward) => .Erase(backward)
+        _ => .Text("")
+    }
+}

@@ -1,0 +1,136 @@
+namespace behave
+
+priv const PARTS_NOW: DateTime = DateTime { date: Date { year: 2026, month: 10, day: 16 } }
+
+priv fn november(day: u64) -> DateValue { DateValue { date: .Some(Date { year: 2026, month: 11, day }) } }
+
+/// A date with its value, as an application has it.
+priv struct DueDate { s: DateInput = DateInput {}, value: Option<DateValue> = .None, rules: DateInputRules = DateInputRules {}, locale: Locale = ENGLISH_US, sent: u64 = 0 }
+
+priv fn DueDate.send(mut b: DueDate, event: DateSegmentsEvent) { if b.s.hear(event, b.value, b.rules, b.locale, PARTS_NOW) is .Change(value) { b.value = value } }
+
+priv fn DueDate.text(b: DueDate) -> str {
+    let out = ""
+    for p in b.s.segments(b.value, b.rules, b.locale) { out.push(if p.text == "" { "_" } else { p.text }) }
+    out
+}
+
+test "a date with only some parts is not a value, and the limits and the days off are problems" {
+    // Arrange
+    let rules = DateInputRules { min: .Some(november(5)), unavailable: [.On(Date { year: 2026, month: 11, day: 10 })] }
+    let b = DueDate { rules: rules.clone() }
+    b.send(.Focus(.Some(.Month)))
+    b.send(.Text("4"))
+    // Act
+    let part = b.s.problem(b.value, rules, ENGLISH_US, false)
+    let seen = [DateInput {}.problem(v, rules, ENGLISH_US, true) for v in [Option<DateValue>.None, .Some(november(2)), .Some(november(6)), .Some(november(10))]]
+    // Assert
+    assert part == .Some(.NotAValue) && seen == [.Some(.Missing), .Some(.TooSmall), .None, .Some(.Other(UNAVAILABLE_DAY))]
+}
+
+test "a date that is read only moves from part to part, and does not change" {
+    // Arrange
+    let b = DueDate { value: .Some(november(2)), rules: DateInputRules { read_only: true } }
+    // Act
+    for e in [DateSegmentsEvent.Focus(.Some(.Month)), .Go(true), .Step { up: true, page: false }, .Text("5"), .Erase(true), .Paste("2026-01-01")] { b.send(e) }
+    // Assert
+    assert b.value == .Some(november(2)) && b.s.parts.active == .Some(.Day)
+}
+
+test "a press goes to the nearest part" {
+    // Arrange
+    let parts = DateInput {}.segments(.None, DateInputRules {}, ENGLISH_US)
+    let widths = [20.0f32, 10.0, 20.0, 10.0, 40.0]
+    // Act
+    let seen = [date_part_at(parts, widths, x) for x in [-50.0f32, 5.0, 24.0, 26.0, 45.0, 70.0, 900.0]]
+    // Assert
+    assert seen == [.Some(DateField.Month), .Some(DateField.Month), .Some(DateField.Month), .Some(DateField.Day), .Some(DateField.Day), .Some(DateField.Year), .Some(DateField.Year)]
+}
+
+// The date in a window: each part has 20 points, and each mark has 10
+
+@derive(Eq)
+priv enum DueMsg { Hear { event: DateSegmentsEvent }, Other }
+
+impl ui.App<DueMsg> for DueDate {
+    fn draw(b: Self, mut v: ui.View<DueMsg>) {
+        v.col("root", ui.Box { h: .Fill }) { mut v =>
+            v.button("before", "Before", .Other)
+            v.stack("date", ui.Box { w: .Fixed(200.0), h: .Fixed(30.0) }) { mut v =>
+                v.rect("parts", ui.Box { w: .Fill, h: .Fill })
+                let widths: Vec<f32> = [if p.field is .Some(_) { 20.0 } else { 10.0 } for p in b.s.segments(b.value, b.rules, b.locale)]
+                date_field(mut v, "field", "Due", b.s, b.value, b.rules, b.locale, widths) { move e => .Hear(move e) }
+            }
+            v.button("after", "After", .Other)
+        }
+    }
+    fn on(mut b: Self, msg: DueMsg, mut _cmds: ui.Cmds<DueMsg>) {
+        let .Hear(e) = msg else { return }
+        b.send(e)
+        if e is .Finish { b.sent += 1 }
+    }
+}
+
+test "in the scene a person writes a date, and Enter sends it" {
+    // Arrange
+    let t = stage_of<DueDate, DueMsg>(DueDate {})
+    let field = ui.key("root").child("date").child("field")
+    // Act
+    t.keys([.Tab, .Tab])
+    let first = (t.scene.focused() == field, t.app.s.parts.active)
+    for c in ["1", "2", "/", "2", "5", "2", "0", "2", "7"] { t.put(.Commit { text: c.clone() }) }
+    let written = t.app.value
+    t.keys([.Up, .Left, .Backspace])
+    let erased = t.app.text()
+    t.put(.Commit { text: "3" })
+    t.keys([.Enter])
+    // Assert
+    assert first == (true, .Some(.Month)) && written == .Some(DateValue { date: .Some(Date { year: 2027, month: 12, day: 25 }) }) && erased == "12/_/2028"
+    assert t.app.value == .Some(DateValue { date: .Some(Date { year: 2028, month: 12, day: 3 }) }) && t.app.sent == 1
+}
+
+test "in the scene Tab goes from part to part and then out, in the two directions" {
+    // Arrange
+    let t = stage_of<DueDate, DueMsg>(DueDate {})
+    let root = ui.key("root")
+    let field = root.child("date").child("field")
+    let shift = ui.Mods { shift: true }
+    t.put(.Focus { id: field })
+    // Act
+    t.keys([.Tab, .Tab])
+    let last = (t.scene.focused() == field, t.app.s.parts.active)
+    t.keys([.Tab])
+    let out = (t.scene.focused() == root.child("after"), t.app.s.parts.active)
+    t.put(.Key { key: .Tab, mods: shift })
+    let back = (t.scene.focused() == field, t.app.s.parts.active)
+    for _ in 0..3u64 { t.put(.Key { key: .Tab, mods: shift }) }
+    // Assert
+    assert last == (true, .Some(.Year)) && out == (true, .None) && back == (true, .Some(.Year)) && t.scene.focused() == root.child("before")
+}
+
+test "in the scene a press takes a part, and a copied date goes in with a paste" {
+    // Arrange
+    let t = stage_of<DueDate, DueMsg>(DueDate { value: .Some(november(2)) })
+    let field = ui.key("root").child("date").child("field")
+    let cmd = ui.Mods { cmd: true }
+    // Act
+    t.click(field, 40.0, 10.0)
+    let pressed = t.app.s.parts.active
+    t.put(.Key { key: .Char('c'), mods: cmd })
+    t.keys([.Up])
+    let stepped = t.app.value
+    t.put(.Key { key: .Char('v'), mods: cmd })
+    // Assert
+    assert pressed == .Some(.Day) && stepped == .Some(november(3)) && t.app.value == .Some(november(2))
+}
+
+test "in the scene a time on a clock of 12 hours takes its half with a letter" {
+    // Arrange
+    let shape = SegmentShape { half_days: true, ..TIME_INPUT }
+    let t = stage_of<DueDate, DueMsg>(DueDate { rules: DateInputRules { shape } })
+    t.put(.Focus { id: ui.key("root").child("date").child("field") })
+    // Act
+    for c in ["7", "3", "0", "p"] { t.put(.Commit { text: c.clone() }) }
+    // Assert
+    assert t.app.value == .Some(DateValue { time: .Some(DayTime { hour: 19, minute: 30 }) }) && t.app.text() == "07:30 PM"
+}

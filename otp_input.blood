@@ -1,0 +1,165 @@
+/// A code of some characters, as the one of a message, with a slot for each one.
+namespace behave
+
+@derive(Eq, std.Show)
+pub struct OtpInputRules {
+    pub length: u64 = 6
+    pub pattern: OtpPattern = .Digits
+    pub off: bool = false
+    pub read_only: bool = false
+    pub rtl: bool = false
+}
+
+@derive(Eq, std.Hash, std.Show)
+pub struct OtpInput {
+    /// The characters that the next one replaces.
+    pub selection: TextRange = TextRange { start: 0, end: 0 }
+    pub focused: bool = false
+    /// The codes before this one. A code from another place starts it again.
+    pub history: Undo<str> = Undo { entries: [""] }
+}
+
+@derive(Eq, std.Show)
+pub enum OtpInputEvent {
+    Text { text: CaughtText }
+    /// A key moved the selection.
+    Go { to: TextRange }
+    /// A press on a slot.
+    Press { slot: u64 }
+    Focus
+    Blur
+}
+
+@derive(Eq, std.Show)
+pub enum OtpInputDone {
+    Nothing
+    Change { value: str }
+    /// The change filled each slot: the moment to verify the code.
+    Full { value: str }
+}
+
+pub fn OtpInput.hear(mut s: OtpInput, event: OtpInputEvent, value: str, rules: OtpInputRules, now_ms: u64) -> OtpInputDone {
+    if rules.off { return .Nothing }
+    let count = std.text.char_count(value)
+    if !s.knows(value) {
+        s.history.reset(value.clone())
+        s.selection = otp_focus(count, rules.length)
+    }
+    match event {
+        .Focus => {
+            s.focused = true
+            s.selection = otp_focus(count, rules.length)
+            .Nothing
+        }
+        .Blur => {
+            s.focused = false
+            s.history.seal()
+            .Nothing
+        }
+        .Press(slot) => {
+            s.selection = otp_press(slot, count, rules.length)
+            s.history.seal()
+            .Nothing
+        }
+        .Go(to) => {
+            s.selection = to
+            s.history.seal()
+            .Nothing
+        }
+        .Text(text) => {
+            if text is .Select(range) {
+                s.selection = if range.start == range.end { otp_press(otp_characters(value, range.start), count, rules.length) } else { TextRange { start: otp_characters(value, range.start), end: otp_characters(value, range.end) } }
+                return .Nothing
+            }
+            if rules.read_only { return .Nothing }
+            match text {
+                .Write(new) => s.insert(new, "write", value, rules, now_ms)
+                .Paste(new) => s.insert(new, "", value, rules, now_ms)
+                .Erase(backward) => s.erase(backward, value, rules, now_ms)
+                .Cut => if s.selection.start < s.selection.end { s.erase(true, value, rules, now_ms) } else { .Nothing }
+                .Undo => s.travel(s.history.undo(), rules)
+                .Redo => s.travel(s.history.redo(), rules)
+                .Select(_) => .Nothing
+            }
+        }
+    }
+}
+
+/// The slots to draw. A slot is active only while the code has the focus.
+pub fn OtpInput.slots(s: OtpInput, value: str, rules: OtpInputRules) -> Vec<OtpSlot> { otp_slots(value, rules.length, if s.focused { .Some(s.selected(value, rules)) } else { .None }) }
+
+/// A text of the application, with only what the code can have.
+pub fn OtpInputRules.clean(r: OtpInputRules, text: str) -> str {
+    let out = ""
+    let count: u64 = 0
+    for c in text.chars() {
+        if count < r.length && r.pattern.fits(std.text.from_scalar(c)) {
+            std.text.push_scalar(mut out, c)
+            count += 1
+        }
+    }
+    out
+}
+
+/// A code with only some of its characters is wrong also when nobody must give it.
+pub fn OtpInputRules.problem(r: OtpInputRules, value: str, required: bool) -> Option<FormProblem> {
+    if value == "" { return if required { .Some(.Missing) } else { .None } }
+    if !r.pattern.fits(value) { .Some(.WrongPattern) } else if std.text.char_count(value) < r.length { .Some(.TooShort) } else { .None }
+}
+
+/// Puts the behavior over the slots: draw it after them, in the same `stack`. `areas` has the place
+/// of each slot, from the first character. The slots MUST NOT have a handler of their own.
+pub fn otp_field<Msg>(mut v: ui.View<Msg>, key: str, label: str, s: OtpInput, value: str, rules: OtpInputRules, areas: [Area], send: |move OtpInputEvent| -> Msg) {
+    let at = s.selected(value, rules)
+    let count = std.text.char_count(value)
+    catch_text(mut v, key, label, value, TextRange { start: otp_part(value, 0, at.start).len(), end: otp_part(value, 0, at.end).len() }) { move text => send(.Text(move text)) }
+    v.on_input_masked(ui.InputMask.of(.Down).with(.Key).with(.Focus).with(.Blur), { move e =>
+        match e.kind {
+            .Down { button: .Left, .. } => if area_at(areas, e.x, e.y) is .Some(slot) { .Send(send(.Press(slot))) } else { .Take }
+            .Key { key, .. } => {
+                if e.mods.shift || has_command(e.mods) { return .Pass }
+                if otp_key(key, at, count, rules.length, rules.rtl) is .Some(to) { .Send(send(.Go(to))) } else { .Pass }
+            }
+            .Focus => .Send(send(.Focus))
+            .Blur => .Send(send(.Blur))
+            _ => .Pass
+        }
+    })
+    if rules.off || rules.read_only { v.describe((if rules.off { ui.DISABLED } else { 0 }) | (if rules.read_only { ui.READ_ONLY } else { 0 }), value) }
+}
+
+/// Whether the value is the one of the last edit.
+priv fn OtpInput.knows(s: OtpInput, value: str) -> bool { s.history.entries[s.history.at] == value }
+
+/// A value from another place puts the selection after it.
+priv fn OtpInput.selected(s: OtpInput, value: str, rules: OtpInputRules) -> TextRange { if s.knows(value) { s.selection } else { otp_focus(std.text.char_count(value), rules.length) } }
+
+priv fn OtpInput.insert(mut s: OtpInput, text: str, kind: str, value: str, rules: OtpInputRules, now_ms: u64) -> OtpInputDone {
+    let .Some(code) = otp_code(text, rules.pattern) else { return .Nothing }
+    let (next, selection) = otp_insert(value, s.selection, code, rules.length)
+    s.selection = selection
+    s.keep(next, kind, value, rules, now_ms)
+}
+
+priv fn OtpInput.erase(mut s: OtpInput, backward: bool, value: str, rules: OtpInputRules, now_ms: u64) -> OtpInputDone {
+    let (next, selection) = otp_erase(value, s.selection, backward)
+    s.selection = selection
+    s.keep(next, "erase", value, rules, now_ms)
+}
+
+priv fn OtpInput.keep(mut s: OtpInput, next: str, kind: str, value: str, rules: OtpInputRules, now_ms: u64) -> OtpInputDone {
+    if next == value { return .Nothing }
+    s.history.record(next.clone(), kind, now_ms)
+    otp_change(next, rules)
+}
+
+priv fn OtpInput.travel(mut s: OtpInput, to: Option<str>, rules: OtpInputRules) -> OtpInputDone {
+    let .Some(value) = to else { return .Nothing }
+    s.selection = otp_focus(std.text.char_count(value), rules.length)
+    otp_change(value, rules)
+}
+
+priv fn otp_change(value: str, rules: OtpInputRules) -> OtpInputDone { if std.text.char_count(value) == rules.length { .Full(value.clone()) } else { .Change(value.clone()) } }
+
+/// How many characters are in the first bytes of a text.
+priv fn otp_characters(text: str, bytes: u64) -> u64 { std.text.char_count(text[0..text.floor_char_boundary(std.num.min(bytes, text.len()))]) }
