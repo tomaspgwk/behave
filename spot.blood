@@ -16,6 +16,8 @@ pub fn Spot.minus(a: Spot, b: Spot) -> Spot { Spot { x: a.x - b.x, y: a.y - b.y 
 pub fn Spot.times(a: Spot, by: f32) -> Spot { Spot { x: a.x * by, y: a.y * by } }
 pub fn Spot.far(a: Spot) -> f32 { std.f32.sqrt(a.x * a.x + a.y * a.y) }
 
+pub fn Spot.is_zero(a: Spot) -> bool { a.x == 0.0 && a.y == 0.0 }
+
 /// True when a movement from the place of the press is a drag.
 pub fn Spot.is_drag(by: Spot) -> bool { std.num.max(by.x, -by.x) >= DRAG_MIN || std.num.max(by.y, -by.y) >= DRAG_MIN }
 
