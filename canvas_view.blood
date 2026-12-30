@@ -1,0 +1,158 @@
+/// A view of a surface that is larger than the window: a whiteboard, an editor of nodes, a photo.
+/// The things keep their place in the units of the surface, and only the view moves.
+namespace behave
+
+/// Where the start of the surface is in the node, in points, and how many points a unit has.
+@derive(Eq, std.Show, Copy)
+pub struct CanvasView { pub x: f32 = 0.0, pub y: f32 = 0.0, pub zoom: f32 = 1.0 }
+
+@derive(Eq, std.Show, Copy)
+pub struct CanvasRule { pub min: f32 = 0.1, pub max: f32 = 4.0 }
+
+/// The hand on the surface.
+@derive(Eq, std.Show, Copy)
+pub struct Canvas {
+    pub held: Option<CanvasHold> = .None
+    /// Space is down: a press on a thing moves the view too. While it is true, the application MUST
+    /// NOT put a behavior on the things, because the inner node gets the press first.
+    pub space: bool = false
+}
+
+@derive(Eq, std.Show, Copy)
+pub struct CanvasHold { pub at: Spot, pub from: CanvasView, pub pulled: bool = false }
+
+@derive(Eq, std.Show, Copy)
+pub enum CanvasEvent {
+    Press { at: Spot }
+    Pull { at: Spot }
+    /// The end of a press. The view stays where it is.
+    Drop
+    Space { down: bool }
+    Pan { by: Spot }
+    /// Multiplies the zoom. The place `at` of the node stays still, or the middle of the node.
+    Zoom { by: f32, at: Option<Spot> }
+    /// The zoom goes back to one.
+    Whole
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum CanvasDone {
+    Nothing
+    /// A press on the surface without a movement.
+    Click
+    Set { view: CanvasView }
+}
+
+/// Applies an event. `size` is the one of the node.
+pub fn Canvas.hear(mut s: Canvas, event: CanvasEvent, view: CanvasView, size: Spot, rule: CanvasRule) -> CanvasDone {
+    let next = match event {
+        .Press(at) => {
+            s.held = .Some(CanvasHold { at, from: view })
+            view
+        }
+        .Pull(at) => {
+            let .Some(h) = s.held else { return .Nothing }
+            let by = at.minus(h.at)
+            if !h.pulled && !by.is_drag() { return .Nothing }
+            s.held = .Some(CanvasHold { pulled: true, ..h })
+            CanvasView { x: h.from.x + by.x, y: h.from.y + by.y, ..view }
+        }
+        .Drop => {
+            let .Some(h) = s.held else { return .Nothing }
+            s.held = .None
+            return if h.pulled { .Nothing } else { .Click }
+        }
+        .Space(down) => {
+            s.space = down
+            view
+        }
+        // The hand has the view: another movement would change the place where it took it.
+        .Pan(by) => if s.held is .Some(_) { view } else { view.pan(by) }
+        .Zoom { by, at } => if s.held is .Some(_) { view } else { view.zoom_to(view.zoom * by, at ?? size.times(0.5), rule) }
+        .Whole => if s.held is .Some(_) { view } else { view.zoom_to(1.0, size.times(0.5), rule) }
+    }
+    if next == view { .Nothing } else { .Set(next) }
+}
+
+/// True while the hand can move the view, or moves it.
+pub fn Canvas.pans(s: Canvas) -> bool { s.space || (if s.held is .Some(h) { h.pulled } else { false }) }
+
+/// A place of the node, in the units of the surface.
+pub fn CanvasView.to_canvas(v: CanvasView, p: Spot) -> Spot { Spot { x: (p.x - v.x) / v.zoom, y: (p.y - v.y) / v.zoom } }
+
+/// A place of the surface, in the points of the node.
+pub fn CanvasView.to_screen(v: CanvasView, p: Spot) -> Spot { Spot { x: p.x * v.zoom + v.x, y: p.y * v.zoom + v.y } }
+
+pub fn CanvasView.area_on_screen(v: CanvasView, a: Area) -> Area {
+    let p = v.to_screen(Spot { x: a.x, y: a.y })
+    Area { x: p.x, y: p.y, w: a.w * v.zoom, h: a.h * v.zoom }
+}
+
+/// The part of the surface that the node shows.
+pub fn CanvasView.visible(v: CanvasView, size: Spot) -> Area {
+    let p = v.to_canvas(Spot {})
+    Area { x: p.x, y: p.y, w: size.x / v.zoom, h: size.y / v.zoom }
+}
+
+/// Moves the view, in points of the node.
+pub fn CanvasView.pan(v: CanvasView, by: Spot) -> CanvasView { CanvasView { x: v.x + by.x, y: v.y + by.y, ..v } }
+
+/// Changes the zoom. What is below `at`, a place of the node, stays there.
+pub fn CanvasView.zoom_to(v: CanvasView, zoom: f32, at: Spot, rule: CanvasRule) -> CanvasView {
+    let next = std.num.clamp(zoom, rule.min, rule.max)
+    let by = next / v.zoom
+    if next == v.zoom { v } else { CanvasView { x: at.x - (at.x - v.x) * by, y: at.y - (at.y - v.y) * by, zoom: next } }
+}
+
+/// The view that shows all of `area` in the middle of the space that `pad` leaves. `most` is the
+/// largest zoom, so that a small area is not too large.
+pub fn canvas_fit(area: Area, size: Spot, pad: ui.Insets, most: f32, rule: CanvasRule) -> CanvasView {
+    let space = Area { x: pad.left, y: pad.top, w: size.x - pad.left - pad.right, h: size.y - pad.top - pad.bottom }
+    let (w, h) = (std.num.max(area.w, 1.0), std.num.max(area.h, 1.0))
+    let zoom = std.num.clamp(std.num.min(std.num.min(space.w / w, space.h / h), most), rule.min, rule.max)
+    let middle = space.middle()
+    CanvasView { x: middle.x - (area.x + w / 2.0) * zoom, y: middle.y - (area.y + h / 2.0) * zoom, zoom }
+}
+
+/// The smallest movement that shows `area`, with `pad` around it. An area that is too large goes to
+/// the middle. Use it for the thing that gets the focus.
+pub fn CanvasView.reveal(v: CanvasView, area: Area, size: Spot, pad: ui.Insets) -> CanvasView {
+    let a = v.area_on_screen(area)
+    v.pan(Spot { x: reveal_shift(a.x, a.right(), pad.left, size.x - pad.right), y: reveal_shift(a.y, a.bottom(), pad.top, size.y - pad.bottom) })
+}
+
+/// Puts the behavior on the node just closed, which is the surface. A press on an empty place, the
+/// middle button and the wheel move the view. The wheel with Control or Command changes the zoom at
+/// the pointer, and the keys `+`, `-` and `0` at the middle. `said` is the zoom as a screen reader
+/// says it. `rest` gets the events that this does not use. `ui` does not give the middle button to
+/// the surface when a thing below the pointer has a behavior: there, the user needs Space.
+pub fn on_canvas<Msg>(mut v: ui.View<Msg>, s: Canvas, name: str, said: str, send: |CanvasEvent| -> Msg, rest: |move ui.InputEvent| -> ui.Reply<Msg>) {
+    let held = s.held is .Some(_)
+    let space = s.space
+    v.on_input({ move e =>
+        let at = Spot { x: e.x, y: e.y }
+        match e.kind {
+            .Down { button, .. } => if button is .Left || button is .Middle { return .Send(send(.Press(at))) }
+            .Move => if held { return .Send(send(.Pull(at))) }
+            .Up { .. } | .Cancel => if held { return .Send(send(.Drop)) }
+            .Blur => if space { return .Send(send(.Space(false))) }
+            .Wheel { dx, dy, .. } => {
+                if e.mods.cmd || e.mods.ctrl { return .Send(send(.Zoom { by: std.f32.exp(-std.num.clamp(dy, -50.0, 50.0) * 0.01), at: .Some(at) })) }
+                // A wheel with one axis goes to the side with Shift.
+                return .Send(send(.Pan(if e.mods.shift && dx == 0.0 { Spot { x: -dy } } else { Spot { x: -dx, y: -dy } })))
+            }
+            .Key { key: .Space, repeat } => if !has_command(e.mods) && !e.mods.shift { return if repeat || space { .Take } else { .Send(send(.Space(true))) } }
+            .KeyUp { key: .Space } => if space { return .Send(send(.Space(false))) }
+            .Key { key: .Char(ch), .. } => if !has_command(e.mods) { if zoom_key(ch) is .Some(event) { return .Send(send(event)) } }
+            .Text { text } => if text.len() == 1 { if zoom_key(text.byte(0).to_u32()) is .Some(event) { return .Send(send(event)) } }
+            _ => {}
+        }
+        rest(move e)
+    })
+    v.describe_label(name)
+    v.describe(0, said)
+}
+
+priv fn zoom_key(ch: u32) -> Option<CanvasEvent> { if ch == '+' || ch == '=' { .Some(.Zoom { by: 1.25, at: .None }) } else if ch == '-' || ch == '_' { .Some(.Zoom { by: 0.8, at: .None }) } else if ch == '0' { .Some(.Whole) } else { .None } }
+
+priv fn reveal_shift(low: f32, high: f32, from: f32, to: f32) -> f32 { if high - low > to - from { (from + to - low - high) / 2.0 } else if low < from { from - low } else if high > to { to - high } else { 0.0 } }
