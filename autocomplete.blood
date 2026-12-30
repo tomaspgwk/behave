@@ -203,7 +203,7 @@ priv fn Autocomplete.apply(mut s: Autocomplete, event: AutocompleteEvent, l: Lis
             .Point(at) => if at is .Some(_) { s.moves(.Point(at), l, rule, now_ms) } else { AutocompleteDone {} }
             .Go { step, .. } => {
                 let done = s.moves(.Go { step, mods: ui.Mods {} }, l, rule, now_ms)
-                if rule.inline && s.nav.at is .Some(at) { done.text = .Some(autocomplete_fill(l.entries[at].text, s.query)) }
+                if rule.inline && s.nav.at is .Some(at) && at < l.entries.len() { done.text = .Some(autocomplete_fill(l.entries[at].text, s.query)) }
                 done
             }
             _ => AutocompleteDone {}

@@ -192,6 +192,19 @@ test "the results of a server keep the highlight while its entry is there" {
     assert kept == .Some(1) && b.s.nav.at == .Some(0)
 }
 
+test "an arrow in a list that is empty now changes nothing" {
+    // Arrange
+    let b = basket(AutocompleteRule { inline: true })
+    b.types("a")
+    b.does(auto_go(.Next))
+    let text = b.field.value.clone()
+    // Act
+    b.l = ListSource {}
+    b.does(auto_go(.Next))
+    // Assert
+    assert b.last.text is .None && b.field.value == text
+}
+
 test "the focus opens the list when the rule says it, but not the focus that comes back" {
     // Arrange
     let (b, plain) = (basket(AutocompleteRule { on_focus: true }), basket(AutocompleteRule {}))
