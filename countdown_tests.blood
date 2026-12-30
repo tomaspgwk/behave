@@ -1,0 +1,15 @@
+namespace behave
+
+test "a stop keeps the time that stays, and the time goes on from there" {
+    // Arrange
+    let s = Countdown { rest_ms: 4000 }
+    s.run(true, 0)
+    // Act
+    s.run(false, 1000)
+    let stopped = (s.left(11000), s.wakes_at(), s.is_over(99999))
+    s.run(true, 11000)
+    s.run(true, 12000)
+    // Assert
+    assert stopped.0 == 3000 && stopped.1 is .None && !stopped.2 && s.wakes_at() == .Some(14000)
+    assert !s.is_over(13999) && s.is_over(14000) && s.left(20000) == 0
+}

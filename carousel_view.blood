@@ -1,0 +1,92 @@
+/// The slides, the buttons and the dots of a carousel, for the pointer, the keyboard and a screen
+/// reader.
+namespace behave
+
+/// Draws the slides that the window on them shows, in the open container. `w` and `h` are the size
+/// of that window, and `label` is its name. `slide` draws one, in its area. The hand pulls them from
+/// each part that is not a control.
+@inline
+pub fn carousel_view<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, s: Carousel, r: CarouselRules, w: f32, h: f32, now_ms: u64, label: str, look: ui.Style, send: |CarouselEvent| -> Msg, slide: |mut ui.View<Msg>, u64| -> ()) {
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h), style: v.style(ui.Style { clip_children: true, ..look }) }) { mut v =>
+        carousel_hand(mut v, s, r, send)
+        for i in 0..r.slides.len() {
+            let at = s.area(i, r, Area { w, h }, now_ms)
+            if at.right() > 0.0 && at.bottom() > 0.0 && at.x < w && at.y < h { float_at(mut v, "slide$i", at) { mut v => slide(mut v, i) } }
+        }
+    }
+    v.describe_label(label)
+    carousel_input(mut v, s, r, send)
+}
+
+/// Makes the open container, or the leaf just drawn, the button of the next page or of the one
+/// before. At an end it does nothing.
+pub fn on_carousel_step<Msg>(mut v: ui.View<Msg>, s: Carousel, r: CarouselRules, back: bool, label: str, send: |CarouselEvent| -> Msg) {
+    let can = s.can(back, r)
+    if can { v.on_click(send(.Step { back, why: .Button })) }
+    v.describe(if can { 0 } else { ui.DISABLED }, label)
+}
+
+/// Puts the dots on the node just closed, which is one stop of `Tab`. `at` is the page of the dot at
+/// a place of the node, and `value` is what a screen reader says for the present one. The arrows go
+/// round.
+pub fn on_carousel_dots<Msg>(mut v: ui.View<Msg>, s: Carousel, r: CarouselRules, label: str, value: str, at: |f32, f32| -> Option<u64>, send: |CarouselEvent| -> Msg) {
+    let dots: Vec<Entry> = [Entry {} for _ in r.pages()]
+    let rule = RovingRule { axis: .Both, loops: true, rtl: r.rtl }
+    v.on_input({ move e =>
+        match e.kind {
+            .Down { button: .Left, .. } => if at(e.x, e.y) is .Some(page) { .Send(send(.Go { page, why: .Dot })) } else { .Take }
+            .Key { key, .. } => {
+                let .Some(step) = roving_key(key, e.mods, rule) else { return .Pass }
+                let .Some(page) = roving_step(dots, .Some(s.page), step, rule) else { return .Pass }
+                .Send(send(.Go { page, why: .Key }))
+            }
+            _ => .Pass
+        }
+    })
+    v.describe(0, value)
+    v.describe_label(label)
+}
+
+/// The key of a carousel: an arrow along it turns a page, and Home and End go to the ends.
+pub fn carousel_key(key: ui.KeyIn, mods: ui.Mods, r: CarouselRules, pages: u64) -> Option<CarouselEvent> {
+    if has_command(mods) || mods.shift || pages == 0 { return .None }
+    match key {
+        .Home => .Some(.Go { page: 0, why: .Key })
+        .End => .Some(.Go { page: pages - 1, why: .Key })
+        _ => {
+            let .Some(to) = arrow_of(key) else { return .None }
+            let along = if r.down { to.y } else if r.rtl { -to.x } else { to.x }
+            if along == 0.0 { .None } else { .Some(.Step { back: along < 0.0, why: .Key }) }
+        }
+    }
+}
+
+/// The hand on the open container.
+fn carousel_hand<Msg>(mut v: ui.View<Msg>, s: Carousel, r: CarouselRules, send: |CarouselEvent| -> Msg) {
+    let held = s.press is .Some(_)
+    v.on_drag(|e: ui.DragEvent| -> Option<Msg> {
+        let (x, y) = (e.x - e.rect.x, e.y - e.rect.y)
+        let at = if r.down { Spot { x: y, y: x } } else if r.rtl { Spot { x: e.rect.w - x, y } } else { Spot { x, y } }
+        if !held && !(e.kind is .Start) { return .None }
+        .Some(send(match e.kind { .Start => .Down(at), .Move => .Move(at), .End => .Up(at), .Cancel => .Cancel }))
+    })
+}
+
+/// The wheel, the keys and the pointer on the node just closed.
+fn carousel_input<Msg>(mut v: ui.View<Msg>, s: Carousel, r: CarouselRules, send: |CarouselEvent| -> Msg) {
+    let (over, playing, pages) = (s.over, s.playing, r.pages().len())
+    v.on_input_masked(ui.InputMask.of(.Move).with(.Leave).with(.Wheel).with(.Key).with(.Focus), { move e =>
+        match e.kind {
+            .Move => if over { .Pass } else { .Send(send(.Over(true))) }
+            .Leave => .Send(send(.Over(false)))
+            .Wheel { dx, dy, .. } => {
+                // A wheel down the page over slides that go across is of the page.
+                let by = if r.down { if e.mods.shift { 0.0 } else { dy } } else if dx != 0.0 { if r.rtl { -dx } else { dx } } else if e.mods.shift { if r.rtl { -dy } else { dy } } else { 0.0 }
+                if by == 0.0 { .Pass } else { .Send(send(.Wheel(by))) }
+            }
+            .Key { key, .. } => if carousel_key(key, e.mods, r, pages) is .Some(event) { .Send(send(event)) } else { .Pass }
+            .Focus => if playing && !over { .Send(send(.Focus)) } else { .Pass }
+            _ => .Pass
+        }
+    })
+}

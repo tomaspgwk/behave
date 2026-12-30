@@ -1,0 +1,22 @@
+/// The name of a control, or a short text about it, beside the control. One state serves all the
+/// controls of a window, thus only one text shows. `tip.blood` is the small form of it, for the
+/// names that `ui` already knows.
+namespace behave
+
+pub fn tooltip_rules(id: str, w: f32, h: f32, view: Area) -> FloatingRules { FloatingRules.of(.Tooltip, id, w, h, view) }
+
+/// For a button whose only work is the text: a press opens and closes it too.
+pub fn FloatingRules.on_press(move r: FloatingRules) -> FloatingRules { FloatingRules { popup: PopupRules { press: true, ..r.popup }, ..r } }
+
+/// Puts the tooltip on the control just closed. `names` says that the control has no name without
+/// it, as an icon. A press on the control has the message of the application: send
+/// `PopupEvent.Press` too, and the text goes away. Do not send it when the text must stay, as
+/// "Copied".
+pub fn on_tooltip<Msg: std.Storable>(mut v: ui.View<Msg>, s: Floating, from: str, r: FloatingRules, text: str, names: bool, send: |move PopupEvent| -> Msg) {
+    on_popup(mut v, s.popup, from, r.popup, s.place(r).area, send)
+    if names { v.describe_label(text) }
+}
+
+/// Whether the application must say the text to a screen reader after this answer, because a press
+/// opened it.
+pub fn Floating.speaks(s: Floating, done: PopupDone) -> bool { done is .Opened(_) && s.popup.by is .Press | .Key }

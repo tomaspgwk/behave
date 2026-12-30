@@ -1,0 +1,18 @@
+/// A panel that a button shows and hides, with its motion. The value is a `bool` of the application,
+/// `on_disclosure` makes the button and `Presence` is the state.
+namespace behave
+
+/// Draws the panel in the open container while `s` has it on the screen. `tall` is its full height:
+/// during the motion, a part of it shows. A panel that closes is not in use.
+@inline
+pub fn collapsible_panel<Msg>(mut v: ui.View<Msg>, key: str, s: Presence, tall: f32, look: ui.Style, now_ms: u64, body: |mut ui.View<Msg>| -> ()) {
+    if s.drawn() {
+        v.stack(key, ui.Box { w: .Fill, h: .Fixed(tall * s.part(now_ms)), style: v.style(ui.Style { clip_children: true, ..look }) }) { mut v =>
+            v.col("body", ui.Box { w: .Fill, h: .Fixed(tall) }) { mut v => body(mut v) }
+            if !s.open {
+                v.rect("cover", ui.Box { w: .Fill, h: .Fill })
+                shield(mut v)
+            }
+        }
+    }
+}

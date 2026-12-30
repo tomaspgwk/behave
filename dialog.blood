@@ -1,0 +1,138 @@
+/// A window that asks for the attention of the user: what closes it, and the buttons whose work must
+/// end first. An alert is one that a press out of it does not close.
+namespace behave
+
+@derive(Eq, std.Show)
+pub struct Dialog {
+    pub window: Floating = Floating {}
+    /// The button whose work runs now. Until it ends, only the application closes the dialog.
+    pub pending: str = ""
+    /// The buttons whose work failed since the dialog opened.
+    pub failed: Vec<str> = []
+    /// The number of the last work. An answer with another number is old.
+    pub turn: u64 = 0
+}
+
+@derive(Eq, std.Show)
+pub struct DialogRules {
+    /// `popup.closable` says if the user can close it without a button.
+    pub window: FloatingRules
+    pub alert: bool = false
+    /// Whether a press out of it closes it. Without it, only when it stops the rest of the window.
+    pub press_out: Option<bool> = .None
+}
+
+@derive(Eq, std.Show)
+pub enum DialogEvent {
+    Window { event: PopupEvent }
+    /// A button of the dialog. With `work`, the dialog waits for `Ended`.
+    Press { button: str, work: bool }
+    /// The work of a button ended. When it failed, the dialog stays.
+    Ended { turn: u64, good: bool }
+}
+
+@derive(Eq, std.Show)
+pub enum DialogDone {
+    Nothing
+    /// With `focus`, move the focus into it: to its first control, or in an alert to the button that
+    /// changes nothing.
+    Opened { focus: bool }
+    Moved
+    /// `button` is the one that closed it, or nothing. With `focus`, give the focus back.
+    Closed { why: PopupWhy, button: str, focus: bool }
+    /// The user tried to close it.
+    Refused { why: PopupWhy }
+    /// Do the work of the button, and send `Ended` with this number.
+    Run { button: str, turn: u64 }
+}
+
+pub fn dialog_rules(id: str, w: f32, h: f32, view: Area) -> DialogRules { DialogRules { window: FloatingRules.of(.Dialog, id, w, h, view) } }
+
+/// A question that must have an answer.
+pub fn alert_rules(id: str, w: f32, h: f32, view: Area) -> DialogRules { DialogRules { alert: true, ..dialog_rules(id, w, h, view) } }
+
+/// A dialog beside the page, which stays in use.
+pub fn DialogRules.beside(move r: DialogRules) -> DialogRules { DialogRules { window: FloatingRules { modal: .Some(.None), ..r.window }, ..r } }
+
+/// Whether the rest of the window stays in use.
+pub fn DialogRules.is_beside(r: DialogRules) -> bool { r.window.modal is .Some(.None) }
+
+pub fn Dialog.hear(mut s: Dialog, event: DialogEvent, r: DialogRules, mut layers: Layers, now_ms: u64) -> DialogDone {
+    match event {
+        .Window(event) => {
+            if event is .Close(why) && s.window.popup.open && !s.lets(why, r) {
+                // A press beside a dialog that does not stop the page is of the page.
+                return if why.dismisses() && !(why is .PressOut && r.is_beside()) { .Refused(why) } else { .Nothing }
+            }
+            if event is .Press(_) && s.window.popup.open && !s.pending.is_empty() { return .Nothing }
+            s.window_done(event, "", r, mut layers, now_ms)
+        }
+        .Press { button, work } => {
+            if !s.window.popup.open || !s.pending.is_empty() { return .Nothing }
+            if !work { return s.window_done(.Close(.Button), button, r, mut layers, now_ms) }
+            s.failed.retain({ (b: str) -> bool => b != button })
+            s.pending = button.clone()
+            s.turn += 1
+            .Run { button: button.clone(), turn: s.turn }
+        }
+        .Ended { turn, good } => {
+            if turn != s.turn || s.pending.is_empty() { return .Nothing }
+            let button = std.mem.replace(mut s.pending, "")
+            if good { return s.window_done(.Close(.Button), button, r, mut layers, now_ms) }
+            s.failed.push(button)
+            .Nothing
+        }
+    }
+}
+
+/// See `Floating.follow`.
+pub fn Dialog.follow(mut s: Dialog, r: DialogRules, mut layers: Layers, now_ms: u64) -> DialogDone {
+    let done = s.window.follow(r.window, mut layers, now_ms)
+    s.said(done, "")
+}
+
+pub fn Dialog.wakes_at(s: Dialog) -> Option<u64> { s.window.wakes_at() }
+
+/// How many dialogs are open above a layer. A look can put it back by this.
+pub fn dialogs_above(layers: Layers, id: str) -> u64 {
+    let n = 0u64
+    for l in layers.open { if l.id != id && l.leaving is .None && l.modal is .Window && layers.under(l.id, id) { n += 1 } }
+    n
+}
+
+/// Makes the open container, or the leaf just drawn, a button that closes the dialog. While the work
+/// of one runs, all of them do nothing and say it.
+pub fn on_dialog_button<Msg>(mut v: ui.View<Msg>, s: Dialog, button: str, label: str, work: bool, send: |move DialogEvent| -> Msg) {
+    let waits = !s.pending.is_empty()
+    if !waits { v.on_click(send(.Press { button: button.clone(), work })) }
+    v.describe(if waits { ui.DISABLED } else { 0 }, label)
+}
+
+/// Whether this reason closes the dialog now.
+priv fn Dialog.lets(s: Dialog, why: PopupWhy, r: DialogRules) -> bool {
+    if why is .Code { return true }
+    if !s.pending.is_empty() { return false }
+    if !why.dismisses() { return true }
+    r.window.popup.closable && (!(why is .PressOut) || (!r.alert && (r.press_out ?? !r.is_beside())))
+}
+
+priv fn Dialog.window_done(mut s: Dialog, event: PopupEvent, button: str, r: DialogRules, mut layers: Layers, now_ms: u64) -> DialogDone {
+    let done = s.window.hear(event, r.window, mut layers, now_ms)
+    s.said(done, button)
+}
+
+priv fn Dialog.said(mut s: Dialog, done: PopupDone, button: str) -> DialogDone {
+    match done {
+        .Nothing => .Nothing
+        .Moved => .Moved
+        .Refused(why) => .Refused(why)
+        .Opened(focus) => {
+            s.failed.clear()
+            .Opened(focus)
+        }
+        .Closed { why, focus } => {
+            s.pending = ""
+            .Closed { why, button: button.clone(), focus }
+        }
+    }
+}

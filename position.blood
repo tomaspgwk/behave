@@ -139,10 +139,12 @@ pub fn in_view(anchor: Area, view: Area) -> bool {
     anchor.x <= view.x + view.w && anchor.x + anchor.w >= view.x && anchor.y <= view.y + view.h && anchor.y + anchor.h >= view.y
 }
 
-/// Draws `body` at `at`, in an open `stack` that starts at the corner of the window.
+/// Draws `body` at `at`, in an open `stack` that starts at the corner of the window. A part of it can
+/// be before that corner, as a panel that comes in.
 @inline
 pub fn float_at<Msg>(mut v: ui.View<Msg>, key: str, at: Area, body: |mut ui.View<Msg>| -> ()) {
-    v.col(key, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: std.f32.max(at.x, 0.0), top: std.f32.max(at.y, 0.0) } }) { mut v =>
+    // `ui` has no padding below zero, but a child that is larger than its row goes out at the start.
+    v.row(key, ui.Box { w: .Fixed(std.f32.max(at.right(), 0.0)), h: .Fixed(std.f32.max(at.bottom(), 0.0)), align: .End, justify: .End }) { mut v =>
         v.col("at", ui.Box { w: .Fixed(at.w), h: .Fixed(at.h) }) { mut v => body(mut v) }
     }
 }

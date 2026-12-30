@@ -1,0 +1,362 @@
+namespace behave
+
+
+priv fn ask_dialog() -> DialogRules { dialog_rules("ask", 300.0, 200.0, HAND_VIEW) }
+priv fn ask_opens(from: str) -> DialogEvent { .Window(.Open { from: from.clone(), area: Area {} }) }
+priv fn ask_closes(why: PopupWhy) -> DialogEvent { .Window(.Close(why)) }
+
+priv fn ask_opened(r: DialogRules, mut layers: Layers) -> Dialog {
+    let s = Dialog {}
+    let _ = s.hear(ask_opens("edit"), r, mut layers, 0)
+    s
+}
+
+test "the Escape and a press out close a dialog, and a button says its name" {
+    // Arrange
+    let closed: Vec<DialogDone> = []
+    // Act
+    for event in [ask_closes(.Escape), ask_closes(.PressOut), .Press { button: "save", work: false }] {
+        let layers = Layers {}
+        let s = ask_opened(ask_dialog(), mut layers)
+        closed.push(s.hear(event, ask_dialog(), mut layers, 10))
+    }
+    // Assert
+    assert closed == [DialogDone.Closed { why: .Escape, button: "", focus: true }, .Closed { why: .PressOut, button: "", focus: true }, .Closed { why: .Button, button: "save", focus: true }]
+}
+
+test "a press out never closes an alert, and the Escape does" {
+    // Arrange
+    let layers = Layers {}
+    let r = alert_rules("ask", 300.0, 200.0, HAND_VIEW)
+    let s = ask_opened(r, mut layers)
+    // Act
+    let press = s.hear(ask_closes(.PressOut), r, mut layers, 10)
+    let escape = s.hear(ask_closes(.Escape), r, mut layers, 20)
+    // Assert
+    assert press == .Refused(.PressOut) && escape is .Closed { .. }
+}
+
+test "a dialog can refuse only the press out" {
+    // Arrange
+    let layers = Layers {}
+    let r = DialogRules { press_out: .Some(false), ..ask_dialog() }
+    let s = ask_opened(r, mut layers)
+    // Act
+    let press = s.hear(ask_closes(.PressOut), r, mut layers, 10)
+    // Assert
+    assert press == .Refused(.PressOut) && s.hear(ask_closes(.Escape), r, mut layers, 20) is .Closed { .. }
+}
+
+test "a dialog beside the page has no shade, and a press on the page is of the page" {
+    // Arrange
+    let layers = Layers {}
+    let r = ask_dialog().beside()
+    let s = ask_opened(r, mut layers)
+    let own = DialogRules { press_out: .Some(true), ..ask_dialog().beside() }
+    let modal = layers.open[0].modal
+    // Act
+    let press = s.hear(ask_closes(.PressOut), r, mut layers, 10)
+    let stays = s.window.popup.open
+    let with_rule = s.hear(ask_closes(.PressOut), own, mut layers, 20)
+    // Assert
+    assert modal is .None && press is .Nothing && stays && with_rule is .Closed { .. }
+}
+
+test "a dialog with changes refuses the user, and its buttons, its control and the application close it" {
+    // Arrange
+    let r = DialogRules { window: FloatingRules { popup: PopupRules { closable: false }, ..ask_dialog().window }, ..ask_dialog() }
+    let layers = Layers {}
+    let s = ask_opened(r, mut layers)
+    // Act
+    let tries = [s.hear(ask_closes(w), r, mut layers, 10) for w in [PopupWhy.Escape, .PressOut, .Swipe]]
+    let ways = [ask_closes(.Code), .Press { button: "ok", work: false }, .Window(.Press("edit"))]
+    let good = true
+    for way in ways {
+        let layers = Layers {}
+        let s = ask_opened(r, mut layers)
+        good = good && s.hear(way, r, mut layers, 20) is .Closed { .. }
+    }
+    // Assert
+    assert tries == [DialogDone.Refused(.Escape), .Refused(.PressOut), .Refused(.Swipe)] && good
+}
+
+test "the work of a button keeps the dialog open, and then closes it" {
+    // Arrange
+    let layers = Layers {}
+    let s = ask_opened(ask_dialog(), mut layers)
+    // Act
+    let run = s.hear(.Press { button: "delete", work: true }, ask_dialog(), mut layers, 10)
+    let others = [s.hear(e, ask_dialog(), mut layers, 20) for e in [DialogEvent.Press { button: "cancel", work: false }, ask_closes(.Escape), ask_closes(.Button), .Window(.Press("edit"))]]
+    let done = s.hear(.Ended { turn: 1, good: true }, ask_dialog(), mut layers, 30)
+    // Assert
+    assert run == .Run { button: "delete", turn: 1 } && others == [DialogDone.Nothing, .Refused(.Escape), .Nothing, .Nothing]
+    assert done == .Closed { why: .Button, button: "delete", focus: true } && s.pending.is_empty()
+}
+
+test "work that fails keeps the dialog, and the next press starts it again" {
+    // Arrange
+    let layers = Layers {}
+    let s = ask_opened(ask_dialog(), mut layers)
+    let _ = s.hear(.Press { button: "delete", work: true }, ask_dialog(), mut layers, 10)
+    // Act
+    let done = s.hear(.Ended { turn: 1, good: false }, ask_dialog(), mut layers, 20)
+    let failed = s.failed.clone()
+    let again = s.hear(.Press { button: "delete", work: true }, ask_dialog(), mut layers, 30)
+    // Assert
+    assert done is .Nothing && failed == ["delete"] && s.failed.is_empty() && again == .Run { button: "delete", turn: 2 }
+}
+
+test "work that ends after its dialog closed does not touch the next one" {
+    // Arrange
+    let layers = Layers {}
+    let s = ask_opened(ask_dialog(), mut layers)
+    let _ = s.hear(.Press { button: "delete", work: true }, ask_dialog(), mut layers, 10)
+    let _ = s.hear(ask_closes(.Code), ask_dialog(), mut layers, 20)
+    let _ = s.hear(ask_opens("edit"), ask_dialog(), mut layers, 30)
+    // Act
+    let late = s.hear(.Ended { turn: 1, good: true }, ask_dialog(), mut layers, 40)
+    let _ = s.hear(.Press { button: "delete", work: true }, ask_dialog(), mut layers, 50)
+    let old = s.hear(.Ended { turn: 1, good: true }, ask_dialog(), mut layers, 60)
+    // Assert
+    assert late is .Nothing && old is .Nothing && s.window.popup.open && s.pending == "delete"
+}
+
+test "a dialog in a dialog counts, and closes with the one around it" {
+    // Arrange
+    let layers = Layers {}
+    let outer = ask_opened(ask_dialog(), mut layers)
+    let r = DialogRules { window: FloatingRules { parent: "ask", ..dialog_rules("sure", 200.0, 100.0, HAND_VIEW).window }, ..ask_dialog() }
+    let inner = ask_opened(r, mut layers)
+    // Act
+    let (above, own, top) = (dialogs_above(layers, "ask"), dialogs_above(layers, "sure"), layers.escapes_to())
+    let _ = outer.hear(ask_closes(.Code), ask_dialog(), mut layers, 10)
+    let done = inner.follow(r, mut layers, 10)
+    // Assert
+    assert above == 1 && own == 0 && top == .Some("sure") && done == .Closed { why: .Code, button: "", focus: false } && layers.open.is_empty()
+}
+
+// Every order of the events of a dialog in a dialog
+
+@derive(Eq, std.Show, Copy)
+priv enum AskAct { Open { inner: bool }, Escape, PressOut, Button { inner: bool }, Work { inner: bool }, Ended { inner: bool, good: bool }, Code, Wait }
+
+@derive(Eq, std.Show)
+priv struct AskWorld { outer: Dialog, inner: Dialog, layers: Layers, now: u64, left: u64, wrong: str }
+
+impl std.Hash for AskWorld { fn hash(v: Self) -> u64 { shown_hash(v) } }
+
+priv struct AskModel { turns: u64 = 7, no_follow: bool = false, any_work: bool = false }
+
+impl verify.Named<AskAct> for AskModel { fn action_name(_m: Self, a: AskAct) -> str { std.text.show(a) } }
+
+priv fn ask_rules(inner: bool) -> DialogRules {
+    let r = if inner { alert_rules("inner", 200.0, 100.0, HAND_VIEW) } else { dialog_rules("outer", 300.0, 200.0, HAND_VIEW) }
+    DialogRules { window: FloatingRules { motion_ms: 10, parent: if inner { "outer" } else { "" }, ..r.window }, ..r }
+}
+
+impl verify.Model<AskWorld, AskAct> for AskModel {
+    fn init(m: Self, mut out: Vec<AskWorld>) { out.push(AskWorld { outer: Dialog {}, inner: Dialog {}, layers: Layers {}, now: 0, left: m.turns, wrong: "" }) }
+
+    fn actions(_m: Self, w: AskWorld, mut out: Vec<AskAct>) {
+        if w.left == 0 { return }
+        let (a, b) = (w.outer.window.popup.open, w.inner.window.popup.open)
+        if !a { out.push(.Open(false)) }
+        if a && !b { out.push(.Open(true)) }
+        for x in [AskAct.Escape, .PressOut, .Code] { out.push(x) }
+        for inner in [false, true] {
+            if if inner { b } else { a && !b } {
+                out.push(.Button(inner))
+                out.push(.Work(inner))
+            }
+            // An answer can come after its dialog closed.
+            if (if inner { w.inner.turn } else { w.outer.turn }) > 0 { for good in [true, false] { out.push(.Ended { inner, good }) } }
+        }
+        if w.outer.wakes_at() is .Some(_) || w.inner.wakes_at() is .Some(_) { out.push(.Wait) }
+    }
+
+    fn step(m: Self, old: AskWorld, act: AskAct) -> Option<AskWorld> {
+        let w = AskWorld { now: old.now + 1, left: old.left - 1, wrong: "", ..old.clone() }
+        let (ro, ri) = (ask_rules(false), ask_rules(true))
+        let was = (old.outer.window.popup.open, old.inner.window.popup.open)
+        let done: Vec<DialogDone> = []
+        match act {
+            .Open(inner) => if inner { done.push(w.inner.hear(ask_opens("more"), ri, mut w.layers, w.now)) } else { done.push(w.outer.hear(ask_opens("edit"), ro, mut w.layers, w.now)) }
+            .Escape | .PressOut => {
+                let event: LayersEvent = if act is .Escape { .Escape } else { .Press { x: 1.0, y: 1.0 } }
+                let list = w.layers.hear(event).close
+                if list.len() > 1 { w.wrong = "one_dialog_at_a_time" }
+                for id in list { if id == "inner" { done.push(w.inner.hear(ask_closes(event.why()), ri, mut w.layers, w.now)) } else { done.push(w.outer.hear(ask_closes(event.why()), ro, mut w.layers, w.now)) } }
+            }
+            .Button(inner) | .Work(inner) => {
+                let event = DialogEvent.Press { button: "ok", work: act is .Work(_) }
+                if inner { done.push(w.inner.hear(event, ri, mut w.layers, w.now)) } else { done.push(w.outer.hear(event, ro, mut w.layers, w.now)) }
+            }
+            .Ended { inner, good } => {
+                let event = DialogEvent.Ended { turn: if inner { old.inner.turn } else { old.outer.turn }, good }
+                if m.any_work && inner && good { done.push(w.inner.hear(ask_closes(.Code), ri, mut w.layers, w.now)) } else if inner { done.push(w.inner.hear(event, ri, mut w.layers, w.now)) } else { done.push(w.outer.hear(event, ro, mut w.layers, w.now)) }
+            }
+            .Code => done.push(w.outer.hear(ask_closes(.Code), ro, mut w.layers, w.now))
+            .Wait => {
+                w.now = sooner(old.outer.wakes_at(), old.inner.wakes_at()) ?? 0
+                let _ = w.outer.hear(.Window(.Tick), ro, mut w.layers, w.now)
+                let _ = w.inner.hear(.Window(.Tick), ri, mut w.layers, w.now)
+            }
+        }
+        if !m.no_follow { let _ = w.inner.follow(ri, mut w.layers, w.now) }
+        let is = (w.outer.window.popup.open, w.inner.window.popup.open)
+        let user = act is .Escape | .PressOut | .Button(_)
+        if user && ((!old.outer.pending.is_empty() && was.0 && !is.0) || (!old.inner.pending.is_empty() && was.1 && !is.1)) { w.wrong = "the_user_waits_for_the_work" }
+        if act is .PressOut && was.1 && !is.1 { w.wrong = "a_press_out_does_not_answer_an_alert" }
+        if act is .Escape && was.1 && !is.0 { w.wrong = "the_escape_is_for_the_top_one" }
+        if act is .Ended { inner, good } && good && (if inner { was.1 && !is.1 && old.inner.pending.is_empty() } else { was.0 && !is.0 && old.outer.pending.is_empty() }) { w.wrong = "old_work_closes_nothing" }
+        let told = false
+        for d in done { if d is .Closed { .. } { told = true } }
+        if told != ((was.0 && !is.0) || (was.1 && !is.1)) { w.wrong = "the_answer_says_each_close" }
+        .Some(w)
+    }
+
+    fn check(_m: Self, w: AskWorld, mut out: Vec<verify.FailureId>) {
+        must(w.wrong.is_empty(), w.wrong, mut out)
+        let (a, b) = (w.outer.window.popup.open, w.inner.window.popup.open)
+        must(!b || a, "no_dialog_is_open_without_the_one_around_it", mut out)
+        must(w.layers.is_open("outer") == a && w.layers.is_open("inner") == b, "the_layers_are_the_dialogs", mut out)
+        must((a || w.outer.pending.is_empty()) && (b || w.inner.pending.is_empty()), "a_closed_dialog_has_no_work", mut out)
+        for l in w.layers.open { must(if l.id == "outer" { w.outer.window.drawn() } else { w.inner.window.drawn() }, "a_layer_goes_with_its_motion", mut out) }
+    }
+}
+
+test "model: no order of the events leaves a dialog open without the one around it" {
+    let space = verify.spec<AskModel, AskWorld, AskAct>(AskModel {}).explore(.{ name: "ask", deadlock: false })
+    assert space.states_len() > 1000
+}
+
+test "model: the check finds a dialog that does not follow the one around it" {
+    let proof = verify.spec<AskModel, AskWorld, AskAct>(AskModel { turns: 4, no_follow: true }).try_explore(.{ name: "ask", deadlock: false }).verdict
+    verify.breaks("does_not_follow", proof, op: .Some("state")).assert_caught()
+}
+
+test "model: the check finds old work that closes a new dialog" {
+    let proof = verify.spec<AskModel, AskWorld, AskAct>(AskModel { turns: 6, any_work: true }).try_explore(.{ name: "ask", deadlock: false }).verdict
+    verify.breaks("any_work_closes", proof, op: .Some("state")).assert_caught()
+}
+
+// The questions that wait
+
+test "a question waits for the one before it, and each one gets its own answer" {
+    // Arrange
+    let s = Confirm {}
+    // Act
+    let first = s.hear(.Ask("a"))
+    let second = s.hear(.Ask("b"))
+    let yes = s.hear(.Answer(true))
+    let no = s.hear(.Answer(false))
+    let late = s.hear(.Answer(true))
+    // Assert
+    assert first == ConfirmDone { open: .Some("a") } && second == ConfirmDone {} && late == ConfirmDone {}
+    assert yes == ConfirmDone { answer: .Some(ConfirmAnswer { id: "a", yes: true }), open: .Some("b") } && no == ConfirmDone { answer: .Some(ConfirmAnswer { id: "b", yes: false }) }
+}
+
+test "a question that nobody needs is a no, on the screen or in the queue" {
+    // Arrange
+    let s = Confirm {}
+    for id in ["a", "b", "c"] { let _ = s.hear(.Ask(id.clone())) }
+    // Act
+    let waits = s.hear(.Withdraw("b"))
+    let shows = s.hear(.Withdraw("a"))
+    let gone = s.hear(.Withdraw("a"))
+    // Assert
+    assert waits == ConfirmDone { answer: .Some(ConfirmAnswer { id: "b", yes: false }) } && gone == ConfirmDone {}
+    assert shows == ConfirmDone { answer: .Some(ConfirmAnswer { id: "a", yes: false }), close: true, open: .Some("c") } && s.now() == .Some("c")
+}
+
+// The scene
+
+priv struct AskApp { ask: Dialog = Dialog {}, sure: Dialog = Dialog {}, layers: Layers = Layers {}, page: u64 = 0, last: DialogDone = .Nothing }
+
+@derive(Eq, std.Show)
+priv enum AskMsg { Ask { event: DialogEvent }, Sure { event: DialogEvent }, Layers { event: LayersEvent }, Page }
+
+priv fn ask_sure() -> DialogRules {
+    let r = alert_rules("sure", 200.0, 100.0, HAND_VIEW)
+    DialogRules { window: FloatingRules { parent: "ask", ..r.window }, ..r }
+}
+
+impl ui.App<AskMsg> for AskApp {
+    fn draw(a: Self, mut v: ui.View<AskMsg>) {
+        v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.button_box("page", "Page", .Fill, .Fill, ui.StyleId.none(), .Page)
+            float_window(mut v, a.ask.window, ask_dialog().window, a.layers, "Edit", ui.Style {}, ui.Style {}, { move e => .Ask(.Window(e)) }, { e => .Layers(e) }) { mut v =>
+                v.button_box("delete", "Delete", .Fixed(80.0), .Fixed(30.0), ui.StyleId.none(), .Sure(ask_opens("delete")))
+            }
+            float_window(mut v, a.sure.window, ask_sure().window, a.layers, "Sure?", ui.Style {}, ui.Style {}, { move e => .Sure(.Window(e)) }, { e => .Layers(e) }) { mut v =>
+                v.row("buttons", ui.Box { w: .Fill, h: .Fixed(30.0) }) { mut v =>
+                    v.rect("no", ui.Box { w: .Fixed(80.0), h: .Fixed(30.0) })
+                    on_dialog_button(mut v, a.sure, "no", "Cancel", false) { move e => .Sure(e) }
+                    v.rect("yes", ui.Box { w: .Fixed(80.0), h: .Fixed(30.0) })
+                    on_dialog_button(mut v, a.sure, "yes", "Delete", true) { move e => .Sure(e) }
+                }
+            }
+        }
+    }
+
+    fn on(mut a: Self, m: AskMsg, mut _cmds: ui.Cmds<AskMsg>) {
+        match m {
+            .Page => a.page += 1
+            .Ask(event) => a.last = a.ask.hear(event, ask_dialog(), mut a.layers, 0)
+            .Sure(event) => a.last = a.sure.hear(event, ask_sure(), mut a.layers, 0)
+            .Layers(event) => for id in a.layers.hear(event).close { if id == "ask" { a.last = a.ask.hear(ask_closes(event.why()), ask_dialog(), mut a.layers, 0) } else { a.last = a.sure.hear(ask_closes(event.why()), ask_sure(), mut a.layers, 0) } }
+        }
+        let _ = a.sure.follow(ask_sure(), mut a.layers, 0)
+    }
+}
+
+priv fn ask_stage() -> HandStage<AskApp, AskMsg> {
+    let app = AskApp {}
+    let _ = app.ask.hear(ask_opens("edit"), ask_dialog(), mut app.layers, 0)
+    hand_stage<AskApp, AskMsg>(move app)
+}
+
+priv fn HandStage.ask_press(mut d: HandStage<AskApp, AskMsg>, x: f32, y: f32) {
+    d.down(x, y)
+    d.up(x, y)
+}
+
+test "in the scene a dialog stops the page, and a press out of it closes it" {
+    // Arrange
+    let d = ask_stage()
+    // Act
+    d.ask_press(20.0, 20.0)
+    let closed = !d.app.ask.window.popup.open && d.app.page == 0
+    d.ask_press(20.0, 20.0)
+    // Assert
+    assert closed && d.app.page == 1
+}
+
+test "in the scene an alert above a dialog refuses a press out, and the Escape closes only the alert" {
+    // Arrange
+    let d = ask_stage()
+    d.ask_press(260.0, 210.0)
+    let two = d.app.sure.window.popup.open
+    // Act
+    d.ask_press(20.0, 20.0)
+    let refused = d.app.last == .Refused(.PressOut)
+    d.key(.Escape)
+    // Assert
+    assert two && refused && !d.app.sure.window.popup.open && d.app.ask.window.popup.open && d.app.page == 0
+}
+
+test "in the scene the buttons do nothing while the work of one runs" {
+    // Arrange
+    let d = ask_stage()
+    d.ask_press(260.0, 210.0)
+    // Act
+    d.ask_press(400.0, 260.0)
+    let runs = d.app.last == .Run { button: "yes", turn: 1 }
+    d.ask_press(310.0, 260.0)
+    d.key(.Escape)
+    let waits = d.app.sure.window.popup.open && d.app.last == .Refused(.Escape)
+    d.put(.Focus { id: ui.Id.none() })
+    let _ = d.app.sure.hear(.Ended { turn: 1, good: true }, ask_sure(), mut d.app.layers, 0)
+    // Assert
+    assert runs && waits && !d.app.sure.window.popup.open
+}

@@ -1,0 +1,225 @@
+/// A dialog that comes from an edge of the window. The hand moves it between its places, and pulls it
+/// to the edge to close it.
+namespace behave
+
+@derive(Eq, std.Show)
+pub struct Drawer {
+    pub dialog: Dialog = Dialog {}
+    pub sheet: Sheet = Sheet {}
+    /// It rests at a place that lets the rest of the window stay in use.
+    pub free: bool = false
+}
+
+/// Make it with `drawer_rules`.
+@derive(Eq, std.Show)
+pub struct DrawerRules {
+    pub dialog: DialogRules
+    pub side: PlaceSide = .Bottom
+    /// Its places of rest, from the smallest to the largest.
+    pub points: Vec<SnapPoint> = [SnapPoint.Content]
+    /// The place at which it opens. Without it, the first one.
+    pub start: Option<SnapPoint> = .None
+    /// Up to this place the window has no shade and stays in use.
+    pub clear: Option<SnapPoint> = .None
+    pub grows_first: bool = true
+    pub feel: SheetFeel = SheetFeel {}
+}
+
+@derive(Eq, std.Show)
+pub enum DrawerEvent {
+    Dialog { event: DialogEvent }
+    Sheet { event: SheetEvent }
+    /// The handle goes to another place.
+    Step { step: DrawerStep }
+    /// The time of `Drawer.wakes_at` came.
+    Tick
+}
+
+/// `Cycle` goes to the next larger place, and from the largest one to the smallest.
+@derive(Eq, std.Hash, std.Show, Copy)
+pub enum DrawerStep { Cycle, Larger, Smaller, First, Last }
+
+@derive(Eq, std.Show)
+pub struct DrawerDone { pub dialog: DialogDone = .Nothing, pub sheet: SheetDone = SheetDone {} }
+
+/// `size` is the one of the panel from its edge. In the other direction it fills the view.
+pub fn drawer_rules(id: str, side: PlaceSide, size: f32, view: Area) -> DrawerRules {
+    let (w, h) = if side.vertical() { (view.w, size) } else { (size, view.h) }
+    DrawerRules { dialog: dialog_rules(id, w, h, view), side }
+}
+
+pub fn Drawer.hear(mut s: Drawer, event: DrawerEvent, r: DrawerRules, mut layers: Layers, now_ms: u64) -> DrawerDone {
+    match event {
+        .Dialog(event) => {
+            let done = s.dialog.hear(event, s.dialog_rules(r), mut layers, now_ms)
+            s.moved(move done, r, mut layers, now_ms)
+        }
+        .Sheet(event) => {
+            let back = s.sheet.point
+            let sheet = s.sheet.hear(event, s.sheet_box(r), now_ms)
+            s.rest(sheet, r, mut layers)
+            if !sheet.swiped { return DrawerDone { sheet } }
+            let dialog = s.dialog.hear(.Window(.Close(.Swipe)), s.dialog_rules(r), mut layers, now_ms)
+            if s.dialog.window.popup.open && back is .Some(p) { let _ = s.sheet.hear(.To(p), s.sheet_box(r), now_ms) } else { s.leaves() }
+            DrawerDone { dialog, sheet }
+        }
+        .Step(step) => {
+            let b = s.sheet_box(r)
+            if s.sheet.phase is .Drag { caught, .. } && caught is .None { return DrawerDone {} }
+            // The press on the handle is over.
+            let _ = s.sheet.hear(.Cancel, b, now_ms)
+            let .Some(point) = s.sheet.point else { return DrawerDone {} }
+            let at = snap_find(b.stops, point) ?? 0
+            let last = b.stops.len() - 1
+            let to = match step {
+                .Cycle => if at == last { 0 } else { at + 1 }
+                .Larger => std.num.min(at + 1, last)
+                .Smaller => at.saturating_sub(1)
+                .First => 0
+                .Last => last
+            }
+            if to == at { return DrawerDone {} }
+            DrawerDone { sheet: s.sheet.hear(.To(b.stops[to].point), b, now_ms) }
+        }
+        .Tick => {
+            let sheet = s.sheet.hear(.Tick, s.sheet_box(r), now_ms)
+            let dialog = s.dialog.hear(.Window(.Tick), s.dialog_rules(r), mut layers, now_ms)
+            s.rest(sheet, r, mut layers)
+            DrawerDone { dialog, sheet }
+        }
+    }
+}
+
+/// Call it when the window, the content or a layer around it changes.
+pub fn Drawer.follow(mut s: Drawer, r: DrawerRules, mut layers: Layers, now_ms: u64) -> DrawerDone {
+    let done = s.dialog.follow(s.dialog_rules(r), mut layers, now_ms)
+    if done is .Closed { .. } { return s.moved(move done, r, mut layers, now_ms) }
+    let sheet = s.sheet.hear(.Fit { want: r.start, jump: false }, s.sheet_box(r), now_ms)
+    s.rest(sheet, r, mut layers)
+    DrawerDone { sheet }
+}
+
+pub fn Drawer.drawn(s: Drawer) -> bool { s.dialog.window.drawn() }
+
+pub fn Drawer.wakes_at(s: Drawer) -> Option<u64> { sooner(s.sheet.wakes_at(), s.dialog.wakes_at()) }
+
+/// Where the panel is now. While `Sheet.moves`, draw each frame.
+pub fn Drawer.area(s: Drawer, r: DrawerRules, now_ms: u64) -> Area { s.sheet_box(r).area(s.sheet.size_at(now_ms), r.dialog.window.view) }
+
+/// How dark the rest of the window is, from 0 to 1.
+pub fn Drawer.dim(s: Drawer, r: DrawerRules, now_ms: u64) -> f32 { s.sheet_box(r).dim(s.sheet.size_at(now_ms), r.clear) }
+
+/// Whether a step of the handle has a place to go to.
+pub fn Drawer.can(s: Drawer, step: DrawerStep, r: DrawerRules) -> bool {
+    let b = s.sheet_box(r)
+    let .Some(point) = s.sheet.point else { return false }
+    let .Some(at) = snap_find(b.stops, point) else { return false }
+    match step { .Cycle => b.stops.len() > 1, .Larger | .Last => at + 1 < b.stops.len(), .Smaller | .First => at > 0 }
+}
+
+/// Draws the drawer in its layer, as one of the last things of the view. The hand pulls it from each
+/// part of the panel that is not a control. `scroll` is the list in it that is below the hand. For
+/// `out`, see `float_window`.
+@inline
+pub fn drawer_window<Msg: std.Storable>(mut v: ui.View<Msg>, s: Drawer, r: DrawerRules, layers: Layers, now_ms: u64, label: str, shade: ui.Style, look: ui.Style, scroll: Option<SheetScroll>, send: |move DrawerEvent| -> Msg, out: |LayersEvent| -> Msg, body: |mut ui.View<Msg>| -> ()) {
+    if s.drawn() {
+        let at = s.area(r, now_ms)
+        on_layer(mut v, r.dialog.window.id, layers, r.dialog.window.id, shade, out) { mut v =>
+            float_at(mut v, "place", at) { mut v =>
+                v.stack("panel", ui.Box { w: .Fill, h: .Fill, style: v.style(look) }) { mut v =>
+                    on_sheet(mut v, scroll) { e => send(.Sheet(e)) }
+                    body(mut v)
+                }
+                v.describe_pane_title(label)
+                // The press stays for the hand of the panel.
+                v.on_input_masked(ui.InputMask.of(.Move).with(.Wheel), { move _ => .Take })
+            }
+        }
+    }
+}
+
+/// Makes the open container, or the leaf just drawn, the handle: a press, the arrows, Home and End
+/// change the place, and the hand pulls the drawer from it.
+pub fn on_drawer_handle<Msg>(mut v: ui.View<Msg>, r: DrawerRules, label: str, send: |move DrawerEvent| -> Msg) {
+    // `ui` gives the click of a node with a hand only to the keyboard.
+    v.on_click(send(.Step(.Cycle)))
+    let slop = r.feel.slop
+    v.on_drag(|e: ui.DragEvent| -> Option<Msg> {
+        let still = std.f32.abs(e.dx) < slop && std.f32.abs(e.dy) < slop
+        .Some(send(match e.kind {
+            .Start => .Sheet(.Down { x: e.x, y: e.y })
+            .Move => .Sheet(.Move { x: e.x, y: e.y, scroll: .None })
+            .End => if still { .Step(.Cycle) } else { .Sheet(.Up) }
+            .Cancel => .Sheet(.Cancel)
+        }))
+    })
+    v.describe(0, label)
+    let side = r.side.real(r.dialog.window.rtl)
+    v.on_input_masked(ui.InputMask.of(.Key), { move e =>
+        if e.kind is .Key { key, .. } && !has_command(e.mods) && drawer_key(key, side) is .Some(step) { .Send(send(.Step(step))) } else { .Pass }
+    })
+}
+
+/// The step of a key: the arrow that goes away from the edge makes the drawer larger.
+pub fn drawer_key(key: ui.KeyIn, side: PlaceSide) -> Option<DrawerStep> {
+    if key is .Home { return .Some(.First) }
+    if key is .End { return .Some(.Last) }
+    let .Some(to) = arrow_of(key) else { return .None }
+    let away = match side { .Bottom => -to.y, .Top => to.y, .Left | .Start => to.x, .Right | .End => -to.x }
+    if away > 0.0 { .Some(.Larger) } else if away < 0.0 { .Some(.Smaller) } else { .None }
+}
+
+/// The hand cannot close it while the work of a button runs.
+priv fn Drawer.sheet_box(s: Drawer, r: DrawerRules) -> SheetBox {
+    let w = r.dialog.window
+    let vertical = r.side.vertical()
+    let b = SheetBox.new(r.points, r.side.real(w.rtl), if vertical { w.view.h } else { w.view.w }, if vertical { w.h } else { w.w })
+    SheetBox { closable: w.popup.closable && s.dialog.pending.is_empty(), grows_first: r.grows_first, feel: r.feel, ..b }
+}
+
+priv fn Drawer.dialog_rules(s: Drawer, r: DrawerRules) -> DialogRules {
+    // The sheet has the motion, and the layer waits for it. See `Drawer.leaves`.
+    let window = FloatingRules { motion_ms: 1, modal: if s.free { .Some(.None) } else { r.dialog.window.modal }, ..r.dialog.window.clone() }
+    DialogRules { window, alert: r.dialog.alert, press_out: r.dialog.press_out }
+}
+
+/// Moves the sheet after an answer of the dialog.
+priv fn Drawer.moved(mut s: Drawer, move dialog: DialogDone, r: DrawerRules, mut layers: Layers, now_ms: u64) -> DrawerDone {
+    let b = s.sheet_box(r)
+    let sheet = match dialog {
+        .Opened(_) => {
+            s.dialog.window.motion = Presence.there()
+            let start = b.stops[if r.start is .Some(p) { snap_find(b.stops, p) ?? 0 } else { 0 }].point
+            s.set_free(b.page_in_use(start, r.clear), r, mut layers)
+            s.sheet.hear(.To(start), b, now_ms)
+        }
+        .Closed { .. } => {
+            // The hand can still be on it.
+            let _ = s.sheet.hear(.Cancel, b, now_ms)
+            let done = s.sheet.hear(.Close, b, now_ms)
+            s.leaves()
+            done
+        }
+        .Refused(_) => s.sheet.hear(.Nudge, b, now_ms)
+        _ => SheetDone {}
+    }
+    DrawerDone { dialog: move dialog, sheet }
+}
+
+/// The layer stays on the screen as long as the sheet.
+priv fn Drawer.leaves(mut s: Drawer) {
+    if s.sheet.wakes_at() is .Some(end_ms) { s.dialog.window.motion = Presence { from: 1.0, end_ms, moving: true } }
+}
+
+/// The rest of the window changes only when the sheet stops.
+priv fn Drawer.rest(mut s: Drawer, done: SheetDone, r: DrawerRules, mut layers: Layers) {
+    if !done.rested || !s.dialog.window.popup.open { return }
+    let .Some(point) = s.sheet.point else { return }
+    s.set_free(s.sheet_box(r).page_in_use(point, r.clear), r, mut layers)
+}
+
+priv fn Drawer.set_free(mut s: Drawer, free: bool, r: DrawerRules, mut layers: Layers) {
+    if s.free == free { return }
+    s.free = free
+    s.dialog.window.put(s.dialog_rules(r).window, mut layers)
+}

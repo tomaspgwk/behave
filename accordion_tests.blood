@@ -1,0 +1,194 @@
+namespace behave
+
+priv const ACCORDION_ONE: AccordionRule = AccordionRule {}
+priv const ACCORDION_MANY: AccordionRule = AccordionRule { many: true, motion_ms: 100 }
+priv const ACCORDION_KEEPS: AccordionRule = AccordionRule { closes: false }
+
+priv fn accordion_entries() -> Vec<Entry> { [Entry { text: "a" }, Entry { text: "b", off: true }, Entry { text: "c" }] }
+
+/// The value after an event, or the same one when nothing changes.
+priv fn accordion_value(event: AccordionEvent, open: [u64], rule: AccordionRule) -> Vec<u64> {
+    let s = Accordion {}
+    if s.hear(event, open, accordion_entries(), rule, 0) is .Value(next) { next.clone() } else { open.to_vec() }
+}
+
+test "one panel is open at a time, or some in the order of the presses" {
+    // Act
+    let one = [accordion_value(.Press(2), [0], ACCORDION_ONE), accordion_value(.Press(0), [0], ACCORDION_ONE)]
+    let many = [accordion_value(.Press(0), [2], ACCORDION_MANY), accordion_value(.Press(2), [2, 0], ACCORDION_MANY)]
+    // Assert
+    assert one == [[2u64], []] && many == [[2u64, 0], [0]]
+}
+
+test "the last panel stays open when one must be open" {
+    // Act
+    let same = [accordion_value(.Press(0), [0], ACCORDION_KEEPS), accordion_value(.Close(0), [0], ACCORDION_KEEPS), accordion_value(.CloseAll, [0], ACCORDION_KEEPS)]
+    // Assert
+    assert same == [[0u64], [0], [0]] && accordion_value(.Press(2), [0], ACCORDION_KEEPS) == [2] && accordion_stays([0], 0, ACCORDION_KEEPS) && !accordion_stays([0], 2, ACCORDION_KEEPS)
+}
+
+test "a panel that is off refuses the user and not the application" {
+    // Act
+    let press = accordion_value(.Press(1), [], ACCORDION_ONE)
+    let all_off = accordion_value(.Press(0), [], AccordionRule { off: true })
+    // Assert
+    assert press.is_empty() && all_off.is_empty() && accordion_value(.Open(1), [], ACCORDION_ONE) == [1] && accordion_value(.Open(9), [], ACCORDION_ONE).is_empty()
+}
+
+test "all the panels that are on open and close together" {
+    // Act
+    let open = accordion_value(.OpenAll, [2], ACCORDION_MANY)
+    let closed = accordion_value(.CloseAll, [1, 2, 0], ACCORDION_MANY)
+    // Assert
+    assert open == [2, 0] && closed == [1] && accordion_value(.OpenAll, [], ACCORDION_ONE).is_empty()
+}
+
+test "a panel that is open at the start has no motion, and the others say when they stop" {
+    // Arrange
+    let s = Accordion {}
+    s.fit([0], 3, ACCORDION_MANY, 0)
+    let start = s.wakes_at()
+    // Act
+    s.fit([2], 3, ACCORDION_MANY, 10)
+    let (drawn, part) = ([p.drawn() for p in s.panels], s.panels[2].part(60))
+    let early = s.hear(.Tick, [2], accordion_entries(), ACCORDION_MANY, 50)
+    let done = s.hear(.Tick, [2], accordion_entries(), ACCORDION_MANY, s.wakes_at() ?? 0)
+    // Assert
+    assert start is .None && drawn == [true, false, true] && part == 0.5 && early is .Nothing && done == .Still([0, 2]) && !s.panels[0].drawn()
+}
+
+// The scene
+
+priv struct AccordionApp { s: Accordion = Accordion {}, open: Vec<u64> = [], now_ms: u64 = 0, inside: u64 = 0 }
+
+@derive(Eq, std.Show, Copy)
+priv enum AccordionMsg { Fold { event: AccordionEvent }, Inside }
+
+impl ui.App<AccordionMsg> for AccordionApp {
+    fn draw(a: Self, mut v: ui.View<AccordionMsg>) {
+        let entries = accordion_entries()
+        v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            for i in 0..entries.len() {
+                v.col_ix(i, ui.Box { w: .Fill }) { mut v =>
+                    v.rect("button", ui.Box { w: .Fill, h: .Fixed(30.0) })
+                    on_accordion(mut v, i, a.open, entries, ACCORDION_MANY) { e => .Fold(e) }
+                    if i < a.s.panels.len() { collapsible_panel(mut v, "panel", a.s.panels[i], 100.0, ui.Style {}, a.now_ms) { mut v => v.button_box("inside", "Inside", .Fixed(100.0), .Fixed(20.0), ui.StyleId.none(), .Inside) } }
+                }
+            }
+        }
+    }
+
+    fn on(mut a: Self, m: AccordionMsg, mut _cmds: ui.Cmds<AccordionMsg>) {
+        match m {
+            .Fold(event) => if a.s.hear(event, a.open.clone(), accordion_entries(), ACCORDION_MANY, a.now_ms) is .Value(open) {
+                a.open = open.clone()
+                a.s.fit(open, 3, ACCORDION_MANY, a.now_ms)
+            }
+            .Inside => a.inside += 1
+        }
+    }
+}
+
+priv fn HandStage.accordion_click(mut d: HandStage<AccordionApp, AccordionMsg>, x: f32, y: f32) {
+    d.down(x, y)
+    d.up(x, y)
+}
+
+test "in the scene the buttons open their panels, and a panel that closes is not in use" {
+    // Arrange
+    let d = hand_stage<AccordionApp, AccordionMsg>(AccordionApp {})
+    d.app.s.fit([], 3, ACCORDION_MANY, 0)
+    // Act
+    d.accordion_click(50.0, 45.0)
+    let off = d.app.open.is_empty()
+    d.accordion_click(50.0, 15.0)
+    d.app.now_ms = 100
+    d.paint()
+    d.accordion_click(50.0, 40.0)
+    let used = d.app.inside
+    d.accordion_click(50.0, 145.0 + 30.0)
+    let second = d.app.open.clone()
+    d.accordion_click(50.0, 15.0)
+    d.app.now_ms = 120
+    d.paint()
+    d.accordion_click(50.0, 40.0)
+    // Assert
+    assert off && used == 1 && second == [0, 2] && d.app.open == [2] && d.app.inside == 1
+}
+
+test "in the scene the keyboard goes from button to button and opens a panel" {
+    // Arrange
+    let d = hand_stage<AccordionApp, AccordionMsg>(AccordionApp {})
+    d.app.s.fit([], 3, ACCORDION_MANY, 0)
+    // Act
+    d.key(.Tab)
+    d.key(.Tab)
+    d.key(.Enter)
+    // Assert
+    assert d.app.open == [2]
+}
+
+// Every order of the presses and of the motions
+
+@derive(Eq, std.Show, Copy)
+priv enum AccordionAct { Do { event: AccordionEvent }, Wait }
+
+@derive(Eq, std.Show)
+priv struct AccordionWorld { s: Accordion, open: Vec<u64>, now: u64, left: u64, wrong: str }
+
+impl std.Hash for AccordionWorld { fn hash(v: Self) -> u64 { shown_hash(v) } }
+
+priv struct AccordionModel { turns: u64 = 5, rule: AccordionRule = AccordionRule { closes: false, motion_ms: 100 }, no_fit: bool = false }
+
+impl verify.Named<AccordionAct> for AccordionModel { fn action_name(_m: Self, a: AccordionAct) -> str { std.text.show(a) } }
+
+impl verify.Model<AccordionWorld, AccordionAct> for AccordionModel {
+    fn init(m: Self, mut out: Vec<AccordionWorld>) {
+        let s = Accordion {}
+        s.fit([0], 3, m.rule, 0)
+        out.push(AccordionWorld { s, open: [0], now: 0, left: m.turns, wrong: "" })
+    }
+
+    fn actions(_m: Self, w: AccordionWorld, mut out: Vec<AccordionAct>) {
+        if w.left == 0 { return }
+        for at in 0..3u64 { for event in [AccordionEvent.Press(at), .Open(at), .Close(at)] { out.push(.Do(event)) } }
+        out.push(.Do(.CloseAll))
+        if w.s.wakes_at() is .Some(_) { out.push(.Wait) }
+    }
+
+    fn step(m: Self, old: AccordionWorld, act: AccordionAct) -> Option<AccordionWorld> {
+        let w = AccordionWorld { now: old.now + 40, left: old.left - 1, wrong: "", ..old.clone() }
+        let event: AccordionEvent = match act { .Do(event) => event, .Wait => .Tick }
+        if act is .Wait { w.now = old.s.wakes_at() ?? 0 }
+        if w.s.hear(event, old.open, accordion_entries(), m.rule, w.now) is .Value(open) {
+            w.open = open.clone()
+            if !m.no_fit || event is .Press(_) { w.s.fit(open, 3, m.rule, w.now) }
+            if event is .Press(1) { w.wrong = "a_panel_that_is_off_does_not_change" }
+        }
+        .Some(w)
+    }
+
+    fn check(m: Self, w: AccordionWorld, mut out: Vec<verify.FailureId>) {
+        must(w.wrong.is_empty(), w.wrong, mut out)
+        must(m.rule.many || w.open.len() == 1, "one_panel_is_open", mut out)
+        for i in 0..3u64 {
+            must(w.s.panels[i].open == has_id(w.open, i), "each_panel_goes_with_the_value", mut out)
+            must(!w.s.panels[i].moving || w.s.wakes_at() is .Some(_), "each_motion_ends", mut out)
+        }
+    }
+}
+
+test "model: no order of the presses closes the last panel or loses a motion" {
+    let space = verify.spec<AccordionModel, AccordionWorld, AccordionAct>(AccordionModel {}).explore(.{ name: "accordion", deadlock: false })
+    assert space.states_len() > 500
+}
+
+test "model: the check finds an accordion that can close all" {
+    let proof = verify.spec<AccordionModel, AccordionWorld, AccordionAct>(AccordionModel { turns: 2, rule: AccordionRule { motion_ms: 100 } }).try_explore(.{ name: "accordion", deadlock: false }).verdict
+    verify.breaks("closes_all", proof, op: .Some("state")).assert_caught()
+}
+
+test "model: the check finds a panel that does not follow the value" {
+    let proof = verify.spec<AccordionModel, AccordionWorld, AccordionAct>(AccordionModel { turns: 2, no_fit: true }).try_explore(.{ name: "accordion", deadlock: false }).verdict
+    verify.breaks("does_not_follow_the_value", proof, op: .Some("state")).assert_caught()
+}

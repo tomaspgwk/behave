@@ -1,0 +1,363 @@
+namespace behave
+
+priv const DRAWER_LOW: SnapPoint = SnapPoint.Points { size: 200.0 }
+
+/// Two places, 200 and 400 points from the bottom of a window of 800 by 600.
+priv fn drawer_two() -> DrawerRules { DrawerRules { points: [DRAWER_LOW, .Content], ..drawer_rules("sheet", .Bottom, 400.0, HAND_VIEW) } }
+
+priv fn drawer_opens() -> DrawerEvent { .Dialog(.Window(.Open { from: "a", area: Area {} })) }
+priv fn drawer_closes(why: PopupWhy) -> DrawerEvent { .Dialog(.Window(.Close(why))) }
+
+/// Lets the drawer finish its motions.
+priv fn Drawer.still(mut s: Drawer, r: DrawerRules, mut layers: Layers, mut now: u64) {
+    while s.wakes_at() is .Some(at) {
+        now = at
+        let _ = s.hear(.Tick, r, mut layers, now)
+    }
+}
+
+priv fn drawer_there(r: DrawerRules, mut layers: Layers, mut now: u64) -> Drawer {
+    let s = Drawer {}
+    let _ = s.hear(drawer_opens(), r, mut layers, now)
+    s.still(r, mut layers, mut now)
+    s
+}
+
+/// Pulls the drawer along the height of the window, and lets it go at once.
+priv fn Drawer.dragged(mut s: Drawer, ys: [f32], r: DrawerRules, mut layers: Layers, mut now: u64) -> DrawerDone {
+    let _ = s.hear(.Sheet(.Down { x: 400.0, y: ys[0] }), r, mut layers, now)
+    for y in ys {
+        now += 100
+        let _ = s.hear(.Sheet(.Move { x: 400.0, y, scroll: .None }), r, mut layers, now)
+    }
+    now += 100
+    s.hear(.Sheet(.Up), r, mut layers, now)
+}
+
+test "a drawer rises to its first place, or to the one of the rules" {
+    // Arrange
+    let (layers, now) = (Layers {}, 0u64)
+    let r = drawer_two()
+    let high = DrawerRules { start: .Some(.Content), ..drawer_two() }
+    let (s, t) = (Drawer {}, Drawer {})
+    // Act
+    let done = s.hear(drawer_opens(), r, mut layers, 0)
+    let first = s.area(r, 0)
+    s.still(r, mut layers, mut now)
+    let _ = t.hear(drawer_opens(), high, mut layers, now)
+    t.still(high, mut layers, mut now)
+    // Assert
+    assert done.dialog == .Opened(true) && done.sheet.snapped == .Some(DRAWER_LOW) && first.y == 600.0
+    assert s.area(r, now) == Area { x: 0.0, y: 400.0, w: 800.0, h: 400.0 } && t.area(high, now).y == 200.0
+}
+
+test "a closed drawer stays on the screen until it is out of the window" {
+    // Arrange
+    let (layers, now) = (Layers {}, 0u64)
+    let r = drawer_two()
+    let s = drawer_there(r, mut layers, mut now)
+    // Act
+    let done = s.hear(drawer_closes(.Escape), r, mut layers, now)
+    let (drawn, open, leaves) = (s.drawn(), layers.is_open("sheet"), layers.open.len())
+    s.still(r, mut layers, mut now)
+    // Assert
+    assert done.dialog == .Closed { why: .Escape, button: "", focus: true } && drawn && !open && leaves == 1
+    assert !s.drawn() && layers.open.is_empty() && s.sheet.size == 0.0 && s.sheet.at is .None
+}
+
+test "the hand pulls the drawer to the edge and closes it" {
+    // Arrange
+    let (layers, now) = (Layers {}, 0u64)
+    let r = drawer_two()
+    let s = drawer_there(r, mut layers, mut now)
+    // Act
+    let done = s.dragged([410.0, 500.0, 580.0], r, mut layers, mut now)
+    let leaves = s.drawn()
+    s.still(r, mut layers, mut now)
+    // Assert
+    assert done.sheet.swiped && done.dialog == .Closed { why: .Swipe, button: "", focus: true } && leaves && !s.drawn() && layers.open.is_empty()
+}
+
+test "a drawer that the user cannot close comes back from the hand and from the Escape" {
+    // Arrange
+    let (layers, now) = (Layers {}, 0u64)
+    let r = drawer_two()
+    r.dialog.window.popup.closable = false
+    let s = drawer_there(r, mut layers, mut now)
+    // Act
+    let hand = s.dragged([410.0, 500.0, 590.0], r, mut layers, mut now)
+    s.still(r, mut layers, mut now)
+    let key = s.hear(drawer_closes(.Escape), r, mut layers, now)
+    let nudged = s.sheet.moves()
+    s.still(r, mut layers, mut now)
+    // Assert
+    assert hand.sheet.refused && !hand.sheet.swiped && key.dialog == .Refused(.Escape) && nudged && s.sheet.size == 200.0 && layers.is_open("sheet")
+}
+
+test "the hand does not close a drawer while the work of its button runs" {
+    // Arrange
+    let (layers, now) = (Layers {}, 0u64)
+    let r = drawer_two()
+    let s = drawer_there(r, mut layers, mut now)
+    let _ = s.hear(.Dialog(.Press { button: "save", work: true }), r, mut layers, now)
+    // Act
+    let hand = s.dragged([410.0, 500.0, 590.0], r, mut layers, mut now)
+    s.still(r, mut layers, mut now)
+    let done = s.hear(.Dialog(.Ended { turn: 1, good: true }), r, mut layers, now)
+    // Assert
+    assert hand.sheet.refused && done.dialog == .Closed { why: .Button, button: "save", focus: true }
+}
+
+test "the handle goes to the next place and round, and the keys stop at the ends" {
+    // Arrange
+    let (layers, now) = (Layers {}, 0u64)
+    let r = drawer_two()
+    let s = drawer_there(r, mut layers, mut now)
+    let sizes: Vec<f32> = []
+    // Act
+    let can = [s.can(x, r) for x in [DrawerStep.Larger, .Smaller, .Cycle]]
+    for step in [DrawerStep.Cycle, .Cycle, .Smaller, .Larger, .Larger, .First, .Last] {
+        let _ = s.hear(.Step(step), r, mut layers, now)
+        s.still(r, mut layers, mut now)
+        sizes.push(s.sheet.size)
+    }
+    // Assert
+    assert can == [true, false, true] && sizes == [400.0, 200.0, 200.0, 400.0, 400.0, 200.0, 400.0]
+}
+
+test "the arrow that goes away from the edge makes the drawer larger" {
+    // Act
+    let up = [drawer_key(.Up, side) for side in [PlaceSide.Bottom, .Top, .Left]]
+    let right = [drawer_key(.Right, side) for side in [PlaceSide.Bottom, .Left, .Right]]
+    // Assert
+    assert up == [Option.Some(DrawerStep.Larger), .Some(.Smaller), .None] && right == [Option.None, .Some(DrawerStep.Larger), .Some(.Smaller)]
+    assert drawer_key(.Home, .Top) == .Some(.First) && drawer_key(.End, .Top) == .Some(.Last) && drawer_key(.Tab, .Top) is .None
+}
+
+test "the rest of the window is in use at the small place, and stops when the drawer rests at the large one" {
+    // Arrange
+    let (layers, now) = (Layers {}, 0u64)
+    let r = DrawerRules { clear: .Some(DRAWER_LOW), ..drawer_two() }
+    let s = drawer_there(r, mut layers, mut now)
+    let low = (layers.open[0].modal, s.dim(r, now))
+    // Act
+    let _ = s.hear(.Step(.Larger), r, mut layers, now)
+    let moving = layers.open[0].modal
+    s.still(r, mut layers, mut now)
+    // Assert
+    assert low.0 is .None && low.1 == 0.0 && moving is .None && layers.open[0].modal is .Window && s.dim(r, now) == 1.0
+}
+
+test "a place that goes away takes the drawer to the one of the rules, or to the nearest one" {
+    // Arrange
+    let (layers, now) = (Layers {}, 0u64)
+    let r = drawer_two()
+    let (s, t) = (drawer_there(r, mut layers, mut now), drawer_there(r, mut layers, mut now))
+    let points: Vec<SnapPoint> = [SnapPoint.Points(100.0), .Points(300.0), .Content]
+    // Act
+    let done = s.follow(DrawerRules { points: points.clone(), start: .Some(.Points(300.0)), ..drawer_two() }, mut layers, now)
+    let _ = t.follow(DrawerRules { points, ..drawer_two() }, mut layers, now)
+    // Assert
+    assert done.sheet.snapped == .Some(.Points(300.0)) && t.sheet.point == .Some(.Points(100.0))
+}
+
+test "a drawer closes with the layer around it, and the start is the right in a text from the right" {
+    // Arrange
+    let (layers, now) = (Layers {}, 0u64)
+    layers.push(Layer { id: "ask" })
+    let r = drawer_rules("sheet", .Start, 300.0, HAND_VIEW)
+    r.dialog.window.parent = "ask"
+    let s = drawer_there(r, mut layers, mut now)
+    let left = s.area(r, now).x
+    r.dialog.window.rtl = true
+    let right = s.area(r, now).x
+    // Act
+    let _ = layers.close("ask", false)
+    let done = s.follow(r, mut layers, now)
+    // Assert
+    assert left == 0.0 && right == 500.0 && done.dialog == .Closed { why: .Code, button: "", focus: false } && s.sheet.closes()
+}
+
+// Every order of the hand, of the buttons and of the time
+
+@derive(Eq, std.Show, Copy)
+priv enum DrawerAct { Open, Escape, Code, Work, Ended { good: bool }, Down, Move { y: u64 }, Up, Step, Wait }
+
+@derive(Eq, std.Show)
+priv struct DrawerWorld { s: Drawer, layers: Layers, down: bool, now: u64, left: u64, wrong: str }
+
+impl std.Hash for DrawerWorld { fn hash(v: Self) -> u64 { shown_hash(v) } }
+
+priv struct DrawerModel { turns: u64 = 7, no_wait: bool = false }
+
+impl verify.Named<DrawerAct> for DrawerModel { fn action_name(_m: Self, a: DrawerAct) -> str { std.text.show(a) } }
+
+impl verify.Model<DrawerWorld, DrawerAct> for DrawerModel {
+    fn init(m: Self, mut out: Vec<DrawerWorld>) {
+        let (layers, now) = (Layers {}, 0u64)
+        let s = drawer_there(drawer_two(), mut layers, mut now)
+        out.push(DrawerWorld { s: Drawer {}, layers: Layers {}, down: false, now: 0, left: m.turns, wrong: "" })
+        out.push(DrawerWorld { s, layers, down: false, now, left: m.turns, wrong: "" })
+    }
+
+    fn actions(_m: Self, w: DrawerWorld, mut out: Vec<DrawerAct>) {
+        if w.left == 0 { return }
+        let open = w.s.dialog.window.popup.open
+        if !open { out.push(.Open) }
+        if open { for a in [DrawerAct.Escape, .Code, .Work, .Step] { out.push(a) } }
+        if !w.s.dialog.pending.is_empty() { for good in [true, false] { out.push(.Ended(good)) } }
+        if w.down {
+            for y in [250u64, 560] { out.push(.Move(y)) }
+            out.push(.Up)
+        } else if w.s.drawn() { out.push(.Down) }
+        if w.s.wakes_at() is .Some(_) { out.push(.Wait) }
+    }
+
+    fn step(m: Self, old: DrawerWorld, act: DrawerAct) -> Option<DrawerWorld> {
+        let w = DrawerWorld { now: old.now + 100, left: old.left - 1, wrong: "", ..old.clone() }
+        let r = drawer_two()
+        if act is .Down { w.down = true }
+        if act is .Up { w.down = false }
+        if act is .Wait { w.now = old.s.wakes_at() ?? 0 }
+        let event: DrawerEvent = match act {
+            .Open => drawer_opens()
+            .Escape => drawer_closes(.Escape)
+            .Code => drawer_closes(.Code)
+            .Work => .Dialog(.Press { button: "ok", work: true })
+            .Ended(good) => .Dialog(.Ended { turn: old.s.dialog.turn, good })
+            .Down => .Sheet(.Down { x: 400.0, y: 420.0 })
+            .Move(y) => .Sheet(.Move { x: 400.0, y: y.to_f32(), scroll: .None })
+            .Up => .Sheet(.Up)
+            .Step => .Step(.Cycle)
+            .Wait => .Tick
+        }
+        let done = w.s.hear(event, r, mut w.layers, w.now)
+        if m.no_wait && done.dialog is .Closed { .. } { w.layers.gone("sheet") }
+        let (was, is) = (old.s.dialog.window.popup.open, w.s.dialog.window.popup.open)
+        if act is .Escape | .Up && was && !is && !old.s.dialog.pending.is_empty() { w.wrong = "the_user_waits_for_the_work" }
+        if done.dialog is .Closed { .. } != (was && !is) { w.wrong = "the_answer_says_each_close" }
+        .Some(w)
+    }
+
+    fn check(_m: Self, w: DrawerWorld, mut out: Vec<verify.FailureId>) {
+        must(w.wrong.is_empty(), w.wrong, mut out)
+        let open = w.s.dialog.window.popup.open
+        must(w.layers.is_open("sheet") == open, "the_layer_is_open_with_the_drawer", mut out)
+        must(w.layers.open.is_empty() == !w.s.drawn(), "the_layer_stays_with_the_panel", mut out)
+        must(open || w.s.sheet.closes() || w.s.sheet.size == 0.0, "a_closed_drawer_goes_to_the_edge", mut out)
+        must(!open || w.s.sheet.point is .Some(_), "an_open_drawer_has_a_place", mut out)
+        must(w.down || !(w.s.sheet.phase is .Drag { .. } | .Press { .. }), "no_drawer_stays_with_a_hand_that_left", mut out)
+    }
+}
+
+test "model: no order of the hand and of the buttons leaves a drawer without its layer" {
+    let space = verify.spec<DrawerModel, DrawerWorld, DrawerAct>(DrawerModel {}).explore(.{ name: "drawer", deadlock: false })
+    assert space.states_len() > 1000
+}
+
+test "model: the check finds a layer that goes away before its drawer" {
+    let proof = verify.spec<DrawerModel, DrawerWorld, DrawerAct>(DrawerModel { turns: 3, no_wait: true }).try_explore(.{ name: "drawer", deadlock: false }).verdict
+    verify.breaks("does_not_wait", proof, op: .Some("state")).assert_caught()
+}
+
+// The scene
+
+priv struct DrawerApp { s: Drawer = Drawer {}, layers: Layers = Layers {}, now_ms: u64 = 0, side: PlaceSide = .Bottom, saves: u64 = 0, page: u64 = 0 }
+
+@derive(Eq, std.Show)
+priv enum DrawerMsg { Drawer { event: DrawerEvent }, Layers { event: LayersEvent }, Save, Page }
+
+priv fn DrawerApp.rules(a: DrawerApp) -> DrawerRules { DrawerRules { points: [DRAWER_LOW, .Content], ..drawer_rules("sheet", a.side, 400.0, HAND_VIEW) } }
+
+impl ui.App<DrawerMsg> for DrawerApp {
+    fn draw(a: Self, mut v: ui.View<DrawerMsg>) {
+        let r = a.rules()
+        v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.button_box("page", "Page", .Fill, .Fill, ui.StyleId.none(), .Page)
+            drawer_window(mut v, a.s, r, a.layers, a.now_ms, "Details", ui.Style {}, ui.Style {}, .None, { move e => .Drawer(e) }, { e => .Layers(e) }) { mut v =>
+                v.row("parts", ui.Box { w: .Fill, h: .Fixed(30.0) }) { mut v =>
+                    v.rect("handle", ui.Box { w: .Fixed(100.0), h: .Fixed(30.0) })
+                    on_drawer_handle(mut v, r, "Size") { move e => .Drawer(e) }
+                    v.button_box("save", "Save", .Fixed(100.0), .Fixed(30.0), ui.StyleId.none(), .Save)
+                }
+            }
+        }
+    }
+
+    fn on(mut a: Self, m: DrawerMsg, mut _cmds: ui.Cmds<DrawerMsg>) {
+        a.now_ms += 100
+        let (r, now) = (a.rules(), a.now_ms)
+        match m {
+            .Drawer(event) => { let _ = a.s.hear(event, r, mut a.layers, now) }
+            .Layers(event) => for _ in a.layers.hear(event).close { let _ = a.s.hear(drawer_closes(event.why()), r, mut a.layers, now) }
+            .Save => a.saves += 1
+            .Page => a.page += 1
+        }
+    }
+}
+
+priv fn drawer_stage(side: PlaceSide) -> HandStage<DrawerApp, DrawerMsg> {
+    let app = DrawerApp { side }
+    let r = app.rules()
+    let now = 0u64
+    app.s = drawer_there(r, mut app.layers, mut now)
+    app.now_ms = now
+    hand_stage<DrawerApp, DrawerMsg>(move app)
+}
+
+priv fn HandStage.drawer_rest(mut d: HandStage<DrawerApp, DrawerMsg>) {
+    let r = d.app.rules()
+    let now = d.app.now_ms
+    d.app.s.still(r, mut d.app.layers, mut now)
+    d.app.now_ms = now
+    d.paint()
+}
+
+test "in the scene the hand pulls a drawer from its panel and from its handle, and its button works" {
+    // Arrange
+    let d = drawer_stage(.Bottom)
+    // Act
+    d.down(150.0, 415.0)
+    d.up(150.0, 415.0)
+    d.down(500.0, 500.0)
+    d.pull(500.0, 450.0)
+    d.pull(500.0, 320.0)
+    d.up(500.0, 320.0)
+    d.drawer_rest()
+    let large = d.app.s.sheet.size
+    d.down(50.0, 215.0)
+    d.pull(50.0, 300.0)
+    d.pull(50.0, 420.0)
+    d.up(50.0, 420.0)
+    d.drawer_rest()
+    // Assert
+    assert d.app.saves == 1 && large == 400.0 && d.app.s.sheet.size == 200.0 && d.app.page == 0
+}
+
+test "in the scene a press and the arrows on the handle change the place, and a press out closes the drawer" {
+    // Arrange
+    let d = drawer_stage(.Bottom)
+    // Act
+    d.down(50.0, 415.0)
+    d.up(50.0, 415.0)
+    d.drawer_rest()
+    let press = d.app.s.sheet.size
+    d.key(.Down)
+    d.drawer_rest()
+    let key = d.app.s.sheet.size
+    d.down(400.0, 50.0)
+    d.up(400.0, 50.0)
+    let gone = d.app.s.sheet.closes()
+    d.drawer_rest()
+    // Assert
+    assert press == 400.0 && key == 200.0 && gone && !d.app.s.drawn() && d.app.page == 0
+}
+
+test "in the scene the panel of the left edge goes out of the window with its size" {
+    // Arrange
+    let d = drawer_stage(.Left)
+    // Act
+    let panel = d.scene.rect_of(ui.key("root").child("sheet").child("place").child("at").child("panel")) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    // Assert
+    assert area_of(panel) == Area { x: -200.0, y: 0.0, w: 400.0, h: 600.0 }
+}

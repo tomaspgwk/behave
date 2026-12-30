@@ -1,0 +1,19 @@
+/// A window with a small task beside its control, with the rest of the window in use.
+namespace behave
+
+/// How long the pointer rests on a control when it also opens the popover.
+pub const POPOVER_HOVER_MS: u64 = 300
+
+/// The rules of a popover. For one that stops the rest of the window, set `modal` to
+/// `LayerModal.Pointer` or `LayerModal.Window`.
+pub fn popover_rules(id: str, w: f32, h: f32, view: Area) -> FloatingRules { FloatingRules.of(.Popover, id, w, h, view) }
+
+/// The pointer opens it too. A press on the control then keeps it open.
+pub fn FloatingRules.on_hover(move r: FloatingRules) -> FloatingRules { FloatingRules { popup: PopupRules { hover_ms: .Some(POPOVER_HOVER_MS), ..r.popup }, ..r } }
+
+/// Hears a press on an empty part of the page while a window without a shade is open. Call it on the
+/// page just closed. A button of the page keeps its press: close the window with its message.
+pub fn on_page_press<Msg>(mut v: ui.View<Msg>, layers: Layers, send: |LayersEvent| -> Msg) {
+    let some = layers.top() is .Some(_)
+    v.on_input_masked(ui.InputMask.of(.Down), { move e => if some && e.kind is .Down { .. } { .Send(send(.Press { x: e.rect.x + e.x, y: e.rect.y + e.y })) } else { .Pass } })
+}

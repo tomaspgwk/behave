@@ -9,13 +9,19 @@ pub struct Tips {
     /// When the name shows.
     pub at_ms: u64 = 0
     pub wait_ms: u64 = 450
+    /// After a name shows, the next one shows at once for this time. Zero: each name waits.
+    pub warm_ms: u64 = 0
+    /// When the last name that showed went away.
+    pub gone_ms: Option<u64> = .None
 }
 
 /// Says what is below the pointer. Call it as often as necessary: only a change starts the wait.
 pub fn Tips.point_at(mut s: Tips, move tip: Option<Tip>, now_ms: u64) {
     if s.over == tip { return }
+    if s.shown(now_ms) is .Some(_) { s.gone_ms = .Some(now_ms) }
     s.over = tip
-    s.at_ms = now_ms + s.wait_ms
+    let warm = s.gone_ms is .Some(at) && now_ms < at + s.warm_ms
+    s.at_ms = now_ms + (if warm { 0 } else { s.wait_ms })
 }
 
 /// Hides the name until the pointer goes to another control.

@@ -1,0 +1,8 @@
+/// A window with what a link points to. The pointer and the focus open it, and a press uses the link.
+namespace behave
+
+pub fn hover_card_rules(id: str, w: f32, h: f32, view: Area) -> FloatingRules { FloatingRules.of(.HoverCard, id, w, h, view) }
+
+/// Puts the card on the link just closed. A press on the link has the message of the application, and
+/// that message also sends `PopupEvent.Press`, which closes the card.
+pub fn on_hover_card<Msg: std.Storable>(mut v: ui.View<Msg>, s: Floating, from: str, r: FloatingRules, send: |move PopupEvent| -> Msg) { on_popup(mut v, s.popup, from, r.popup, s.place(r).area, send) }

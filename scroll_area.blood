@@ -1,0 +1,308 @@
+/// A part of the window that scrolls in one or two directions, with its own bars: when they show,
+/// their thumb, a press on their lane, and a view that stays at its end.
+namespace behave
+
+/// When the bars show.
+@derive(Eq, std.Hash, std.Show, Copy)
+pub enum ScrollShow {
+    /// When the content is larger than the view.
+    Auto
+    Always
+    /// During a scroll, and for a moment after it.
+    Moving
+    /// The same, and while the pointer is on the area.
+    Over
+}
+
+/// The view and its content.
+@derive(Eq, std.Show, Copy)
+pub struct ScrollBox { pub w: f32, pub h: f32, pub all_w: f32, pub all_h: f32 }
+
+@derive(Eq, std.Show, Copy)
+pub struct ScrollRules {
+    pub show: ScrollShow = .Over
+    /// How long a bar stays after the scroll.
+    pub hide_ms: u64 = 600
+    /// The area stays at its end while the content grows, until the user scrolls up.
+    pub stick: bool = false
+    /// The smallest size of a thumb.
+    pub least: f32 = 16.0
+    /// How far an arrow key goes.
+    pub step: f32 = 40.0
+    pub rtl: bool = false
+}
+
+@derive(Eq, std.Show)
+pub struct ScrollArea {
+    /// How far the content is from its start. From the right to the left, the start is the right.
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub end: Stick = Stick {}
+    pub over: bool = false
+    pub held: Option<ScrollGrab> = .None
+    pub press: Option<ScrollPress> = .None
+    pub repeat: Repeat = Repeat {}
+    /// Until when each bar shows.
+    pub x_until: u64 = 0
+    pub y_until: u64 = 0
+    pub now_ms: u64 = 0
+}
+
+/// The thumb in the hand: where the hand took it, and the scroll at that time.
+@derive(Eq, std.Show, Copy)
+pub struct ScrollGrab { pub across: bool, pub at: f32, pub from: f32, pub lane: f32 }
+
+/// A press on a lane that goes page by page to the pointer.
+@derive(Eq, std.Show, Copy)
+pub struct ScrollPress { pub across: bool, pub at: f32, pub lane: f32, pub back: bool }
+
+@derive(Eq, std.Show, Copy)
+pub enum ScrollKey { Back, Next, Left, Right, PageBack, PageNext, First, Last }
+
+@derive(Eq, std.Show, Copy)
+pub enum ScrollEvent {
+    /// The wheel over the area or over a bar.
+    Wheel { dx: f32, dy: f32 }
+    Key { key: ScrollKey }
+    /// The application, or a control "to the end".
+    To { x: f32, y: f32 }
+    End { last: bool }
+    /// A press on a lane at `at` from its start. `jump`: the thumb goes there, and to the hand.
+    Down { across: bool, at: f32, lane: f32, jump: bool }
+    Move { at: f32 }
+    Up
+    /// The user stops the drag, and the content goes back.
+    Undo
+    Over { on: bool }
+    /// The size of the view or of the content changed.
+    Fit
+    Tick
+}
+
+/// How far the content goes past the two edges of the view, and how much of the way is behind it.
+@derive(Eq, std.Show, Copy)
+pub struct ScrollEdges { pub before: f32, pub after: f32, pub part: f32 }
+
+/// A scroll that is less than this is none: a size has fractions.
+priv const SCROLL_NEAR: f32 = 1.0
+/// The part of the view that a page scrolls. The rest stays to see where it was.
+priv const SCROLL_PAGE: f32 = 0.875
+/// A pause of the wheel that is longer ends the scroll.
+priv const SCROLL_END_MS: u64 = 150
+
+pub fn ScrollArea.hear(mut s: ScrollArea, event: ScrollEvent, b: ScrollBox, r: ScrollRules, now_ms: u64) {
+    s.now_ms = now_ms
+    match event {
+        .Wheel { dx, dy } => s.go(s.x + (if r.rtl { -dx } else { dx }), s.y + dy, b, r)
+        .Key(key) => {
+            let (page, right) = (scroll_page(b.h), if r.rtl { -r.step } else { r.step })
+            match key {
+                .Back => s.go(s.x, s.y - r.step, b, r)
+                .Next => s.go(s.x, s.y + r.step, b, r)
+                .Left => s.go(s.x - right, s.y, b, r)
+                .Right => s.go(s.x + right, s.y, b, r)
+                .PageBack => s.go(s.x, s.y - page, b, r)
+                .PageNext => s.go(s.x, s.y + page, b, r)
+                .First => s.go(s.x, 0.0, b, r)
+                .Last => s.go(s.x, b.most(false), b, r)
+            }
+        }
+        .To { x, y } => s.go(x, y, b, r)
+        .End(last) => {
+            // An area that only goes across has its ends there.
+            if b.most(true) >= SCROLL_NEAR && b.most(false) < SCROLL_NEAR { s.go(if last { b.most(true) } else { 0.0 }, s.y, b, r) } else { s.go(s.x, if last { b.most(false) } else { 0.0 }, b, r) }
+        }
+        .Down { across, at, lane, jump } => {
+            let thumb = b.thumb(across, s.at(across), lane, r.least)
+            let on = at >= thumb.at && at <= thumb.at + thumb.size
+            if jump && !on { s.slide(across, b.place_of(across, at, lane, r.least), b, r) }
+            if jump || on {
+                s.held = .Some(ScrollGrab { across, at, from: s.at(across), lane })
+                return
+            }
+            s.press = .Some(ScrollPress { across, at, lane, back: at < thumb.at })
+            let _ = s.repeat.hear(.Press(false), RepeatRules {}, now_ms)
+            s.page(b, r)
+        }
+        .Move(at) => {
+            if s.press is .Some(p) { s.press = .Some(ScrollPress { at, ..p }) }
+            let .Some(g) = s.held else { return }
+            let way = g.lane - b.thumb(g.across, 0.0, g.lane, r.least).size
+            if way > 0.0 { s.slide(g.across, g.from + (at - g.at) / way * b.most(g.across), b, r) }
+        }
+        .Up => {
+            if s.held is .Some(g) { s.stays(g.across, r) }
+            s.held = .None
+            s.press = .None
+            let _ = s.repeat.hear(.Release, RepeatRules {}, now_ms)
+            s.fit(b, r)
+        }
+        .Undo => {
+            let .Some(g) = s.held else { return }
+            s.slide(g.across, g.from, b, r)
+            s.held = .None
+        }
+        .Over(on) => {
+            s.over = on
+            if !on && r.show is .Over {
+                s.stays(true, r)
+                s.stays(false, r)
+            }
+        }
+        .Fit => s.fit(b, r)
+        .Tick => if s.repeat.hear(.Tick, RepeatRules {}, now_ms) is .Step(_) { s.page(b, r) }
+    }
+}
+
+/// Whether a bar shows now.
+pub fn ScrollArea.shows(s: ScrollArea, across: bool, b: ScrollBox, r: ScrollRules, now_ms: u64) -> bool {
+    if r.show is .Always { return true }
+    if b.most(across) < SCROLL_NEAR { return false }
+    let held = s.held is .Some(g) && g.across == across
+    r.show is .Auto || held || now_ms < (if across { s.x_until } else { s.y_until }) || (r.show is .Over && s.over)
+}
+
+/// When a bar hides, or a press on a lane goes on: draw the view again, and send `Tick`.
+pub fn ScrollArea.wakes_at(s: ScrollArea) -> Option<u64> {
+    let at = s.repeat.wakes_at()
+    for until in [s.x_until, s.y_until] { if until > s.now_ms { at = sooner(at, .Some(until)) } }
+    at
+}
+
+pub fn ScrollArea.edges(s: ScrollArea, across: bool, b: ScrollBox) -> ScrollEdges {
+    let most = b.most(across)
+    if most < SCROLL_NEAR { return ScrollEdges { before: 0.0, after: 0.0, part: 0.0 } }
+    let at = scrolled(s.at(across), most)
+    ScrollEdges { before: at, after: most - at, part: at / most }
+}
+
+/// Whether the content is at this end, or less than a point from it.
+pub fn ScrollEdges.at_start(e: ScrollEdges) -> bool { e.before < SCROLL_NEAR }
+pub fn ScrollEdges.at_end(e: ScrollEdges) -> bool { e.after < SCROLL_NEAR }
+
+/// The thumb of a lane, from the start of the lane.
+pub fn ScrollArea.thumb(s: ScrollArea, across: bool, b: ScrollBox, lane: f32, r: ScrollRules) -> Thumb { b.thumb(across, s.at(across), lane, r.least) }
+
+/// How far the content can scroll.
+pub fn ScrollBox.most(b: ScrollBox, across: bool) -> f32 { std.f32.max(if across { b.all_w - b.w } else { b.all_h - b.h }, 0.0) }
+
+/// Draws the content in the open container, at its scroll. Then call `on_scroll_area`.
+@inline
+pub fn scroll_view<Msg>(mut v: ui.View<Msg>, key: str, s: ScrollArea, b: ScrollBox, r: ScrollRules, look: ui.Style, body: |mut ui.View<Msg>| -> ()) {
+    let x = if r.rtl { s.x - b.most(true) } else { -s.x }
+    v.stack(key, ui.Box { w: .Fixed(b.w), h: .Fixed(b.h), style: v.style(ui.Style { clip_children: true, ..look }) }) { mut v => float_at(mut v, "content", Area { x, y: -s.y, w: std.f32.max(b.all_w, b.w), h: std.f32.max(b.all_h, b.h) }) { mut v => body(mut v) } }
+}
+
+/// Puts the wheel, the pointer and the keys on the node of `scroll_view`, which is the node just
+/// closed. A wheel that cannot scroll it goes to the area around it. Shift and the wheel go across.
+pub fn on_scroll_area<Msg>(mut v: ui.View<Msg>, s: ScrollArea, b: ScrollBox, r: ScrollRules, send: |ScrollEvent| -> Msg) {
+    let over = s.over
+    v.on_input({ move e =>
+        match e.kind {
+            .Wheel { dx, dy, .. } => scroll_wheel(s, b, r, dx, dy, e.mods.shift) { event => send(event) }
+            .Key { key, .. } => if !has_command(e.mods) && scroll_key(key, e.mods.shift, b) is .Some(k) { .Send(send(.Key(k))) } else { .Pass }
+            .Move => if over { .Pass } else { .Send(send(.Over(true))) }
+            .Leave => .Send(send(.Over(false)))
+            _ => .Pass
+        }
+    })
+}
+
+/// Puts the hand and the wheel on a lane, which is the node just closed. Draw it only when
+/// `ScrollArea.shows` says so. A press before or after the thumb goes page by page, and with Option
+/// it takes the thumb there.
+pub fn on_scroll_lane<Msg>(mut v: ui.View<Msg>, s: ScrollArea, across: bool, b: ScrollBox, r: ScrollRules, send: |ScrollEvent| -> Msg) {
+    let held = s.held is .Some(_) || s.press is .Some(_)
+    v.on_input({ move e =>
+        let lane = if across { e.rect.w } else { e.rect.h }
+        let at = if !across { e.y } else if r.rtl { e.rect.w - e.x } else { e.x }
+        match e.kind {
+            .Down { button: .Left, .. } => .Send(send(.Down { across, at, lane, jump: e.mods.opt }))
+            .Move => if held { .Send(send(.Move(at))) } else { .Take }
+            .Up { .. } | .Cancel => if held { .Send(send(.Up)) } else { .Pass }
+            .Wheel { dx, dy, .. } => scroll_wheel(s, b, r, dx, dy, e.mods.shift) { event => send(event) }
+            .Key { key: .Escape, .. } => if s.held is .Some(_) { .Send(send(.Undo)) } else { .Pass }
+            _ => .Pass
+        }
+    })
+    v.decorative()
+}
+
+priv fn ScrollArea.at(s: ScrollArea, across: bool) -> f32 { if across { s.x } else { s.y } }
+
+/// Scrolls to a place, and shows the bars of the directions that move.
+priv fn ScrollArea.go(mut s: ScrollArea, x: f32, y: f32, b: ScrollBox, r: ScrollRules) {
+    let (to_x, to_y) = (scrolled(x, b.most(true)), scrolled(y, b.most(false)))
+    if r.stick { let _ = s.end.hear(.Scroll(to_y), StickBox { content: b.all_h, view: b.h, scroll: s.y }) }
+    let until = s.now_ms + SCROLL_END_MS + r.hide_ms
+    if to_x != s.x { s.x_until = until }
+    if to_y != s.y { s.y_until = until }
+    s.x = to_x
+    s.y = to_y
+}
+
+priv fn ScrollArea.slide(mut s: ScrollArea, across: bool, to: f32, b: ScrollBox, r: ScrollRules) { if across { s.go(to, s.y, b, r) } else { s.go(s.x, to, b, r) } }
+
+/// One page to the pointer. It stops when the thumb is below it.
+priv fn ScrollArea.page(mut s: ScrollArea, b: ScrollBox, r: ScrollRules) {
+    let .Some(p) = s.press else { return }
+    let thumb = b.thumb(p.across, s.at(p.across), p.lane, r.least)
+    if if p.back { p.at < thumb.at } else { p.at > thumb.at + thumb.size } {
+        let page = scroll_page(if p.across { b.w } else { b.h })
+        s.slide(p.across, s.at(p.across) + (if p.back { -page } else { page }), b, r)
+    } else { s.repeat.rest() }
+}
+
+/// The bar stays for a moment from now.
+priv fn ScrollArea.stays(mut s: ScrollArea, across: bool, r: ScrollRules) {
+    let until = s.now_ms + r.hide_ms
+    if across { s.x_until = std.num.max(s.x_until, until) } else { s.y_until = std.num.max(s.y_until, until) }
+}
+
+/// Puts the scroll in its limits, or at the end when the area stays there. That does not show a bar,
+/// and does not move the content while the hand has the thumb.
+priv fn ScrollArea.fit(mut s: ScrollArea, b: ScrollBox, r: ScrollRules) {
+    s.x = scrolled(s.x, b.most(true))
+    if r.stick && s.held is .None { if s.end.hear(.Grow(0.0), StickBox { content: b.all_h, view: b.h, scroll: s.y }) is .Scroll(to) { s.y = to } }
+    s.y = scrolled(s.y, b.most(false))
+}
+
+priv fn ScrollBox.thumb(b: ScrollBox, across: bool, at: f32, lane: f32, least: f32) -> Thumb {
+    let (view, all) = if across { (b.w, b.all_w) } else { (b.h, b.all_h) }
+    if lane <= 0.0 || all <= 0.0 { return Thumb { at: 0.0, size: 0.0 } }
+    let size = std.f32.min(lane, std.f32.max(least, lane * view / all))
+    let most = b.most(across)
+    Thumb { at: if most > 0.0 { (lane - size) * scrolled(at, most) / most } else { 0.0 }, size }
+}
+
+/// The scroll that puts the middle of the thumb at a place of the lane.
+priv fn ScrollBox.place_of(b: ScrollBox, across: bool, at: f32, lane: f32, least: f32) -> f32 {
+    let size = b.thumb(across, 0.0, lane, least).size
+    if lane <= size { return 0.0 }
+    ui.clamp01((at - size / 2.0) / (lane - size)) * b.most(across)
+}
+
+priv fn scroll_page(view: f32) -> f32 { std.f32.max(std.f32.round(view * SCROLL_PAGE), 1.0) }
+
+priv fn scroll_key(key: ui.KeyIn, shift: bool, b: ScrollBox) -> Option<ScrollKey> {
+    let (down, across) = (b.most(false) >= SCROLL_NEAR, b.most(true) >= SCROLL_NEAR)
+    match key {
+        .Up if down => .Some(.Back)
+        .Down if down => .Some(.Next)
+        .Left if across => .Some(.Left)
+        .Right if across => .Some(.Right)
+        .PageUp if down => .Some(.PageBack)
+        .PageDown if down => .Some(.PageNext)
+        .Space if down => .Some(if shift { .PageBack } else { .PageNext })
+        .Home if down => .Some(.First)
+        .End if down => .Some(.Last)
+        _ => .None
+    }
+}
+
+priv fn scroll_wheel<Msg>(s: ScrollArea, b: ScrollBox, r: ScrollRules, dx: f32, dy: f32, shift: bool, send: |ScrollEvent| -> Msg) -> ui.Reply<Msg> {
+    let (x, y) = if shift && dx == 0.0 { (dy, 0.0f32) } else { (dx, dy) }
+    let along = if r.rtl { -x } else { x }
+    let moves = (along < 0.0 && s.x > 0.0) || (along > 0.0 && b.most(true) - s.x >= SCROLL_NEAR) || (y < 0.0 && s.y > 0.0) || (y > 0.0 && b.most(false) - s.y >= SCROLL_NEAR)
+    if moves { .Send(send(.Wheel { dx: x, dy: y })) } else { .Pass }
+}

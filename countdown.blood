@@ -1,0 +1,26 @@
+/// A time that stops and goes on: the one of a toast, or of a page that changes alone.
+namespace behave
+
+@derive(Eq, std.Show, Copy)
+pub struct Countdown {
+    /// What stays, when it does not run. While it runs, what stayed at `since`.
+    pub rest_ms: u64
+    /// It runs since this time.
+    pub since: Option<u64> = .None
+}
+
+/// Lets it run, or stops it and keeps what stays.
+pub fn Countdown.run(mut s: Countdown, on: bool, now_ms: u64) {
+    if on == (s.since is .Some(_)) { return }
+    s.rest_ms = s.left(now_ms)
+    s.since = if on { .Some(now_ms) } else { .None }
+}
+
+/// The time that stays.
+pub fn Countdown.left(s: Countdown, now_ms: u64) -> u64 { if s.since is .Some(at) { s.rest_ms.saturating_sub(now_ms.saturating_sub(at)) } else { s.rest_ms } }
+
+/// When it ends, if nothing stops it.
+pub fn Countdown.wakes_at(s: Countdown) -> Option<u64> { if s.since is .Some(at) { .Some(at + s.rest_ms) } else { .None } }
+
+/// Whether it ran out. A time that is stopped does not end.
+pub fn Countdown.is_over(s: Countdown, now_ms: u64) -> bool { s.since is .Some(_) && s.left(now_ms) == 0 }
