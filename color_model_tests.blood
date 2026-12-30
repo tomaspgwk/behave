@@ -1,0 +1,97 @@
+namespace behave
+
+priv const SPACES: [ColorSpace; 12] = [.Srgb, .SrgbLinear, .DisplayP3, .Hsl, .Hsv, .Hwb, .Lab, .Lch, .Oklab, .Oklch, .XyzD65, .XyzD50]
+
+fn css_color(text: str) -> Color { parse_color(text) ?? Color { alpha: -1.0, ..Color.of(.Srgb, -9.0, -9.0, -9.0) } }
+
+fn near_color(c: Color, expected: [f64; 3], error: f64) -> bool {
+    let v = c.channels()
+    for i in 0..3u64 { if std.f64.abs(v[i] - expected[i]) > error { return false } }
+    true
+}
+
+test "red has in each space the values of CSS Color 4" {
+    // Arrange
+    let red = css_color("red")
+    // Act
+    // Assert
+    assert near_color(red.to(.Oklab), [0.62796, 0.22486, 0.12585], 5e-5) && near_color(red.to(.Oklch), [0.62796, 0.25768, 29.2339], 5e-4)
+    assert near_color(red.to(.Lab), [54.2905, 80.8049, 69.891], 5e-4) && near_color(red.to(.Lch), [54.2905, 106.8372, 40.8577], 5e-4)
+    assert near_color(red.to(.DisplayP3), [0.91749, 0.20029, 0.13856], 5e-5) && near_color(red.to(.XyzD65), [0.41239, 0.21264, 0.01933], 5e-5)
+}
+
+test "a color goes through HSL, HSV and HWB" {
+    // Arrange
+    let c = css_color("#7654cd")
+    // Act
+    // Assert
+    assert near_color(c.to(.Hsl), [256.8595, 54.7511, 56.6667], 5e-5) && near_color(c.to(.Hsv), [256.8595, 59.0244, 80.3922], 5e-5) && near_color(c.to(.Hwb), [256.8595, 32.9412, 19.6078], 5e-5)
+    assert css_color("hwb(256.8595 32.9412% 19.6078%)").hex() == "#7654cd"
+}
+
+test "a grey has no hue, and a missing channel counts as zero" {
+    // Arrange
+    // Act
+    // Assert
+    assert css_color("white").to(.Oklch).coords[2] is .None && css_color("#808080").to(.Hsl).coords[0] is .None && css_color("black").to(.Lch).coords[2] is .None
+    assert css_color("oklch(0.7 none 120)").to(.Srgb) == css_color("oklch(0.7 0 0)").to(.Srgb)
+}
+
+test "a color in its own space is the same, and keeps its opacity" {
+    // Arrange
+    let c = css_color("rgb(255 0 0 / 0.5)")
+    // Act
+    // Assert
+    assert c.to(.Srgb) == c && c.to(.Oklch).alpha == 0.5
+}
+
+test "a color out of the screen goes through HSL and comes back" {
+    // Arrange
+    let light = Color.of(.Srgb, 1.2, 1.1, 1.0)
+    // Act
+    let back = light.to(.Hsl).to(.Srgb)
+    // Assert
+    assert near_color(back, light.channels(), 1e-6)
+}
+
+test "a color for a drawing is linear, and comes back" {
+    // Arrange
+    let c = css_color("rgb(128 64 200 / 0.5)")
+    // Act
+    let paint = c.paint()
+    // Assert
+    assert std.f32.abs(paint.r - 0.21586) < 1e-4 && paint.a == 0.5 && Color.of_paint(paint).hex() == c.hex()
+}
+
+test "property: a color goes to each space and comes back" {
+    verify.property(seed: 61, trials: 3000) { mut t =>
+        // Arrange
+        let c = Color.of(.Srgb, t.uint_span(0, 255).to_f64() / 255.0, t.uint_span(0, 255).to_f64() / 255.0, t.uint_span(0, 255).to_f64() / 255.0)
+        let first = SPACES[t.pick(12)]
+        let second = SPACES[t.pick(12)]
+        // Act
+        let back = c.to(first).to(second).to(.Srgb)
+        // Assert
+        near_color(back, c.channels(), 1e-6) && back.hex() == c.hex()
+    }
+}
+
+test "each grey and each hue of the wheel comes back from each space" {
+    // Arrange
+    let good = true
+    // Act
+    for space in SPACES {
+        for i in 0..256u64 {
+            let x = i.to_f64() / 255.0
+            good = good && near_color(Color.of(.Srgb, x, x, x).to(space).to(.Srgb), [x, x, x], 1e-6)
+        }
+        for h in 0..360u64 {
+            let c = Color.of(.Hsl, h.to_f64(), 100.0, 50.0)
+            let back = c.to(space).to(.Hsl).channels()
+            let d = std.f64.abs(back[0] - h.to_f64())
+            good = good && (d < 1e-4 || std.f64.abs(d - 360.0) < 1e-4)
+        }
+    }
+    // Assert
+    assert good
+}

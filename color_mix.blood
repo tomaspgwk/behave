@@ -1,0 +1,100 @@
+/// What a screen can show of a color, and two colors together.
+namespace behave
+
+@derive(Eq, std.Show, Copy)
+pub enum ColorGamut {
+    /// Each screen shows it.
+    Srgb
+    /// The screens of most phones and laptops.
+    P3
+}
+
+/// The way of a hue around the wheel.
+@derive(Eq, std.Show, Copy)
+pub enum HueWay { Shorter, Longer, Up, Down }
+
+/// An edge has this error, so that a color that goes to a different space and comes back is in.
+priv const EDGE_ERROR: f64 = 0.000075
+priv const JUST_VISIBLE: f64 = 0.02
+
+pub fn Color.is_in(c: Color, gamut: ColorGamut) -> bool {
+    for v in c.to(gamut.space()).channels() { if v < -EDGE_ERROR || v > 1.0 + EDGE_ERROR { return false } }
+    true
+}
+
+/// The nearest color that the gamut has, in the space of the color. It keeps the lightness and the
+/// hue, and makes the chroma less, as CSS does.
+pub fn Color.fit(c: Color, gamut: ColorGamut) -> Color {
+    let origin = c.to(.Oklch)
+    let v = origin.channels()
+    let space = gamut.space()
+    if v[0] >= 1.0 { return Color { alpha: c.alpha, ..Color.of(space, 1.0, 1.0, 1.0) }.to(c.space) }
+    if v[0] <= 0.0 { return Color { alpha: c.alpha, ..Color.of(space, 0.0, 0.0, 0.0) }.to(c.space) }
+    if origin.is_in(gamut) { return c }
+    let cut = origin.to(space).clipped()
+    if color_distance(cut, origin) < JUST_VISIBLE { return cut.to(c.space) }
+    let (min, max, inside) = (0.0f64, v[1], true)
+    while max - min > 0.0001 {
+        let middle = (min + max) / 2.0
+        let now = origin
+        now.coords[1] = .Some(middle)
+        if inside && now.is_in(gamut) {
+            min = middle
+            continue
+        }
+        cut = now.to(space).clipped()
+        let far = color_distance(cut, now)
+        if far >= JUST_VISIBLE { max = middle } else {
+            if JUST_VISIBLE - far < 0.0001 { break }
+            inside = false
+            min = middle
+        }
+    }
+    cut.to(c.space)
+}
+
+/// Mixes two colors in a space, as `color-mix()` of CSS: `part` is how much of the second one is
+/// there, from 0 to 1. The opacity gives the weight of each one, and a missing channel takes the
+/// one of the other color.
+pub fn mix_colors(first: Color, second: Color, part: f64, space: ColorSpace, way: HueWay) -> Color {
+    let t = std.f64.clamp(part, 0.0, 1.0)
+    let (a, b) = (first.to(space), second.to(space))
+    let out = Color { space, coords: [.None, .None, .None], alpha: a.alpha + (b.alpha - a.alpha) * t }
+    for i in 0..3u64 {
+        if a.coords[i] is .None && b.coords[i] is .None { continue }
+        let from = a.coords[i] ?? b.coords[i] ?? 0.0
+        let to = b.coords[i] ?? from
+        out.coords[i] = .Some(if space.hue_at() == .Some(i) {
+            let (start, end) = hue_ends(hue_turn(from), hue_turn(to), way)
+            hue_turn(start + (end - start) * t)
+        } else if out.alpha == 0.0 { from + (to - from) * t } else { (from * a.alpha * (1.0 - t) + to * b.alpha * t) / out.alpha })
+    }
+    out
+}
+
+/// How different two colors look: their distance in Oklab. A person sees a difference of
+/// approximately 0.02. The opacity does not count.
+pub fn color_distance(a: Color, b: Color) -> f64 {
+    let (p, q) = (a.to(.Oklab).channels(), b.to(.Oklab).channels())
+    std.f64.hypot(std.f64.hypot(p[0] - q[0], p[1] - q[1]), p[2] - q[2])
+}
+
+/// The contrast of WCAG 2, from 1 to 21. A text needs 4.5, or 3 when it is large. The opacity does
+/// not count: mix a color with its background before.
+pub fn color_contrast(a: Color, b: Color) -> f64 {
+    let (p, q) = (std.f64.max(0.0, a.to(.XyzD65).channels()[1]), std.f64.max(0.0, b.to(.XyzD65).channels()[1]))
+    (std.f64.max(p, q) + 0.05) / (std.f64.min(p, q) + 0.05)
+}
+
+priv fn ColorGamut.space(g: ColorGamut) -> ColorSpace { if g is .P3 { .DisplayP3 } else { .Srgb } }
+
+priv fn hue_ends(from: f64, to: f64, way: HueWay) -> (f64, f64) {
+    let d = to - from
+    let (more_from, more_to) = match way {
+        .Shorter => (d > 180.0, d < -180.0)
+        .Longer => (d > 0.0 && d < 180.0, d > -180.0 && d <= 0.0)
+        .Up => (false, d < 0.0)
+        .Down => (d > 0.0, false)
+    }
+    (if more_from { from + 360.0 } else { from }, if more_to { to + 360.0 } else { to })
+}
