@@ -1,0 +1,238 @@
+namespace behave
+
+/// Two actions at the end, and nothing at the start.
+priv const MAIL: SwipeRow = SwipeRow { w: 400.0, end_w: 160.0, end_count: 2, full: 0.6 }
+
+/// Presses at 300 and goes to each place, with a time between them.
+priv fn swiped(mut s: Swipe, b: SwipeRow, path: [f32], wait_ms: u64) -> SwipeDone {
+    let now = 1000u64
+    let _ = s.hear(.Press { row: 1, at: Spot { x: 300.0, y: 30.0 } }, b, now)
+    for x in path {
+        now += wait_ms
+        let _ = s.hear(.Pull(Spot { x, y: 30.0 }), b, now)
+    }
+    s.hear(.Drop, b, now + wait_ms)
+}
+
+test "a slow movement past half of the actions opens them, and a shorter one does not" {
+    // Arrange
+    let s = Swipe {}
+    // Act
+    let _ = swiped(mut s, MAIL, [290.0, 270.0, 250.0, 240.0, 235.0], 50)
+    let short = s.open
+    let _ = swiped(mut s, MAIL, [290.0, 260.0, 230.0, 210.0, 205.0, 200.0], 50)
+    // Assert
+    assert short is .None && s.open == .Some(SwipeOpen { row: 1, side: .End }) && s.offset(1, MAIL) == -160.0 && s.offset(2, MAIL) == 0.0
+}
+
+test "a throw decides with its direction" {
+    // Arrange
+    let s = Swipe {}
+    // Act
+    let _ = swiped(mut s, MAIL, [290.0, 270.0, 250.0], 10)
+    let open = s.open is .Some(_)
+    let _ = swiped(mut s, MAIL, [310.0, 325.0, 340.0], 10)
+    // Assert
+    assert open && s.open is .None
+}
+
+test "a side without actions resists, and does not open" {
+    // Arrange
+    let s = Swipe {}
+    // Act
+    let _ = s.hear(.Press { row: 1, at: Spot {} }, MAIL, 0)
+    let _ = s.hear(.Pull(Spot { x: 200.0 }), MAIL, 500)
+    let x = s.offset(1, MAIL)
+    let _ = s.hear(.Drop, MAIL, 1000)
+    // Assert
+    assert x > 0.0 && x < 110.0 && s.open is .None
+}
+
+test "a long movement runs the first action, and only when the row has one" {
+    // Arrange
+    let s = Swipe {}
+    // Act
+    let long = swiped(mut s, MAIL, [200.0, 120.0, 50.0], 50)
+    let closed = s.open is .None
+    let none = swiped(mut s, SwipeRow { full: 0.0, ..MAIL }, [200.0, 120.0, 50.0], 50)
+    // Assert
+    assert long == SwipeDone.Act { row: 1, side: .End, action: 0 } && closed && none is .Nothing && s.open is .Some(_)
+}
+
+test "a movement up or down is not for the row, and a small one is a click" {
+    // Arrange
+    let s = Swipe {}
+    // Act
+    let _ = s.hear(.Press { row: 1, at: Spot {} }, MAIL, 0)
+    let _ = s.hear(.Pull(Spot { x: 6.0, y: 9.0 }), MAIL, 10)
+    let down = s.hear(.Drop, MAIL, 20)
+    let click = swiped(mut s, MAIL, [297.0], 10)
+    // Assert
+    assert down is .Nothing && click is .Click(1)
+}
+
+test "a click on an open row closes it, and a press on another row too" {
+    // Arrange
+    let s = Swipe {}
+    let _ = s.hear(.Show { row: 1, side: .End }, MAIL, 0)
+    // Act
+    let click = swiped(mut s, MAIL, [], 10)
+    let first = s.open is .None
+    let _ = s.hear(.Show { row: 2, side: .End }, MAIL, 0)
+    let _ = s.hear(.Press { row: 1, at: Spot {} }, MAIL, 10)
+    // Assert
+    assert click is .Nothing && first && s.open is .None
+}
+
+test "a row that the application closes while the hand has it does nothing after" {
+    // Arrange
+    let s = Swipe {}
+    let _ = s.hear(.Press { row: 1, at: Spot { x: 390.0 } }, MAIL, 0)
+    let _ = s.hear(.Pull(Spot { x: 50.0 }), MAIL, 50)
+    // Act
+    let _ = s.hear(.Close, MAIL, 60)
+    // Assert
+    assert s.hear(.Drop, MAIL, 70) is .Nothing && s.open is .None && s.offset(1, MAIL) == 0.0
+}
+
+test "from right to left, the end is at the left" {
+    // Arrange
+    let s = Swipe {}
+    let b = SwipeRow { rtl: true, ..MAIL }
+    // Act
+    let _ = swiped(mut s, b, [350.0, 400.0, 420.0], 50)
+    // Assert
+    assert s.open == .Some(SwipeOpen { row: 1, side: .End }) && s.offset(1, b) == 160.0
+}
+
+priv struct Mail { swipe: Swipe = Swipe {}, now: u64 = 0, done: Vec<SwipeDone> = [], deleted: u64 = 0 }
+
+@derive(Eq, std.Show, Copy)
+priv enum MailMsg { Swipe { event: SwipeEvent }, Delete }
+
+impl ui.App<MailMsg> for Mail {
+    fn draw(a: Self, mut v: ui.View<MailMsg>) {
+        v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.row("mail", ui.Box { w: .Fixed(400.0), h: .Fixed(60.0) }) { mut v =>
+                v.col("text", ui.Box { w: .Fixed(240.0), h: .Fill }) { _ => {} }
+                v.button_box("delete", "Delete", .Fixed(160.0), .Fill, ui.StyleId.none(), .Delete)
+            }
+            on_swipe(mut v, a.swipe, 1, MAIL, "Mail", "") { event => .Swipe(event) }
+        }
+    }
+
+    fn on(mut a: Self, m: MailMsg, mut _cmds: ui.Cmds<MailMsg>) {
+        match m {
+            .Swipe(event) => {
+                a.now += 50
+                let done = a.swipe.hear(event, MAIL, a.now)
+                if !(done is .Nothing) { a.done.push(done) }
+            }
+            .Delete => a.deleted += 1
+        }
+    }
+}
+
+test "the pointer opens the row, and the button of an action gets its click" {
+    // Arrange
+    let d = hand_stage<Mail, MailMsg>(Mail {})
+    // Act
+    d.down(200.0, 30.0)
+    d.pull(150.0, 30.0)
+    d.pull(80.0, 32.0)
+    d.pull(70.0, 32.0)
+    d.up(70.0, 32.0)
+    let open = d.app.swipe.open is .Some(_)
+    d.down(300.0, 30.0)
+    d.up(300.0, 30.0)
+    // Assert
+    assert open && d.app.deleted == 1 && d.app.done.is_empty()
+}
+
+test "the arrows open the actions and go between them, Enter uses one, and Escape closes them" {
+    // Arrange
+    let d = hand_stage<Mail, MailMsg>(Mail {})
+    d.focus(ui.key("root").child("mail"))
+    // Act
+    d.key(.Right)
+    let nothing = d.app.swipe.open is .None
+    let seen: Vec<Option<u64>> = []
+    for k in [ui.KeyIn.Left, .Right, .Right, .Left, .Left] {
+        d.key(k)
+        seen.push(d.app.swipe.action)
+    }
+    let closed = d.app.swipe.open is .None
+    d.key(.Left)
+    d.key(.Escape)
+    let escaped = d.app.swipe.open is .None
+    d.key(.Left)
+    d.key(.Right)
+    d.key(.Enter)
+    // Assert
+    assert nothing && seen == [.Some(0), .Some(1), .Some(1), .Some(0), .None] && closed && escaped
+    assert d.app.done == [SwipeDone.Act { row: 1, side: .End, action: 1 }]
+}
+
+// Every order of the events of two rows
+
+@derive(Eq, std.Show)
+priv struct SwipeWorld { swipe: Swipe, now: u64, down: bool, turns: u64, wrong: bool }
+
+impl std.Hash for SwipeWorld { fn hash(w: Self) -> u64 { shown_hash(w) } }
+
+priv struct SwipeModel { turns: u64 = 5, keep_open: bool = false }
+
+priv fn row_of(row: u64) -> SwipeRow { if row == 0 { MAIL } else { SwipeRow { w: 400.0, start_w: 80.0, start_count: 1 } } }
+
+impl verify.Named<SwipeEvent> for SwipeModel { fn action_name(_m: Self, e: SwipeEvent) -> str { std.text.show(e) } }
+
+impl verify.Model<SwipeWorld, SwipeEvent> for SwipeModel {
+    fn init(m: Self, mut out: Vec<SwipeWorld>) { out.push(SwipeWorld { swipe: Swipe {}, now: 0, down: false, turns: m.turns, wrong: false }) }
+
+    fn actions(_m: Self, w: SwipeWorld, mut out: Vec<SwipeEvent>) {
+        if w.turns == 0 { return }
+        if w.down {
+            for x in [20.0f32, 90.0, -90.0, -300.0] { out.push(.Pull(Spot { x })) }
+            out.push(.Drop)
+            out.push(.Cancel)
+        } else { for row in [0u64, 1] { out.push(.Press { row, at: Spot {} }) } }
+        out.push(.Close)
+        for row in [0u64, 1] {
+            out.push(.Go { row, right: true })
+            out.push(.Go { row, right: false })
+            out.push(.Use(row))
+        }
+    }
+
+    fn step(m: Self, old: SwipeWorld, e: SwipeEvent) -> Option<SwipeWorld> {
+        let w = old.clone()
+        w.turns -= 1
+        w.now += 50
+        if e is .Press { .. } { w.down = true }
+        if e is .Drop { w.down = false }
+        let row = match e { .Press { row, .. } | .Go { row, .. } | .Use(row) | .Show { row, .. } => row, _ => if w.swipe.held is .Some(h) { h.row } else { 0 } }
+        let open = w.swipe.open
+        if w.swipe.hear(e, row_of(row), w.now) is .Act { side, action, row: at } { w.wrong = row_of(at).width(side) <= 0.0 || action > 1 }
+        if m.keep_open && w.swipe.open is .None { w.swipe.open = open }
+        .Some(w)
+    }
+
+    fn check(_m: Self, w: SwipeWorld, mut out: Vec<verify.FailureId>) {
+        must(!w.wrong, "an_action_that_runs_is_on_its_side", mut out)
+        must(w.down || w.swipe.held is .None, "no_row_stays_with_a_hand_that_left", mut out)
+        if w.swipe.open is .Some(o) {
+            must(row_of(o.row).width(o.side) > 0.0, "an_open_side_has_actions", mut out)
+            if w.swipe.held is .Some(h) { must(h.row == o.row, "the_hand_closes_the_other_row", mut out) }
+        } else { must(w.swipe.action is .None, "the_keyboard_has_no_action_of_a_closed_row", mut out) }
+    }
+}
+
+test "model: no order of the hand and of the keys opens an empty side or two rows" {
+    let space = verify.spec<SwipeModel, SwipeWorld, SwipeEvent>(SwipeModel {}).explore(.{ name: "swipe", deadlock: false })
+    assert space.states_len() > 500
+}
+
+test "model: the check finds a row that a press on another one does not close" {
+    let proof = verify.spec<SwipeModel, SwipeWorld, SwipeEvent>(SwipeModel { keep_open: true }).try_explore(.{ name: "swipe", deadlock: false }).verdict
+    verify.breaks("rows_stay_open", proof, op: .Some("state")).assert_caught()
+}

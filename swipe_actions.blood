@@ -1,0 +1,240 @@
+/// Actions behind the rows of a list. The hand moves a row to a side, and the actions stay on the
+/// screen, or the first one runs after a long movement.
+namespace behave
+
+/// `Start` is the left side of a text that goes from left to right.
+@derive(Eq, std.Show, Copy)
+pub enum SwipeSide { Start, End }
+
+@derive(Eq, std.Show, Copy)
+pub struct SwipeOpen { pub row: u64, pub side: SwipeSide }
+
+@derive(Eq, std.Show, Copy)
+pub struct SwipeHold {
+    pub row: u64
+    /// Where the press was, in the window.
+    pub at: Spot
+    /// Where the row was, and where it is now. More than zero is to the right.
+    pub from: f32
+    pub x: f32
+    pub pulled: bool = false
+    /// The first action runs if the hand leaves the row now.
+    pub full: bool = false
+}
+
+@derive(Eq, std.Show)
+pub struct Swipe {
+    pub open: Option<SwipeOpen> = .None
+    /// The action of the open row that the keyboard has.
+    pub action: Option<u64> = .None
+    pub held: Option<SwipeHold> = .None
+    pub speed: Velocity = Velocity {}
+}
+
+/// A row. A side without actions has no width.
+@derive(Eq, std.Show, Copy)
+pub struct SwipeRow {
+    pub w: f32
+    pub start_w: f32 = 0.0
+    pub end_w: f32 = 0.0
+    pub start_count: u64 = 0
+    pub end_count: u64 = 0
+    /// The part of the row that the hand must cross to run the first action. Zero: it never runs.
+    pub full: f32 = 0.0
+    pub rtl: bool = false
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum SwipeEvent {
+    Press { row: u64, at: Spot }
+    Pull { at: Spot }
+    Drop
+    Cancel
+    /// An arrow of the keyboard on the row, on the screen.
+    Go { row: u64, right: bool }
+    /// Enter on the row.
+    Use { row: u64 }
+    Show { row: u64, side: SwipeSide }
+    /// Escape, a press out of the row, or a row that the user cannot use now.
+    Close
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum SwipeDone {
+    Nothing
+    Click { row: u64 }
+    /// The user selected an action. A long movement selects the first one.
+    Act { row: u64, side: SwipeSide, action: u64 }
+}
+
+/// How far a press goes before it moves the row.
+priv const SWIPE_MIN: f32 = 8.0
+/// The speed of a throw, in points for each millisecond.
+priv const SWIPE_FLICK: f32 = 0.3
+
+/// Applies an event. `b` is the row of the event, or the one that the hand has.
+pub fn Swipe.hear(mut s: Swipe, event: SwipeEvent, b: SwipeRow, now_ms: u64) -> SwipeDone {
+    match event {
+        .Press { row, at } => {
+            if s.open is .Some(o) { if o.row != row { s.close() } }
+            let from = s.offset(row, b)
+            s.held = .Some(SwipeHold { row, at, from, x: from })
+            s.speed.clear()
+            s.speed.add(at.x, now_ms)
+            .Nothing
+        }
+        .Pull(at) => {
+            let .Some(h) = s.held else { return .Nothing }
+            let by = at.minus(h.at)
+            if !h.pulled {
+                if by.far() < SWIPE_MIN { return .Nothing }
+                // The hand goes up or down: this is not for the row.
+                if by.x * by.x <= by.y * by.y || (b.start_w <= 0.0 && b.end_w <= 0.0) {
+                    s.held = .None
+                    return .Nothing
+                }
+            }
+            s.speed.add(at.x, now_ms)
+            s.held = .Some(b.place(h, h.from + by.x))
+            .Nothing
+        }
+        .Drop => {
+            let .Some(h) = s.held else { return .Nothing }
+            s.held = .None
+            if !h.pulled {
+                if h.from == 0.0 { return .Click(h.row) }
+                s.close()
+                return .Nothing
+            }
+            let side = b.side_at(h.x)
+            if h.full {
+                s.close()
+                return .Act { row: h.row, side, action: 0 }
+            }
+            s.settle(h, b, s.speed.now(now_ms))
+            .Nothing
+        }
+        .Cancel => {
+            if s.held is .Some(h) {
+                s.held = .None
+                if h.pulled { s.settle(h, b, 0.0) }
+            }
+            .Nothing
+        }
+        .Go { row, right } => {
+            s.go(row, right, b)
+            .Nothing
+        }
+        .Use(row) => {
+            let .Some(o) = s.open else { return .Click(row) }
+            let .Some(action) = s.action else { return .Click(row) }
+            if o.row != row { return .Click(row) }
+            s.close()
+            .Act { row, side: o.side, action }
+        }
+        .Show { row, side } => {
+            if b.width(side) <= 0.0 { return .Nothing }
+            s.close()
+            s.open = .Some(SwipeOpen { row, side })
+            .Nothing
+        }
+        .Close => {
+            s.close()
+            .Nothing
+        }
+    }
+}
+
+/// How far the row is from its place. More than zero is to the right.
+pub fn Swipe.offset(s: Swipe, row: u64, b: SwipeRow) -> f32 {
+    if s.held is .Some(h) { if h.row == row { return h.x } }
+    if s.open is .Some(o) { if o.row == row { return b.sign(o.side) * b.width(o.side) } }
+    0.0
+}
+
+/// The side of the actions that a row at `x` shows.
+pub fn SwipeRow.side_at(b: SwipeRow, x: f32) -> SwipeSide { if (x > 0.0) != b.rtl { .Start } else { .End } }
+
+pub fn SwipeRow.width(b: SwipeRow, side: SwipeSide) -> f32 { match side { .Start => b.start_w, .End => b.end_w } }
+
+/// Puts the behavior on the node just closed, which is the row. Left and Right open the actions and
+/// go between them, Enter uses one, and Escape closes them. `said` is the action that the keyboard has.
+/// The buttons of the actions are in the node, and get their own clicks.
+pub fn on_swipe<Msg>(mut v: ui.View<Msg>, s: Swipe, row: u64, b: SwipeRow, name: str, said: str, send: |SwipeEvent| -> Msg) {
+    let held = if s.held is .Some(h) { h.row == row } else { false }
+    let open = if s.open is .Some(o) { o.row == row } else { false }
+    v.on_input({ move e =>
+        match e.kind {
+            .Down { button: .Left, .. } => .Send(send(.Press { row, at: spot_of(e) }))
+            .Move => if held { .Send(send(.Pull(spot_of(e)))) } else { .Pass }
+            .Up { .. } => if held { .Send(send(.Drop)) } else { .Pass }
+            .Cancel => if held { .Send(send(.Cancel)) } else { .Pass }
+            .Key { key, .. } => {
+                if has_command(e.mods) || e.mods.shift { return .Pass }
+                match key {
+                    .Left | .Right => if open || b.width(b.side_at(if key is .Right { 1.0 } else { -1.0 })) > 0.0 { .Send(send(.Go { row, right: key is .Right })) } else { .Pass }
+                    .Enter | .Space => .Send(send(.Use(row)))
+                    .Escape => if open || held { .Send(send(.Close)) } else { .Pass }
+                    _ => .Pass
+                }
+            }
+            _ => .Pass
+        }
+    })
+    v.describe_label(name)
+    v.describe(if open { ui.EXPANDED } else { 0u8 }, said)
+}
+
+priv fn Swipe.close(mut s: Swipe) {
+    s.open = .None
+    s.action = .None
+    s.held = .None
+}
+
+/// A throw decides with its direction. Without one, the actions stay if half of them are there.
+priv fn Swipe.settle(mut s: Swipe, h: SwipeHold, b: SwipeRow, speed: f32) {
+    let side = b.side_at(h.x)
+    let space = b.width(side)
+    let fast = std.num.max(speed, -speed) >= SWIPE_FLICK
+    let stays = if fast { (speed > 0.0) == (h.x > 0.0) } else { std.num.max(h.x, -h.x) >= space / 2.0 }
+    let was = s.open
+    s.open = if stays && space > 0.0 && h.x != 0.0 { .Some(SwipeOpen { row: h.row, side }) } else { .None }
+    if s.open is .None || s.open != was { s.action = .None }
+}
+
+priv fn Swipe.go(mut s: Swipe, row: u64, right: bool, b: SwipeRow) {
+    if s.held is .Some(_) { return }
+    let to = if right { 1.0f32 } else { -1.0f32 }
+    let shown: Option<SwipeSide> = if s.open is .Some(o) { if o.row == row { .Some(o.side) } else { .None } } else { .None }
+    let .Some(side) = shown else {
+        let side = b.side_at(to)
+        if b.width(side) <= 0.0 { return }
+        s.open = .Some(SwipeOpen { row, side })
+        s.action = .Some(0)
+        return
+    }
+    // The content of the row is where it moved, thus a step to there closes the actions.
+    let home = to == b.sign(side)
+    let .Some(at) = s.action else {
+        if home { s.close() } else { s.action = .Some(0) }
+        return
+    }
+    let count = match side { .Start => b.start_count, .End => b.end_count }
+    if right != b.rtl {
+        if at + 1 < count { s.action = .Some(at + 1) } else if home { s.close() }
+    } else {
+        if at > 0 { s.action = .Some(at - 1) } else if home { s.close() }
+    }
+}
+
+priv fn SwipeRow.sign(b: SwipeRow, side: SwipeSide) -> f32 { if (side is .Start) != b.rtl { 1.0 } else { -1.0 } }
+
+/// Past its actions the row continues to a long movement, or it resists when there is not one.
+priv fn SwipeRow.place(b: SwipeRow, h: SwipeHold, x: f32) -> SwipeHold {
+    let space = b.width(b.side_at(x))
+    let long = b.full > 0.0 && space > 0.0
+    let far = std.num.max(x, -x)
+    let most = if long { b.w } else { space }
+    let shown = if far > most { most + band(far - most, b.w, 0.55) } else { far }
+    SwipeHold { x: if x < 0.0 { -shown } else { shown }, pulled: true, full: long && far >= b.w * b.full, ..h }
+}
