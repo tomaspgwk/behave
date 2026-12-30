@@ -1,0 +1,206 @@
+/// The text of a color in CSS.
+namespace behave
+
+/// Reads a hex color, a name, `transparent`, or a function of CSS. The color keeps the space of its
+/// text.
+pub fn parse_color(text: str) -> Option<Color> {
+    let s = std.text.ascii_lower_str(text.trim())
+    if s == "transparent" { return .Some(Color { alpha: 0.0, ..Color.of(.Srgb, 0.0, 0.0, 0.0) }) }
+    if s.starts_with("#") { return if color.parse_hex(std.bytes.of_str(s)) is .Some(bits) { .Some(color_of_bits(bits)) } else { .None } }
+    let open = s.find("(") ?? s.len()
+    if open == s.len() { return if color.lookup_named(std.bytes.of_str(s)) is .Some(bits) { .Some(color_of_bits(bits)) } else { .None } }
+    if !s.ends_with(")") { return .None }
+    let name = s[0..open].clone()
+    let body = s[open + 1..s.len() - 1].clone()
+    if name == "color" { return parse_predefined(body) }
+    let .Some((space, kinds)) = color_function(name) else { return .None }
+    if body.contains(",") {
+        let parts: Vec<str> = [p.trim() for p in body.split(",")]
+        if !(space is .Srgb || space is .Hsl) || parts.len() < 3 || parts.len() > 4 || parts.contains("none") { return .None }
+        return read_channels(space, kinds, parts.slice(0, 3), if parts.len() == 4 { parts[3].clone() } else { "1" })
+    }
+    let .Some((channels, alpha)) = split_alpha(body) else { return .None }
+    read_channels(space, kinds, channels, alpha)
+}
+
+/// The text of a color in a space, with `precision` digits in its largest channel. CSS cuts the
+/// RGB, HSL and HWB forms to sRGB: use `Color.fit` before to keep the lightness and the hue. HSV
+/// writes HSL.
+pub fn format_color(c: Color, space: ColorSpace, precision: u64) -> str {
+    let target: ColorSpace = if space is .Hsv { .Hsl } else { space }
+    let fitted = c.cut_to(target)
+    let (name, ranges, percent) = match target {
+        .Srgb => ("rgb(", [255.0f64, 255.0, 255.0], false)
+        .Hsl | .Hsv => ("hsl(", [360.0f64, 100.0, 100.0], true)
+        .Hwb => ("hwb(", [360.0f64, 100.0, 100.0], true)
+        .Lab => ("lab(", [100.0f64, 125.0, 125.0], false)
+        .Lch => ("lch(", [100.0f64, 150.0, 360.0], false)
+        .Oklab => ("oklab(", [1.0f64, 0.4, 0.4], false)
+        .Oklch => ("oklch(", [1.0f64, 0.4, 360.0], false)
+        .SrgbLinear => ("color(srgb-linear ", [1.0f64, 1.0, 1.0], false)
+        .DisplayP3 => ("color(display-p3 ", [1.0f64, 1.0, 1.0], false)
+        .XyzD65 => ("color(xyz-d65 ", [1.0f64, 1.0, 1.0], false)
+        .XyzD50 => ("color(xyz-d50 ", [1.0f64, 1.0, 1.0], false)
+    }
+    let out = name.clone()
+    for i in 0..3u64 {
+        if i > 0 { out.push(" ") }
+        let .Some(v) = fitted.coords[i] else { out.push("none"); continue }
+        out.push(write_channel(if target is .Srgb { v * 255.0 } else { v }, ranges[i], precision))
+        if percent && i > 0 { out.push("%") }
+    }
+    if fitted.alpha < 1.0 { out.push(" / ${write_channel(fitted.alpha, 1.0, precision)}") }
+    out.push(")")
+    out
+}
+
+/// "#ff0000", or "#ff000080" when the color is not opaque.
+pub fn Color.hex(c: Color) -> str {
+    let v = c.cut_to(.Srgb).channels()
+    let out = "#"
+    for x in v { out.push(hex_byte(x)) }
+    if c.alpha < 1.0 { out.push(hex_byte(c.alpha)) }
+    out
+}
+
+/// What a channel takes: how much are the number 1 and 100%, and its limits.
+@derive(Copy)
+priv enum ColorChannel { Hue, Value { number: f64, percent: f64, min: f64, max: f64 } }
+
+priv const COLOR_FREE: ColorChannel = ColorChannel.Value { number: 1.0, percent: 1.0, min: std.f64.NEG_INFINITY, max: std.f64.INFINITY }
+priv const COLOR_UNIT: ColorChannel = ColorChannel.Value { number: 1.0, percent: 1.0, min: 0.0, max: 1.0 }
+priv const COLOR_BYTE: ColorChannel = ColorChannel.Value { number: 1.0 / 255.0, percent: 1.0, min: 0.0, max: 1.0 }
+
+priv fn color_function(name: str) -> Option<(ColorSpace, [ColorChannel; 3])> {
+    let (none, top) = (std.f64.NEG_INFINITY, std.f64.INFINITY)
+    let cent = ColorChannel.Value { number: 1.0, percent: 100.0, min: none, max: top }
+    let light = ColorChannel.Value { number: 1.0, percent: 100.0, min: 0.0, max: 100.0 }
+    let axis = ColorChannel.Value { number: 1.0, percent: 125.0, min: none, max: top }
+    let small_axis = ColorChannel.Value { number: 1.0, percent: 0.4, min: none, max: top }
+    match name {
+        "rgb" | "rgba" => .Some((.Srgb, [COLOR_BYTE, COLOR_BYTE, COLOR_BYTE]))
+        "hsl" | "hsla" => .Some((.Hsl, [ColorChannel.Hue, .Value { number: 1.0, percent: 100.0, min: 0.0, max: top }, cent]))
+        "hwb" => .Some((.Hwb, [ColorChannel.Hue, cent, cent]))
+        "lab" => .Some((.Lab, [light, axis, axis]))
+        "lch" => .Some((.Lch, [light, .Value { number: 1.0, percent: 150.0, min: 0.0, max: top }, .Hue]))
+        "oklab" => .Some((.Oklab, [COLOR_UNIT, small_axis, small_axis]))
+        "oklch" => .Some((.Oklch, [COLOR_UNIT, .Value { number: 1.0, percent: 0.4, min: 0.0, max: top }, .Hue]))
+        _ => .None
+    }
+}
+
+priv fn parse_predefined(body: str) -> Option<Color> {
+    let .Some((parts, alpha)) = split_alpha(body) else { return .None }
+    if parts.len() != 4 { return .None }
+    let space: ColorSpace = match parts[0] {
+        "srgb" => .Srgb
+        "srgb-linear" => .SrgbLinear
+        "display-p3" => .DisplayP3
+        "xyz" | "xyz-d65" => .XyzD65
+        "xyz-d50" => .XyzD50
+        _ => return .None
+    }
+    read_channels(space, [COLOR_FREE, COLOR_FREE, COLOR_FREE], parts.slice(1, 4), alpha)
+}
+
+/// The words before the slash, and the opacity after it.
+priv fn split_alpha(body: str) -> Option<(Vec<str>, str)> {
+    let sides = body.split("/")
+    if sides.len() > 2 { return .None }
+    .Some((std.text.split_whitespace(sides[0]), if sides.len() == 2 { sides[1].trim() } else { "1" }))
+}
+
+priv fn read_channels(space: ColorSpace, kinds: [ColorChannel; 3], texts: Vec<str>, alpha: str) -> Option<Color> {
+    if texts.len() != 3 { return .None }
+    let c = Color { space, coords: [.None, .None, .None] }
+    for i in 0..3u64 { if texts[i] != "none" { c.coords[i] = .Some(kinds[i].read(texts[i])?) } }
+    c.alpha = if alpha == "none" { 0.0 } else { COLOR_UNIT.read(alpha)? }
+    .Some(c)
+}
+
+priv fn ColorChannel.read(kind: ColorChannel, text: str) -> Option<f64> {
+    let end = number_end(text)
+    if end == 0 { return .None }
+    let plus: u64 = if text.starts_with("+") { 1 } else { 0 }
+    let value = std.num.parse_f64(text[plus..end]) ?? std.f64.NAN
+    if !std.f64.is_finite(value) { return .None }
+    let unit = text[end..].clone()
+    match kind {
+        .Hue => match unit {
+            "" | "deg" => .Some(hue_turn(value))
+            "grad" => .Some(hue_turn(value * 0.9))
+            "rad" => .Some(hue_turn(value * 180.0 / std.f64.PI))
+            "turn" => .Some(hue_turn(value * 360.0))
+            _ => .None
+        }
+        .Value { number, percent, min, max } => {
+            if unit != "" && unit != "%" { return .None }
+            .Some(std.f64.min(max, std.f64.max(min, if unit == "%" { value / 100.0 * percent } else { value * number })))
+        }
+    }
+}
+
+/// Where the number at the start of a text ends, or 0 when there is none.
+priv fn number_end(text: str) -> u64 {
+    let at: u64 = if text.starts_with("+") || text.starts_with("-") { 1 } else { 0 }
+    let whole = digits_end(text, at)
+    let end = whole
+    let count = whole - at
+    if whole < text.len() && text.byte(whole) == '.' {
+        let decimals = digits_end(text, whole + 1)
+        count += decimals - whole - 1
+        end = decimals
+    }
+    if count == 0 { return 0 }
+    if end < text.len() && text.byte(end) == 'e' {
+        let sign: u64 = if end + 1 < text.len() && (text.byte(end + 1) == '-' || text.byte(end + 1) == '+') { 1 } else { 0 }
+        let power = digits_end(text, end + 1 + sign)
+        if power > end + 1 + sign { end = power }
+    }
+    end
+}
+
+priv fn digits_end(text: str, from: u64) -> u64 { std.text.skip_bytes(text, from, |b| b >= '0' && b <= '9') }
+
+priv fn color_of_bits(bits: u32) -> Color {
+    Color { alpha: color_byte(bits, 0), ..Color.of(.Srgb, color_byte(bits, 24), color_byte(bits, 16), color_byte(bits, 8)) }
+}
+
+priv fn color_byte(bits: u32, shift: u32) -> f64 { ((bits >> shift) & 255).to_f64() / 255.0 }
+
+/// The color in a space, in the range that its text can have. A hue that the change lost is 0.
+priv fn Color.cut_to(c: Color, space: ColorSpace) -> Color {
+    let bound = space is .Srgb || space is .Hsl || space is .Hwb
+    if c.space == space {
+        if !bound { return c }
+        let out = c
+        let max = if space is .Srgb { 1.0 } else { 100.0 }
+        let first: u64 = if space is .Srgb { 0 } else { 1 }
+        for i in first..3u64 { if c.coords[i] is .Some(v) { out.coords[i] = .Some(std.f64.clamp(v, 0.0, max)) } }
+        return out
+    }
+    let source = if bound { c.to(.Srgb).clipped() } else { c }
+    let v = source.to(space).channels()
+    Color { alpha: c.alpha, ..Color.of(space, v[0], v[1], v[2]) }
+}
+
+/// Each channel from 0 to 1.
+fn Color.clipped(c: Color) -> Color {
+    let v = c.channels()
+    Color { alpha: c.alpha, ..Color.of(c.space, std.f64.clamp(v[0], 0.0, 1.0), std.f64.clamp(v[1], 0.0, 1.0), std.f64.clamp(v[2], 0.0, 1.0)) }
+}
+
+priv fn write_channel(value: f64, range: f64, precision: u64) -> str {
+    let digits: u64 = if range < 10.0 { 1 } else { 3 }
+    let text = std.text.fmt_f64_fixed(value, std.num.min(precision - std.num.min(digits, precision), 18))
+    if text.contains(".") {
+        while text.ends_with("0") { text = text[0..text.len() - 1].clone() }
+        if text.ends_with(".") { text = text[0..text.len() - 1].clone() }
+    }
+    if text == "-0" { "0" } else { text }
+}
+
+priv fn hex_byte(value: f64) -> str {
+    let n = std.f64.floor(value * 255.0 + 0.5).to_u8()
+    std.enc.hex_str([n])
+}

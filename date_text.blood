@@ -1,0 +1,300 @@
+/// Dates and times as a person writes and reads them in a language.
+namespace behave
+
+@derive(Eq, std.Hash, std.Show, Copy)
+pub enum DateField { Year, Month, Day, Weekday, Hour, Minute, Second, Half }
+
+/// One piece of a pattern of `Locale`.
+@derive(Eq, std.Show)
+pub enum DateToken {
+    /// `width` is how many times the letter is there, and `clock_12` is true for `h`.
+    Field { field: DateField, width: u64, clock_12: bool }
+    Text { text: str }
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum NameWidth {
+    Long
+    Short
+    /// Two letters, or the short name when two days start the same.
+    Two
+    One
+}
+
+pub fn date_tokens(pattern: str) -> Vec<DateToken> {
+    let out: Vec<DateToken> = []
+    let text = ""
+    let quoted = false
+    let i: u64 = 0
+    while i < pattern.len() {
+        let c = std.text.decode_char(pattern, i)
+        let field: Option<DateField> = if quoted { .None } else { date_field_of(c.c) }
+        if field is .Some(f) {
+            let end = i
+            while end < pattern.len() && pattern.byte(end).to_u32() == c.c { end += 1 }
+            if text.len() > 0 { out.push(.Text { text: std.mem.take(mut text) }) }
+            out.push(.Field { field: f, width: end - i, clock_12: c.c == 'h' })
+            i = end
+            continue
+        }
+        if c.c == '\'' { quoted = !quoted } else { std.text.push_scalar(mut text, c.c) }
+        i += c.len
+    }
+    if text.len() > 0 { out.push(.Text { text: move text }) }
+    out
+}
+
+/// A date with a pattern of its language, as `locale.long`, or with one of the application.
+pub fn format_date(d: Date, locale: Locale, pattern: str) -> str {
+    let out = ""
+    for t in date_tokens(pattern) { out.push(t.show(DateTime { date: d }, locale)) }
+    out
+}
+
+/// "4:05 PM" or "16:05", with the seconds if necessary.
+pub fn format_time(t: DayTime, locale: Locale, seconds: bool) -> str {
+    let out = ""
+    for k in date_tokens(time_pattern(locale.half_days, seconds, 1)) { out.push(k.show(DateTime { date: FIRST_DATE, time: t }, locale)) }
+    out
+}
+
+/// Two dates as one phrase, with the parts that they share one time: "Oct 16 - 20, 2026".
+pub fn format_date_range(first: Date, last: Date, locale: Locale, pattern: str) -> str {
+    let a = format_date(first, locale, pattern)
+    let b = format_date(last, locale, pattern)
+    if a == b { return a }
+    let tokens = date_tokens(pattern)
+    let from = tokens.len()
+    let end: u64 = 0
+    for i in 0..tokens.len() {
+        let .Field { field, width, .. } = tokens[i] else { continue }
+        if field is .Month && width < 3 { return "$a${locale.range}$b" }
+        let moves = match field { .Year => first.year != last.year, .Month => !first.same_month(last), _ => true }
+        if moves {
+            from = std.num.min(from, i)
+            end = i + 1
+        }
+    }
+    if first.year != last.year { return "$a${locale.range}$b" }
+    let out = ""
+    for i in 0..end { out.push(tokens[i].show(DateTime { date: first }, locale)) }
+    out.push(locale.range)
+    for i in from..tokens.len() { out.push(tokens[i].show(DateTime { date: last }, locale)) }
+    out
+}
+
+/// The names of the seven days, from the first day of the week of the language.
+pub fn weekday_names(locale: Locale, width: NameWidth) -> Vec<str> {
+    let source = if width is .Long { locale.weekdays.clone() } else { locale.weekdays_short.clone() }
+    let names: Vec<str> = [source[(locale.week_start + i) % 7].clone() for i in 0..7u64]
+    if width is .Long || width is .Short { return names }
+    let cut: Vec<str> = [first_letters(n, if width is .Two { 2 } else { 1 }) for n in names]
+    if width is .Two { for i in 1..7u64 { for j in 0..i { if cut[i] == cut[j] { return names } } } }
+    cut
+}
+
+/// The order of the year, the month and the day in a pattern.
+pub fn date_order(pattern: str) -> Vec<DateField> {
+    let out: Vec<DateField> = []
+    for t in date_tokens(pattern) { if t is .Field { field, .. } && (field is .Year || field is .Month || field is .Day) { out.push(field) } }
+    out
+}
+
+/// The date in a text that a person wrote: numbers in the order of the language with any mark
+/// between them, digits alone, the name of a month, or an ISO date. A year that is not there is the
+/// one of `today`, and a year of two digits goes from 80 years before it to 20 after it.
+pub fn parse_date(text: str, locale: Locale, today: Date) -> Option<Date> {
+    let plain = without_marks(text)
+    if parse_iso_date(plain) is .Some(d) { return .Some(d) }
+    let numbers: Vec<str> = []
+    let words: Vec<str> = []
+    date_words(std.text.lower(plain), mut numbers, mut words)
+    let .Some(month) = month_in(words, locale) else { return .None }
+    let order = date_order(locale.numeric)
+    if month == 0 {
+        if numbers.len() == 1 {
+            let run = numbers[0].clone()
+            if run.len() != 8 && run.len() != 6 { return .None }
+            let at: u64 = 0
+            numbers = []
+            for f in order {
+                let n = if f is .Year { run.len() - 4 } else { 2 }
+                numbers.push(run[at..at + n].clone())
+                at += n
+            }
+        }
+        if numbers.len() == 2 { order = [f for f in order if !(f is .Year)] }
+        if numbers.len() != order.len() { return .None }
+        return date_from_numbers(order, numbers, 0, today)
+    }
+    if numbers.len() == 1 { return date_from_numbers([.Day], numbers, month, today) }
+    if numbers.len() != 2 { return .None }
+    let named: Vec<DateField> = [f for f in date_order(locale.long) if !(f is .Month)]
+    let found = date_from_numbers(named, numbers, month, today)
+    if found is .Some(_) { return found }
+    date_from_numbers([f for f in order if !(f is .Month)], numbers, month, today)
+}
+
+/// The time in a text that a person wrote, as "7:05 PM" or "19:05".
+pub fn parse_time(text: str, locale: Locale) -> Option<DayTime> {
+    let s = std.text.lower(without_marks(text))
+    let start = std.text.skip_bytes(s, 0, |b| !(b >= '0' && b <= '9'))
+    let end = std.text.rskip_bytes(s, s.len(), |b| !(b >= '0' && b <= '9'))
+    if start >= end { return .None }
+    let half = squeezed("${s[0..start]}${s[end..]}")
+    let clock = s[start..end].clone()
+    let p = clock.split(":")
+    if p.len() < 2 || p.len() > 3 || p[0].len() > 2 { return .None }
+    for i in 1..p.len() { if p[i].len() != 2 { return .None } }
+    let hour = std.num.parse_u64(p[0]) ?? 99
+    let minute = std.num.parse_u64(p[1]) ?? 99
+    let second = if p.len() == 3 { std.num.parse_u64(p[2]) ?? 99 } else { 0 }
+    if half == "" { return DayTime.of(hour, minute, second) }
+    let after = half == "pm" || half == squeezed(std.text.lower(locale.pm))
+    if (!after && half != "am" && half != squeezed(std.text.lower(locale.am))) || hour < 1 || hour > 12 { return .None }
+    DayTime.of(hour % 12 + (if after { 12 } else { 0 }), minute, second)
+}
+
+/// The pattern of a time: `width` is how many digits the hour has at least.
+fn time_pattern(clock_12: bool, seconds: bool, width: u64) -> str {
+    let out = if clock_12 { std.text.repeat("h", width) } else { "HH" }
+    out.push(":mm")
+    if seconds { out.push(":ss") }
+    if clock_12 { out.push(" a") }
+    out
+}
+
+/// The text of the piece for a date and a time.
+priv fn DateToken.show(t: DateToken, at: DateTime, locale: Locale) -> str {
+    let (field, width, clock_12) = match t {
+        .Text { text } => return text.clone()
+        .Field { field, width, clock_12 } => (field, width, clock_12)
+    }
+    let d = at.date
+    match field {
+        .Year => zero_padded(d.year, width)
+        .Month => match width { 1 | 2 => zero_padded(d.month, width), 3 => locale.months_short[d.month - 1].clone(), _ => locale.months[d.month - 1].clone() }
+        .Day => zero_padded(d.day, width)
+        .Weekday => if width < 4 { locale.weekdays_short[d.weekday()].clone() } else { locale.weekdays[d.weekday()].clone() }
+        .Hour => zero_padded(if clock_12 { (at.time.hour + 11) % 12 + 1 } else { at.time.hour }, width)
+        .Minute => zero_padded(at.time.minute, width)
+        .Second => zero_padded(at.time.second, width)
+        .Half => if at.time.hour < 12 { locale.am.clone() } else { locale.pm.clone() }
+    }
+}
+
+priv fn date_field_of(c: u32) -> Option<DateField> {
+    match c {
+        'y' => .Some(.Year)
+        'M' => .Some(.Month)
+        'd' => .Some(.Day)
+        'E' => .Some(.Weekday)
+        'h' | 'H' => .Some(.Hour)
+        'm' => .Some(.Minute)
+        's' => .Some(.Second)
+        'a' => .Some(.Half)
+        _ => .None
+    }
+}
+
+priv fn first_letters(name: str, count: u64) -> str {
+    let at: u64 = 0
+    for _ in 0..count { if at < name.len() { at = name.next_grapheme(at) } }
+    name[0..at].clone()
+}
+
+/// ASCII digits and no marks of direction.
+priv fn without_marks(text: str) -> str {
+    let out = ""
+    for c in plain_digits(text).chars() { if !is_direction_mark(c) { std.text.push_scalar(mut out, c) } }
+    out.trim()
+}
+
+/// Without spaces and points, to compare "p. m." with "pm".
+priv fn squeezed(s: str) -> str {
+    let out = ""
+    for c in s.chars() { if c != '.' && !std.text.is_whitespace(c) { std.text.push_scalar(mut out, c) } }
+    out
+}
+
+/// The runs of digits and the runs of letters. The other marks only divide them.
+priv fn date_words(s: str, mut numbers: Vec<str>, mut words: Vec<str>) {
+    let run = ""
+    let kind: u64 = 0
+    for c in s.chars() {
+        let now: u64 = if is_plain_digit(c) { 1 } else if std.text.is_alphabetic(c) { 2 } else { 0 }
+        if now != kind {
+            if kind == 1 { numbers.push(std.mem.take(mut run)) } else if kind == 2 { words.push(std.mem.take(mut run)) }
+            kind = now
+        }
+        if now != 0 { std.text.push_scalar(mut run, c) }
+    }
+    if kind == 1 { numbers.push(move run) } else if kind == 2 { words.push(move run) }
+}
+
+/// The month that the words name, 0 when they name none, or nothing when a word has no place in a
+/// date. A short name can be the one of a month and of a day, as "mar" in Spanish.
+priv fn month_in(words: Vec<str>, locale: Locale) -> Option<u64> {
+    let month: u64 = 0
+    let maybe: u64 = 0
+    for w in words {
+        let found = month_named(w, locale)
+        let filler = is_filler(w, locale)
+        if found == 0 && !filler { return .None }
+        if found > 0 && filler { maybe = found }
+        if found > 0 && !filler {
+            if month > 0 { return .None }
+            month = found
+        }
+    }
+    .Some(if month > 0 { month } else { maybe })
+}
+
+/// The month with a name, or with a start of it of three letters or more that only it has.
+priv fn month_named(word: str, locale: Locale) -> u64 {
+    let found: u64 = 0
+    for i in 0..12u64 {
+        let long = std.text.lower(locale.months[i])
+        let short = std.text.lower(locale.months_short[i])
+        if word == long || word == short { return i + 1 }
+        if std.text.char_count(word) >= 3 && (long.starts_with(word) || short.starts_with(word)) {
+            if found > 0 { return 0 }
+            found = i + 1
+        }
+    }
+    found
+}
+
+/// The name of a day, or a word that the patterns of the language have.
+priv fn is_filler(word: str, locale: Locale) -> bool {
+    for i in 0..7u64 { if word == std.text.lower(locale.weekdays[i]) || word == std.text.lower(locale.weekdays_short[i]) { return true } }
+    for pattern in [locale.full.clone(), locale.long.clone(), locale.medium.clone(), locale.month_year.clone()] {
+        for t in date_tokens(pattern) {
+            let .Text { text } = t else { continue }
+            let numbers: Vec<str> = []
+            let words: Vec<str> = []
+            date_words(std.text.lower(text), mut numbers, mut words)
+            if words.contains(word) { return true }
+        }
+    }
+    false
+}
+
+priv fn date_from_numbers(order: Vec<DateField>, numbers: Vec<str>, month: u64, today: Date) -> Option<Date> {
+    let d = Date { year: today.year, month, day: 0 }
+    for i in 0..order.len() {
+        let n = std.num.parse_u64(numbers[i]) ?? 0
+        match order[i] {
+            .Year => d.year = if numbers[i].len() > 2 { n } else { full_year(n, today.year) }
+            .Month => d.month = n
+            _ => d.day = n
+        }
+    }
+    Date.of(d.year, d.month, d.day)
+}
+
+priv fn full_year(n: u64, near: u64) -> u64 {
+    let last = near + 20
+    let year = last / 100 * 100 + n
+    if year > last && year >= 100 { year - 100 } else { year }
+}

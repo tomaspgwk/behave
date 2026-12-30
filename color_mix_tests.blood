@@ -1,0 +1,91 @@
+namespace behave
+
+test "a screen shows only the colors of its gamut" {
+    // Arrange
+    let wide = css_color("color(display-p3 1 0 0)")
+    // Act
+    // Assert
+    assert css_color("red").is_in(.Srgb) && !wide.is_in(.Srgb) && wide.is_in(.P3) && !css_color("oklch(0.7 0.4 150)").is_in(.P3)
+}
+
+test "a color that fits stays the same, and one past white or black is white or black" {
+    // Arrange
+    let red = css_color("red")
+    // Act
+    // Assert
+    assert red.fit(.Srgb) == red && css_color("oklch(1.2 0.2 30)").fit(.Srgb).hex() == "#ffffff" && css_color("lab(0 40 40)").fit(.Srgb).hex() == "#000000"
+}
+
+test "property: a color that a screen cannot show gets less chroma, and keeps its lightness and hue" {
+    verify.property(seed: 73, trials: 800) { mut t =>
+        // Arrange
+        let c = Color.of(.Oklch, t.uint_span(15, 95).to_f64() / 100.0, t.uint_span(0, 45).to_f64() / 100.0, t.uint_span(0, 359).to_f64())
+        let gamut: ColorGamut = if t.bool() { .P3 } else { .Srgb }
+        // Act
+        let moved = c.fit(gamut)
+        // Assert
+        let v = moved.channels()
+        moved.space is .Oklch && moved.is_in(gamut) && std.f64.abs(v[0] - c.channels()[0]) < 0.03 && v[1] <= c.channels()[1] + 0.02
+    }
+}
+
+test "the contrast is the one of WCAG" {
+    // Arrange
+    // Act
+    let seen = [color_contrast(css_color("black"), css_color("white")), color_contrast(css_color("white"), css_color("black")), color_contrast(css_color("#777"), css_color("#fff")), color_contrast(css_color("red"), css_color("red"))]
+    // Assert
+    assert std.f64.abs(seen[0] - 21.0) < 1e-5 && std.f64.abs(seen[1] - 21.0) < 1e-5 && std.f64.abs(seen[2] - 4.48) < 0.005 && seen[3] == 1.0
+}
+
+test "the difference of two colors is their distance in Oklab" {
+    // Arrange
+    // Act
+    // Assert
+    assert color_distance(css_color("red"), css_color("red")) == 0.0 && color_distance(css_color("red"), css_color("#fe0000")) < 0.02 && std.f64.abs(color_distance(css_color("black"), css_color("white")) - 1.0) < 1e-5
+}
+
+test "two colors mix in the space that the application selects" {
+    // Arrange
+    // Act
+    let grey = mix_colors(css_color("white"), css_color("black"), 0.5, .Oklab, .Shorter)
+    let mixed = mix_colors(css_color("red"), css_color("blue"), 0.25, .Srgb, .Shorter)
+    // Assert
+    assert grey.space is .Oklab && near_color(grey, [0.5, 0.0, 0.0], 5e-5) && format_color(mixed, .Srgb, 5) == "rgb(191.25 0 63.75)"
+}
+
+test "a hue goes around the wheel on the way that the application selects" {
+    // Arrange
+    let red = css_color("hsl(350 100% 50%)")
+    let orange = css_color("hsl(30 100% 50%)")
+    // Act
+    let seen = [mix_colors(red, orange, 0.5, .Hsl, .Shorter), mix_colors(red, orange, 0.5, .Hsl, .Longer), mix_colors(orange, red, 0.5, .Hsl, .Up), mix_colors(orange, red, 0.5, .Hsl, .Down)]
+    // Assert
+    let hues = [std.f64.round(c.channels()[0]) for c in seen]
+    assert hues == [10.0, 190.0, 190.0, 10.0]
+}
+
+test "the opacity gives the weight of a color, and a missing channel takes the other one" {
+    // Arrange
+    // Act
+    let mixed = mix_colors(css_color("rgb(255 0 0 / 0)"), css_color("rgb(0 0 255)"), 0.5, .Srgb, .Shorter)
+    let hue = mix_colors(css_color("oklch(0.6 0 none)"), css_color("oklch(0.8 0.2 120)"), 0.5, .Oklch, .Shorter)
+    // Assert
+    assert mixed.alpha == 0.5 && near_color(mixed, [0.0, 0.0, 1.0], 1e-9) && near_color(hue, [0.7, 0.1, 120.0], 1e-9)
+}
+
+test "property: a mix starts at one color and ends at the other" {
+    verify.property(seed: 79, trials: 1500) { mut t =>
+        // Arrange
+        let ways: [HueWay; 4] = [.Shorter, .Longer, .Up, .Down]
+        let spaces: [ColorSpace; 5] = [.Srgb, .Hsl, .Oklab, .Oklch, .Lch]
+        let way = ways[t.pick(4)]
+        let space = spaces[t.pick(5)]
+        let a = Color.of(.Srgb, t.uint_span(0, 255).to_f64() / 255.0, t.uint_span(0, 255).to_f64() / 255.0, t.uint_span(0, 255).to_f64() / 255.0)
+        let b = Color.of(.Srgb, t.uint_span(0, 255).to_f64() / 255.0, t.uint_span(0, 255).to_f64() / 255.0, t.uint_span(0, 255).to_f64() / 255.0)
+        // Act
+        let start = mix_colors(a, b, -1.0, space, way)
+        let end = mix_colors(a, b, 2.0, space, way)
+        // Assert
+        start.hex() == a.hex() && end.hex() == b.hex()
+    }
+}

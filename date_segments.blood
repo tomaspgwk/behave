@@ -1,0 +1,430 @@
+/// A date or a time that a person writes part by part: the month, the day, the hour.
+namespace behave
+
+@derive(Eq, std.Hash, std.Show, Copy)
+pub enum TimeUnit { Hour, Minute, Second }
+
+/// Which parts there are.
+@derive(Eq, std.Hash, std.Show, Copy)
+pub struct SegmentShape {
+    pub date: bool = true
+    /// The smallest part of the time.
+    pub time: Option<TimeUnit> = .None
+    /// A clock of 12 hours, with one more part for its half of the day.
+    pub half_days: bool = false
+}
+
+/// A date, a time, or the two.
+@derive(Eq, std.Hash, std.Show, Copy)
+pub struct DateValue { pub date: Option<Date> = .None, pub time: Option<DayTime> = .None }
+
+/// The numbers of the parts. The half of the day is 0 before noon and 1 after it.
+@derive(Eq, std.Hash, std.Show, Copy)
+pub struct DateFields {
+    pub year: Option<u64> = .None
+    pub month: Option<u64> = .None
+    pub day: Option<u64> = .None
+    pub hour: Option<u64> = .None
+    pub minute: Option<u64> = .None
+    pub second: Option<u64> = .None
+    pub half: Option<u64> = .None
+}
+
+/// The digits of a part that can take one more.
+@derive(Eq, std.Hash, std.Show, Copy)
+pub struct TypedDigits { pub field: DateField, pub number: u64, pub count: u64 }
+
+@derive(Eq, std.Hash, std.Show, Copy)
+pub struct DateSegments {
+    /// The part with the focus.
+    pub active: Option<DateField> = .None
+    /// What the person wrote over the value `over`. A different value takes its place.
+    pub fields: Option<DateFields> = .None
+    pub over: Option<DateValue> = .None
+    pub typed: Option<TypedDigits> = .None
+    /// The last digit moved the focus, thus the mark after it does not move it again.
+    pub advanced: bool = false
+}
+
+@derive(Eq, std.Show)
+pub enum DateSegmentsEvent {
+    /// A press on a part, or `Tab`. Without a part, the focus left.
+    Focus { field: Option<DateField> }
+    /// Left and Right.
+    Go { forward: bool }
+    /// Up and Down go one, and the keys of page go more.
+    Step { up: bool, page: bool }
+    /// Home and End.
+    Edge { last: bool }
+    Text { text: str }
+    Erase { backward: bool }
+    /// Enter: keeps the digit that waits for the next one, before the form is sent.
+    Finish
+    Paste { text: str }
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum DateSegmentsDone {
+    Nothing
+    /// Nothing is there while a part is empty.
+    Change { value: Option<DateValue> }
+}
+
+/// A part to draw, or the text between two of them.
+@derive(Eq, std.Show)
+pub struct DateSegment {
+    pub field: Option<DateField>
+    /// Empty when the part has no number.
+    pub text: str
+    pub number: Option<u64> = .None
+    pub min: u64 = 0
+    pub max: u64 = 0
+    /// The name of the part, for a screen reader.
+    pub name: str = ""
+}
+
+/// Applies an event to a value of the application. `now` is where the empty parts start.
+pub fn DateSegments.hear(mut s: DateSegments, event: DateSegmentsEvent, value: Option<DateValue>, shape: SegmentShape, locale: Locale, now: DateTime) -> DateSegmentsDone {
+    let current = value
+    if s.over != value || s.fields is .None {
+        s.fields = .Some(DateFields.of(value, shape))
+        s.over = value
+        s.typed = .None
+    }
+    let order = shape.fields(locale)
+    match event {
+        .Focus { field } => if field != s.active {
+            s.leave(mut current, shape)
+            s.active = field
+        }
+        .Go { forward } => {
+            s.leave(mut current, shape)
+            let _ = s.move_to(order, forward)
+        }
+        .Finish => s.finish(mut current, shape)
+        .Paste { text } => if pasted_value(text, shape, locale, now.date) is .Some(v) {
+            s.fields = .None
+            s.typed = .None
+            current = .Some(v)
+        }
+        _ => if s.active is .Some(field) {
+            let f = s.fields ?? DateFields {}
+            match event {
+                .Text { text } => s.insert(text, mut current, shape, locale, order)
+                .Erase { backward } => s.erase(field, backward, mut current, shape, order)
+                .Step { up, page } => {
+                    let by: i64 = if page { segment_page_step(field) } else { 1 }
+                    s.edit(f.step(field, if up { by } else { -by }, shape.half_days, now), .None, mut current, shape)
+                }
+                .Edge { last } => {
+                    let (min, max) = f.limits(field, shape.half_days)
+                    s.edit(f.with(field, .Some(if last { max } else { min })).with_real_day(), .None, mut current, shape)
+                }
+                _ => {}
+            }
+        }
+    }
+    if current == value { .Nothing } else {
+        s.over = current
+        .Change { value: current }
+    }
+}
+
+/// The event of a key. A letter or a digit comes as text.
+pub fn date_segment_key(key: ui.KeyIn, mods: ui.Mods, rtl: bool) -> Option<DateSegmentsEvent> {
+    if mods.cmd || mods.ctrl || mods.opt { return .None }
+    match key {
+        .Left => .Some(.Go { forward: rtl })
+        .Right => .Some(.Go { forward: !rtl })
+        .Up => .Some(.Step { up: true, page: false })
+        .Down => .Some(.Step { up: false, page: false })
+        .PageUp => .Some(.Step { up: true, page: true })
+        .PageDown => .Some(.Step { up: false, page: true })
+        .Home => .Some(.Edge { last: false })
+        .End => .Some(.Edge { last: true })
+        .Backspace => .Some(.Erase { backward: true })
+        .Delete => .Some(.Erase { backward: false })
+        .Enter => .Some(.Finish)
+        .Space => .Some(.Text { text: " " })
+        _ => .None
+    }
+}
+
+/// The parts in the order of the language, with what the person writes.
+pub fn DateSegments.parts(s: DateSegments, value: Option<DateValue>, shape: SegmentShape, locale: Locale) -> Vec<DateSegment> {
+    let f = s.shown_fields(value, shape)
+    let typed: Option<TypedDigits> = if s.over == value { s.typed } else { .None }
+    let out: Vec<DateSegment> = []
+    for t in date_tokens(shape.pattern(locale)) {
+        match t {
+            .Text { text } => out.push(DateSegment { field: .None, text: text.clone() })
+            .Field { field, .. } => {
+                let (min, max) = f.limits(field, shape.half_days)
+                let number = f.get(field)
+                let text = if typed is .Some(d) && d.field == field { zero_padded(d.number, d.count) } else if number is .Some(n) { segment_text(field, n, locale) } else { "" }
+                out.push(DateSegment { field: .Some(field), text, number, min, max, name: locale.parts.of(field) })
+            }
+        }
+    }
+    out
+}
+
+/// Whether some parts have a number and others do not, thus there is no value yet.
+pub fn DateSegments.is_partial(s: DateSegments, value: Option<DateValue>, shape: SegmentShape, locale: Locale) -> bool {
+    if value is .Some(_) { return false }
+    let f = s.shown_fields(value, shape)
+    for field in shape.fields(locale) { if f.get(field) is .Some(_) { return true } }
+    false
+}
+
+/// The value cut to the parts of a shape, or nothing when it does not have them. A date without its
+/// time starts at midnight.
+pub fn DateValue.cut_to(v: DateValue, shape: SegmentShape) -> Option<DateValue> { DateFields.of(.Some(v), shape).value(shape) }
+
+/// "2026-10-16", "16:05" or "2026-10-16T16:05".
+pub fn DateValue.iso(v: DateValue, seconds: bool) -> str {
+    if v.date is .Some(date) { if v.time is .Some(time) { DateTime { date, time }.iso(seconds) } else { date.iso() } } else if v.time is .Some(time) { time.iso(seconds) } else { "" }
+}
+
+pub fn DateValue.parse(text: str) -> Option<DateValue> {
+    if parse_iso_date_time(text) is .Some(t) { return .Some(DateValue { date: .Some(t.date), time: .Some(t.time) }) }
+    if parse_iso_date(text) is .Some(d) { return .Some(DateValue { date: .Some(d) }) }
+    if parse_iso_time(text) is .Some(t) { return .Some(DateValue { time: .Some(t) }) }
+    .None
+}
+
+/// The order of a value and a limit. A limit without a time is all its day.
+pub fn DateValue.cmp_limit(v: DateValue, limit: DateValue) -> std.Ordering {
+    if v.date is .Some(a) && limit.date is .Some(b) { if a != b || v.time is .None || limit.time is .None { return a.cmp(b) } }
+    if v.time is .Some(a) && limit.time is .Some(b) { return a.cmp(b) }
+    .Equal
+}
+
+/// What is wrong in a value that is whole.
+pub fn DateValue.problem(v: DateValue, min: Option<DateValue>, max: Option<DateValue>) -> Option<FormProblem> {
+    if min is .Some(m) && v.cmp_limit(m) is .Less { return .Some(.TooSmall) }
+    if max is .Some(m) && v.cmp_limit(m) is .Greater { return .Some(.TooLarge) }
+    .None
+}
+
+pub fn DatePartNames.of(p: DatePartNames, field: DateField) -> str {
+    match field {
+        .Year => p.year.clone()
+        .Month => p.month.clone()
+        .Minute => p.minute.clone()
+        .Second => p.second.clone()
+        .Hour => p.hour.clone()
+        .Half => p.half.clone()
+        .Day | .Weekday => p.day.clone()
+    }
+}
+
+priv fn DateSegments.shown_fields(s: DateSegments, value: Option<DateValue>, shape: SegmentShape) -> DateFields {
+    if s.fields is .Some(f) && s.over == value { f } else { DateFields.of(value, shape) }
+}
+
+priv fn DateSegments.leave(mut s: DateSegments, mut current: Option<DateValue>, shape: SegmentShape) {
+    s.advanced = false
+    s.finish(mut current, shape)
+}
+
+/// Keeps an edit. A part that can take one more digit holds its value back: a year is 2026 one time,
+/// and not 2, 20 and 202 before.
+priv fn DateSegments.edit(mut s: DateSegments, f: DateFields, typed: Option<TypedDigits>, mut current: Option<DateValue>, shape: SegmentShape) {
+    s.fields = .Some(f)
+    s.typed = typed
+    if typed is .None { current = f.value(shape) }
+}
+
+priv fn DateSegments.finish(mut s: DateSegments, mut current: Option<DateValue>, shape: SegmentShape) {
+    if s.typed is .Some(_) { s.edit((s.fields ?? DateFields {}).with_real_day(), .None, mut current, shape) }
+}
+
+/// Moves the focus one part. Answers false at the end.
+priv fn DateSegments.move_to(mut s: DateSegments, order: Vec<DateField>, forward: bool) -> bool {
+    let .Some(field) = s.active else { return false }
+    for i in 0..order.len() {
+        if order[i] != field { continue }
+        if if forward { i + 1 >= order.len() } else { i == 0 } { return false }
+        s.active = .Some(order[if forward { i + 1 } else { i - 1 }])
+        return true
+    }
+    false
+}
+
+priv fn DateSegments.insert(mut s: DateSegments, text: str, mut current: Option<DateValue>, shape: SegmentShape, locale: Locale, order: Vec<DateField>) {
+    for c in plain_digits(text).chars() {
+        let .Some(field) = s.active else { return }
+        let f = s.fields ?? DateFields {}
+        let advanced = s.advanced
+        s.advanced = false
+        if is_plain_digit(c) && !(field is .Half) {
+            let (next, typed) = f.type_digit(s.typed, field, (c - 48).to_u64(), shape.half_days)
+            s.edit(next, typed, mut current, shape)
+            if typed is .Some(_) { continue }
+            if !s.move_to(order, true) { return }
+            s.advanced = true
+        } else if is_segment_mark(c) {
+            let waits = s.typed is .Some(d) && d.field == field
+            if advanced || (!waits && f.get(field) is .None) { continue }
+            s.finish(mut current, shape)
+            if !s.move_to(order, true) { return }
+        } else if shape.has_halves() && std.text.is_alphabetic(c) {
+            let .Some(half) = half_from_letter(c, locale) else { continue }
+            s.edit(f.with(.Half, .Some(half)), .None, mut current, shape)
+            if field is .Half && !s.move_to(order, true) { return }
+        }
+    }
+}
+
+/// Backspace takes the last digit away, then all the part, and then goes back.
+priv fn DateSegments.erase(mut s: DateSegments, field: DateField, backward: bool, mut current: Option<DateValue>, shape: SegmentShape, order: Vec<DateField>) {
+    let f = s.fields ?? DateFields {}
+    s.advanced = false
+    let waits = s.typed is .Some(d) && d.field == field
+    if backward && waits && s.typed is .Some(d) && d.count > 1 {
+        let left = TypedDigits { field, number: d.number / 10, count: d.count - 1 }
+        let (min, max) = f.with(field, .None).limits(field, shape.half_days)
+        let number: Option<u64> = if left.number >= min && left.number <= max { .Some(left.number) } else { .None }
+        return s.edit(f.with(field, number), .Some(left), mut current, shape)
+    }
+    if waits || f.get(field) is .Some(_) { return s.edit(f.with(field, .None), .None, mut current, shape) }
+    if backward { let _ = s.move_to(order, false) }
+}
+
+priv fn SegmentShape.has_halves(s: SegmentShape) -> bool { s.half_days && (s.time is .Some(_) || !s.date) }
+
+/// The smallest part of the time. A time without a date always has its minutes.
+priv fn SegmentShape.unit(s: SegmentShape) -> Option<TimeUnit> { if s.time is .None && !s.date { .Some(.Minute) } else { s.time } }
+
+priv fn SegmentShape.pattern(s: SegmentShape, locale: Locale) -> str {
+    let out = if s.date { locale.numeric.clone() } else { "" }
+    let .Some(unit) = s.unit() else { return out }
+    if s.date { out.push(locale.date_time) }
+    out.push(if s.half_days { "hh" } else { "HH" })
+    if !(unit is .Hour) { out.push(":mm") }
+    if unit is .Second { out.push(":ss") }
+    if s.half_days { out.push(" a") }
+    out
+}
+
+priv fn SegmentShape.fields(s: SegmentShape, locale: Locale) -> Vec<DateField> {
+    let out: Vec<DateField> = []
+    for t in date_tokens(s.pattern(locale)) { if t is .Field { field, .. } { out.push(field) } }
+    out
+}
+
+priv fn DateFields.of(value: Option<DateValue>, shape: SegmentShape) -> DateFields {
+    let out = DateFields {}
+    let .Some(v) = value else { return out }
+    if shape.date {
+        let .Some(d) = v.date else { return out }
+        out.year = .Some(d.year)
+        out.month = .Some(d.month)
+        out.day = .Some(d.day)
+    }
+    let .Some(unit) = shape.unit() else { return out }
+    if v.time is .None && !shape.date { return out }
+    let t = v.time ?? DayTime {}
+    out.hour = .Some(if shape.half_days { (t.hour + 11) % 12 + 1 } else { t.hour })
+    if shape.half_days { out.half = .Some(t.hour / 12) }
+    if !(unit is .Hour) { out.minute = .Some(t.minute) }
+    if unit is .Second { out.second = .Some(t.second) }
+    out
+}
+
+/// Nothing while a part is empty.
+priv fn DateFields.value(f: DateFields, shape: SegmentShape) -> Option<DateValue> {
+    let out = DateValue {}
+    if shape.date { out.date = .Some(Date.of(f.year?, f.month?, f.day?)?) }
+    let .Some(unit) = shape.unit() else { return .Some(out) }
+    let hour = f.hour?
+    if shape.half_days { hour = hour % 12 + 12 * f.half? }
+    let minute = if unit is .Hour { 0 } else { f.minute? }
+    let second = if unit is .Second { f.second? } else { 0 }
+    out.time = .Some(DayTime { hour, minute, second })
+    .Some(out)
+}
+
+priv fn DateFields.get(f: DateFields, field: DateField) -> Option<u64> {
+    match field { .Year => f.year, .Month => f.month, .Day => f.day, .Hour => f.hour, .Minute => f.minute, .Second => f.second, .Half => f.half, .Weekday => .None }
+}
+
+priv fn DateFields.with(f: DateFields, field: DateField, n: Option<u64>) -> DateFields {
+    match field {
+        .Year => DateFields { year: n, ..f }
+        .Month => DateFields { month: n, ..f }
+        .Day => DateFields { day: n, ..f }
+        .Hour => DateFields { hour: n, ..f }
+        .Minute => DateFields { minute: n, ..f }
+        .Second => DateFields { second: n, ..f }
+        .Half => DateFields { half: n, ..f }
+        .Weekday => f
+    }
+}
+
+/// The numbers that a part takes. A day takes the ones of its month: 31 before the month is there,
+/// and 29 in February before the year is.
+priv fn DateFields.limits(f: DateFields, field: DateField, half_days: bool) -> (u64, u64) {
+    match field {
+        .Year => (1, 9999)
+        .Month => (1, 12)
+        .Day => (1, if f.month is .Some(m) { days_in_month(f.year ?? 2000, m) } else { 31 })
+        .Hour => if half_days { (1, 12) } else { (0, 23) }
+        .Half => (0, 1)
+        _ => (0, 59)
+    }
+}
+
+/// A day after the end of its month is the last day of it.
+priv fn DateFields.with_real_day(f: DateFields) -> DateFields {
+    let (_, last) = f.limits(.Day, false)
+    if f.day is .Some(d) && d > last { DateFields { day: .Some(last), ..f } } else { f }
+}
+
+/// A digit adds to the ones before it, or starts again when the number is too large. The digits are
+/// nothing when no other one can come, as after 4 in a month.
+priv fn DateFields.type_digit(f: DateFields, typed: Option<TypedDigits>, field: DateField, digit: u64, half_days: bool) -> (DateFields, Option<TypedDigits>) {
+    let (min, max) = f.limits(field, half_days)
+    let most: u64 = if field is .Year { 4 } else { 2 }
+    let now = TypedDigits { field, number: digit, count: 1 }
+    if typed is .Some(d) && d.field == field && d.count < most && d.number * 10 + digit <= max { now = TypedDigits { field, number: d.number * 10 + digit, count: d.count + 1 } }
+    let done = now.count >= most || now.number * 10 > max
+    let next = f.with(field, if now.number >= min && now.number <= max { .Some(now.number) } else { .None })
+    // The years 2, 20 and 202 have no February 29, but 2028 has it.
+    if !(field is .Year) || done { next = next.with_real_day() }
+    (next, if done { .None } else { .Some(now) })
+}
+
+/// Goes around at the ends of the part, and the others stay. An empty part starts at today, or at
+/// one end of the day.
+priv fn DateFields.step(f: DateFields, field: DateField, by: i64, half_days: bool, now: DateTime) -> DateFields {
+    let (min, max) = f.limits(field, half_days)
+    let to = if f.get(field) is .Some(n) { min + std.i64.rem_floor(n.to_i64() - min.to_i64() + by, (max - min + 1).to_i64()).to_u64() } else {
+        match field { .Year => now.date.year, .Month => now.date.month, .Day => std.num.min(now.date.day, max), _ => if by > 0 { min } else { max } }
+    }
+    f.with(field, .Some(to)).with_real_day()
+}
+
+priv fn segment_page_step(field: DateField) -> i64 { match field { .Year => 5, .Month | .Hour => 3, .Day | .Weekday => 7, .Minute | .Second => 15, .Half => 1 } }
+
+priv fn segment_text(field: DateField, n: u64, locale: Locale) -> str {
+    match field { .Half => if n == 0 { locale.am.clone() } else { locale.pm.clone() }, .Year => zero_padded(n, 4), _ => zero_padded(n, 2) }
+}
+
+priv fn is_segment_mark(c: std.text.Char) -> bool { std.text.is_whitespace(c) || c == '/' || c == '.' || c == ',' || c == ':' || c == '-' || c == 0x2013 }
+
+/// The half of the day that starts with a letter, in the language or in English. When the two names
+/// of the language start with it, English decides.
+priv fn half_from_letter(letter: u32, locale: Locale) -> Option<u64> {
+    let l = std.text.lower(std.text.from_scalar(letter))
+    let (am, pm) = (std.text.lower(locale.am).starts_with(l), std.text.lower(locale.pm).starts_with(l))
+    if am != pm { return .Some(if am { 0 } else { 1 }) }
+    if l == "a" { .Some(0) } else if l == "p" { .Some(1) } else { .None }
+}
+
+priv fn pasted_value(text: str, shape: SegmentShape, locale: Locale, today: Date) -> Option<DateValue> {
+    let plain = text.trim()
+    if DateValue.parse(plain) is .Some(v) && v.cut_to(shape) is .Some(cut) { return .Some(cut) }
+    if shape.date { DateValue { date: .Some(parse_date(plain, locale, today)?) }.cut_to(shape) } else { DateValue { time: .Some(parse_time(plain, locale)?) }.cut_to(shape) }
+}

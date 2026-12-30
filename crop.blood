@@ -1,0 +1,73 @@
+/// The region that a person cuts from an image.
+namespace behave
+
+/// Quarters of a turn to the right.
+@derive(Eq, std.Hash, std.Show, Copy)
+pub enum CropTurn { None, Right, Half, Left }
+
+@derive(Eq, std.Show, Copy)
+pub struct Crop {
+    /// In the pixels of the image, as it is after its turn and its mirrors.
+    pub area: Area
+    /// The turn is before the mirrors.
+    pub turn: CropTurn = .None
+    pub flip_x: bool = false
+    pub flip_y: bool = false
+}
+
+/// Where a point of the image goes: `x * xx + y * xy + dx`, and `x * yx + y * yy + dy`.
+@derive(Eq, std.Show, Copy)
+pub struct CropMap { pub xx: f32, pub xy: f32, pub dx: f32, pub yx: f32, pub yy: f32, pub dy: f32 }
+
+/// The size of an image after a turn.
+pub fn CropTurn.size(t: CropTurn, w: f32, h: f32) -> (f32, f32) { if t is .Right || t is .Left { (h, w) } else { (w, h) } }
+
+/// The pixels of the result. A width or a height alone keeps the shape, and none is the size of the
+/// region. Nothing for a region without an area.
+pub fn Crop.size(c: Crop, w: Option<f32>, h: Option<f32>) -> Option<(u32, u32)> {
+    if !(c.area.w > 0.0 && c.area.h > 0.0) { return .None }
+    let shape = c.area.w / c.area.h
+    let wide = w ?? (if h is .Some(tall) { tall * shape } else { c.area.w })
+    let tall = h ?? wide / shape
+    .Some((whole_pixels(wide), whole_pixels(tall)))
+}
+
+/// Where each pixel of an image of `image_w` by `image_h` goes in a result of `out_w` by `out_h`.
+pub fn Crop.map(c: Crop, image_w: f32, image_h: f32, out_w: f32, out_h: f32) -> CropMap {
+    let (sx, sy) = (out_w / c.area.w, out_h / c.area.h)
+    let (fx, fy) = (if c.flip_x { -sx } else { sx }, if c.flip_y { -sy } else { sy })
+    let (cos, sin) = match c.turn { .None => (1.0f32, 0.0f32), .Right => (0.0f32, 1.0f32), .Half => (-1.0f32, 0.0f32), .Left => (0.0f32, -1.0f32) }
+    let (shown_w, shown_h) = c.turn.size(image_w, image_h)
+    let (xx, xy, yx, yy) = (fx * cos, -fx * sin, fy * sin, fy * cos)
+    CropMap {
+        xx, xy, yx, yy
+        dx: sx * (shown_w / 2.0 - c.area.x) - (xx * image_w + xy * image_h) / 2.0
+        dy: sy * (shown_h / 2.0 - c.area.y) - (yx * image_w + yy * image_h) / 2.0
+    }
+}
+
+pub fn CropMap.at(m: CropMap, x: f32, y: f32) -> (f32, f32) { (x * m.xx + y * m.xy + m.dx, x * m.yx + y * m.yy + m.dy) }
+
+/// From a point of the result to the one of the image that it shows.
+pub fn CropMap.back(m: CropMap) -> CropMap {
+    let d = m.xx * m.yy - m.xy * m.yx
+    let (xx, xy, yx, yy) = (m.yy / d, -m.xy / d, -m.yx / d, m.xx / d)
+    CropMap { xx, xy, yx, yy, dx: -(m.dx * xx + m.dy * xy), dy: -(m.dx * yx + m.dy * yy) }
+}
+
+/// The name of the result: the one of the source with the extension of its new type. `source` can
+/// be empty.
+pub fn crop_name(source: str, kind: str) -> str {
+    let extension = match kind {
+        "image/jpeg" => "jpg"
+        "image/png" => "png"
+        "image/webp" => "webp"
+        _ => if kind.contains("/") { kind.split("/")[1].clone() } else { "png" }
+    }
+    let base = if source == "" { "image" } else { source[0..crop_base_end(source)].clone() }
+    "$base.$extension"
+}
+
+priv fn crop_base_end(name: str) -> u64 { std.text.rfind(name, ".") ?? name.len() }
+
+priv fn whole_pixels(x: f32) -> u32 { std.f32.max(1.0, std.f32.round(x)).to_u32() }

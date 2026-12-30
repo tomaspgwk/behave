@@ -1,0 +1,168 @@
+namespace behave
+
+test "the difference of two texts is what the edit replaced" {
+    // Arrange
+    // Act
+    let typed = text_diff("hello", "hello!")
+    let middle = text_diff("abcd", "axyd")
+    let gone = text_diff("aaa", "aa")
+    let accent = text_diff("caf\u{E9}", "caf\u{E8}")
+    // Assert
+    assert typed == TextDiff { range: TextRange { start: 5, end: 5 }, inserted: "!" } && middle == TextDiff { range: TextRange { start: 1, end: 3 }, inserted: "xy" }
+    assert gone.range.end - gone.range.start == 1 && gone.inserted == "" && accent == TextDiff { range: TextRange { start: 3, end: 5 }, inserted: "\u{E8}" } && text_diff("a", "a").inserted == ""
+}
+
+test "property: the difference of two texts makes the second from the first" {
+    verify.property(seed: 83, trials: 3000) { mut t =>
+        // Arrange
+        let pieces = ["a", "b", "\u{E9}", "\u{E8}", "\u{1F600}", "\u{1F601}", " "]
+        let (a, b) = ("", "")
+        for _ in 0..t.uint_span(0, 6) { a.push(pieces[t.pick(7)]) }
+        for _ in 0..t.uint_span(0, 6) { b.push(pieces[t.pick(7)]) }
+        // Act
+        let d = text_diff(a, b)
+        let (made, caret) = replace_text(a, d.range, d.inserted)
+        // Assert
+        made == b && caret == d.range.start + d.inserted.len() && d.range.start <= d.range.end
+    }
+}
+
+test "a menu reads some characters before the caret" {
+    // Arrange
+    let text = "a\u{E9}\u{1F600}b"
+    // Act
+    // Assert
+    assert text_before(text, text.len(), 2) == ("\u{1F600}b", 3) && text_before(text, 3, 9) == ("a\u{E9}", 0) && text_before(text, 0, 5) == ("", 0)
+}
+
+test "a refused edit puts the caret where it was" {
+    // Arrange
+    // Act
+    // Assert
+    assert caret_after_refusal("hello", "helXlo", 4) == 3 && caret_after_refusal("hello", "heo", 2) == 4 && caret_after_refusal("", "abc", 1) == 0
+}
+
+test "Up goes to the values before, and Down comes back to what the person wrote" {
+    // Arrange
+    let h: InputHistory<str> = InputHistory {}
+    let sent = ["one", "two"]
+    // Act
+    let seen = [h.step(true, sent, "dra") ?? "-", h.step(true, sent, "two") ?? "-", h.step(true, sent, "one") ?? "-", h.step(false, sent, "one") ?? "-", h.step(false, sent, "two") ?? "-", h.step(false, sent, "dra") ?? "-"]
+    // Assert
+    assert seen == ["two", "one", "-", "two", "dra", "-"]
+}
+
+test "an edit of an old value stays while the person goes through the history" {
+    // Arrange
+    let h: InputHistory<str> = InputHistory {}
+    let sent = ["one", "two"]
+    let _ = h.step(true, sent, "")
+    // Act
+    let _ = h.step(true, sent, "two!")
+    let back = h.step(false, sent, "one")
+    // Assert
+    assert back == .Some("two!")
+}
+
+test "a new entry starts the history again, and without entries there is nothing" {
+    // Arrange
+    let h: InputHistory<str> = InputHistory {}
+    let empty: Vec<str> = []
+    let nothing = h.step(true, empty, "x")
+    let _ = h.step(true, ["one"], "")
+    // Act
+    let newest = h.step(true, ["one", "two"], "")
+    let draft = h.step(false, ["one", "two"], "two")
+    // Assert
+    assert nothing is .None && newest == .Some("two") && draft == .Some("")
+}
+
+test "a new message does not move a person that goes through the ones before" {
+    // Arrange
+    let h: InputHistory<str> = InputHistory {}
+    let old = ["m1 one", "m2 two", "m3 three"]
+    let new = ["m1 one", "m2 two", "m3 three", "m4 four"]
+    let _ = h.step_by_key(true, old, "draft", |m| m[0..2].clone())
+    let _ = h.step_by_key(true, old, "m3 changed", |m| m[0..2].clone())
+    // Act
+    let older = h.step_by_key(true, new, "m2 two", |m| m[0..2].clone())
+    let _ = h.step_by_key(false, new, "m1 one", |m| m[0..2].clone())
+    let kept = h.step_by_key(false, new, "m2 two", |m| m[0..2].clone())
+    let _ = h.step_by_key(false, new, "m3 changed", |m| m[0..2].clone())
+    let draft = h.step_by_key(false, new, "m4 four", |m| m[0..2].clone())
+    // Assert
+    assert older == .Some("m1 one") && kept == .Some("m3 changed") && draft == .Some("draft")
+}
+
+test "only the arrows alone go to the history, and only at the edge of the text" {
+    // Arrange
+    let text = "first\nsecond"
+    // Act
+    // Assert
+    assert history_key(.Up, ui.Mods {}) == .Some(true) && history_key(.Down, ui.Mods {}) == .Some(false) && history_key(.Up, ui.Mods { shift: true }) is .None && history_key(.Enter, ui.Mods {}) is .None
+    assert is_at_text_edge(text, TextRange { start: 2, end: 2 }, true) && !is_at_text_edge(text, TextRange { start: 2, end: 2 }, false)
+    assert !is_at_text_edge(text, TextRange { start: 9, end: 9 }, true) && is_at_text_edge(text, TextRange { start: 9, end: 9 }, false) && !is_at_text_edge(text, TextRange { start: 0, end: 3 }, true)
+}
+
+/// The history beside a list of what each place must show.
+@derive(Eq, std.Hash, std.Show)
+priv struct HistoryWorld { history: InputHistory<u64>, sent: Vec<u64>, shown: u64, places: Vec<u64>, at: u64, moves: u64 }
+
+@derive(Eq, std.Show, Copy)
+priv enum HistoryAct { Older, Newer, Write { value: u64 }, Send }
+
+priv struct HistoryModel { moves: u64 = 8, lose_edits: bool = false }
+
+impl verify.Named<HistoryAct> for HistoryModel {
+    fn action_name(_m: Self, a: HistoryAct) -> str { match a { .Older => "older", .Newer => "newer", .Write(_) => "write", .Send => "send" } }
+}
+
+impl verify.Model<HistoryWorld, HistoryAct> for HistoryModel {
+    fn init(m: Self, mut out: Vec<HistoryWorld>) { out.push(HistoryWorld { history: InputHistory {}, sent: [], shown: 0, places: [0], at: 0, moves: m.moves }) }
+
+    fn actions(_m: Self, s: HistoryWorld, mut out: Vec<HistoryAct>) {
+        if s.moves == 0 { return }
+        for a in [HistoryAct.Older, .Newer, .Write(1), .Write(2), .Send] { out.push(a) }
+    }
+
+    fn step(m: Self, old: HistoryWorld, act: HistoryAct) -> Option<HistoryWorld> {
+        let s = old.clone()
+        s.moves -= 1
+        match act {
+            .Older | .Newer => {
+                let older = act is .Older
+                let got = s.history.step(older, s.sent, s.shown)
+                if m.lose_edits { s.history.edits = [.None for _ in 0..s.history.edits.len()] }
+                let can = if older { s.at > 0 } else { s.at + 1 < s.places.len() }
+                if can { s.at = if older { s.at - 1 } else { s.at + 1 } }
+                s.shown = if got is .Some(v) { if can { v } else { 77 } } else if can { 88 } else { s.shown }
+            }
+            .Write(value) => {
+                s.shown = value
+                s.places[s.at] = value
+            }
+            .Send => {
+                s.sent.push(s.shown + 10 * (s.sent.len() + 1))
+                s.shown = 0
+                s.places = s.sent.clone()
+                s.places.push(0)
+                s.at = s.sent.len()
+            }
+        }
+        .Some(s)
+    }
+
+    fn check(_m: Self, s: HistoryWorld, mut out: Vec<verify.FailureId>) {
+        if s.shown != s.places[s.at] { out.push(verify.FailureId.invariant("state", .Custom("each_place_shows_its_value"))) }
+    }
+}
+
+test "model: each place of the history keeps its value in any order of keys and edits" {
+    let space = verify.spec<HistoryModel, HistoryWorld, HistoryAct>(HistoryModel {}).explore(.{ name: "history", deadlock: false })
+    assert space.states_len() > 1000
+}
+
+test "model: the check finds a history that loses the edits" {
+    let proof = verify.spec<HistoryModel, HistoryWorld, HistoryAct>(HistoryModel { moves: 5, lose_edits: true }).try_explore(.{ name: "history", deadlock: false }).verdict
+    verify.breaks("the_edits_are_lost", proof, op: .Some("state")).assert_caught()
+}

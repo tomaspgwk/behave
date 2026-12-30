@@ -1,0 +1,151 @@
+namespace behave
+
+test "a value that the hand holds shows over the one of the application" {
+    // Arrange
+    let d: Draft<u64> = Draft {}
+    // Act
+    d.hold(5)
+    let held = d.shown(1)
+    d.cancel()
+    // Assert
+    assert held == 5 && d.shown(1) == 1 && d.drop(1, 0) is .None
+}
+
+test "a value stays on the screen until the application has it" {
+    // Arrange
+    let d: Draft<u64> = Draft {}
+    d.hold(5)
+    // Act
+    let apply = d.drop(1, 1000)
+    let waiting = d.shown(1)
+    let wakes = d.wakes_at()
+    d.hear(5, 1200)
+    // Assert
+    assert apply == .Some(5) && waiting == 5 && wakes == .Some(2000) && d.rest is .None && d.shown(5) == 5
+}
+
+test "a value that the application refuses goes after a wait" {
+    // Arrange
+    let d: Draft<u64> = Draft {}
+    d.hold(5)
+    let _ = d.drop(1, 1000)
+    // Act
+    d.hear(1, 1999)
+    let before = d.shown(1)
+    d.hear(1, 2000)
+    // Assert
+    assert before == 5 && d.shown(1) == 1 && d.wakes_at() is .None
+}
+
+test "the answer to an earlier value does not take away the last one" {
+    // Arrange
+    let d: Draft<u64> = Draft {}
+    d.hold(5)
+    let _ = d.drop(1, 0)
+    d.hold(8)
+    let _ = d.drop(1, 100)
+    // Act
+    d.hear(5, 900)
+    let after_first = d.shown(5)
+    let wakes = d.wakes_at()
+    d.hear(8, 1500)
+    // Assert
+    assert after_first == 8 && wakes == .Some(1900) && d.rest is .None && d.shown(8) == 8
+}
+
+test "the next change starts from the value that the hand left" {
+    // Arrange
+    let d: Draft<u64> = Draft {}
+    d.hold(5)
+    // Act
+    let _ = d.drop(1, 0)
+    // Assert
+    assert d.latest(1) == 5 && d.latest(7) == 7
+}
+
+test "a value that did not change asks nothing" {
+    // Arrange
+    let d: Draft<u64> = Draft {}
+    d.hold(1)
+    // Act
+    let apply = d.drop(1, 0)
+    // Assert
+    assert apply is .None && d.rest is .None
+}
+
+/// The application answers the values in order: it takes each one, or it refuses it. `late` is true
+/// while it still has to answer a value whose wait ended.
+@derive(Eq, std.Hash, std.Show)
+priv struct DraftWorld { draft: Draft<u64>, app: u64, asked: Vec<u64>, last: u64, now: u64, late: bool, moves: u64 }
+
+@derive(Eq, std.Show, Copy)
+priv enum DraftAct { Hold { value: u64 }, Cancel, Drop, Take, Refuse, Wait }
+
+priv struct DraftModel { moves: u64 = 8, forget_earlier: bool = false }
+
+impl verify.Named<DraftAct> for DraftModel {
+    fn action_name(_m: Self, a: DraftAct) -> str { match a { .Hold(_) => "hold", .Cancel => "cancel", .Drop => "drop", .Take => "take", .Refuse => "refuse", .Wait => "wait" } }
+}
+
+impl verify.Model<DraftWorld, DraftAct> for DraftModel {
+    fn init(m: Self, mut out: Vec<DraftWorld>) { out.push(DraftWorld { draft: Draft {}, app: 0, asked: [], last: 0, now: 0, late: false, moves: m.moves }) }
+
+    fn actions(_m: Self, s: DraftWorld, mut out: Vec<DraftAct>) {
+        if s.moves == 0 { return }
+        for value in 0..4u64 { out.push(.Hold(value)) }
+        if s.draft.live is .Some(_) { for a in [DraftAct.Cancel, .Drop] { out.push(a) } }
+        if s.asked.len() > 0 { for a in [DraftAct.Take, .Refuse] { out.push(a) } }
+        if s.draft.wakes_at() is .Some(_) { out.push(.Wait) }
+    }
+
+    fn step(m: Self, old: DraftWorld, act: DraftAct) -> Option<DraftWorld> {
+        let s = old.clone()
+        s.moves -= 1
+        match act {
+            .Hold(value) => s.draft.hold(value)
+            .Cancel => s.draft.cancel()
+            .Drop => if s.draft.drop(s.app, s.now) is .Some(v) {
+                if s.asked.len() == 0 { s.late = false }
+                s.asked.push(v)
+                s.last = v
+                if m.forget_earlier && s.draft.rest is .Some(r) { s.draft.rest = .Some(DraftRest { value: r.value, before: r.before, earlier: [], until_ms: r.until_ms }) }
+            }
+            .Take => {
+                s.app = s.asked[0]
+                s.asked = s.asked.slice(1, s.asked.len())
+                s.draft.hear(s.app, s.now)
+            }
+            .Refuse => {
+                s.asked = s.asked.slice(1, s.asked.len())
+                s.draft.hear(s.app, s.now)
+            }
+            .Wait => {
+                s.now = s.draft.wakes_at() ?? s.now
+                s.draft.hear(s.app, s.now)
+                s.late = true
+            }
+        }
+        .Some(s)
+    }
+
+    fn check(_m: Self, s: DraftWorld, mut out: Vec<verify.FailureId>) {
+        let shown = s.draft.shown(s.app)
+        if s.draft.live is .Some(v) {
+            if shown != v { out.push(verify.FailureId.invariant("state", .Custom("the_hand_sees_what_it_holds"))) }
+            return
+        }
+        if s.asked.len() > 0 && !s.late && shown != s.last { out.push(verify.FailureId.invariant("state", .Custom("a_value_that_waits_stays_on_the_screen"))) }
+        if s.draft.wakes_at() is .None && shown != s.app { out.push(verify.FailureId.invariant("state", .Custom("without_a_wait_the_application_decides"))) }
+        if s.draft.wakes_at() is .Some(t) && (t < s.now || t > s.now + LATE_VALUE_MS) { out.push(verify.FailureId.invariant("state", .Custom("a_wait_has_an_end"))) }
+    }
+}
+
+test "model: the screen does not go back to an old value while the application answers" {
+    let space = verify.spec<DraftModel, DraftWorld, DraftAct>(DraftModel {}).explore(.{ name: "draft", deadlock: false })
+    assert space.states_len() > 1000
+}
+
+test "model: the check finds a draft that forgets the earlier values" {
+    let proof = verify.spec<DraftModel, DraftWorld, DraftAct>(DraftModel { moves: 6, forget_earlier: true }).try_explore(.{ name: "draft", deadlock: false }).verdict
+    verify.breaks("an_earlier_answer_takes_the_last_value", proof, op: .Some("state")).assert_caught()
+}

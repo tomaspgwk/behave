@@ -1,0 +1,114 @@
+namespace behave
+
+priv fn us_number(text: str) -> Option<f64> { parse_number(text, ENGLISH_US, PLAIN_NUMBER) }
+
+priv fn ar_number(text: str) -> Option<f64> { parse_number(text, SPANISH_AR, PLAIN_NUMBER) }
+
+test "numbers have the marks of their language" {
+    // Arrange
+    let money = NumberStyle { least: 2, most: 2, before: "$ " }
+    let dollars = NumberStyle { least: 2, most: 2, before: "$" }
+    let whole = NumberStyle { most: 0, before: "$" }
+    // Act
+    let seen = [
+        format_number(1234.5, ENGLISH_US, PLAIN_NUMBER), format_number(12345.678, SPANISH_AR, PLAIN_NUMBER), format_number(-1234.5, SPANISH_AR, PLAIN_NUMBER),
+        format_number(1234567.0, ENGLISH_GB, PLAIN_NUMBER), format_number(-5.0, SPANISH_AR, money), format_number(-1234.5, ENGLISH_US, NumberStyle { accounting: true, ..dollars.clone() }),
+        format_number(0.125, SPANISH_AR, PERCENT_NUMBER.for_step(0.001)), format_number(1234.5, ENGLISH_US, whole), format_number(0.0001, ENGLISH_US, PLAIN_NUMBER.for_step(0.0001)),
+        format_number(1.23456, ENGLISH_US, PLAIN_NUMBER), format_number(1.2345, ENGLISH_US, dollars.for_step(0.001)), format_number(-0.0001, ENGLISH_US, PLAIN_NUMBER),
+        format_number(std.f64.NAN, ENGLISH_US, PLAIN_NUMBER), format_number(1234.0, ENGLISH_US, NumberStyle { grouped: false }), format_number(1e21, ENGLISH_US, PLAIN_NUMBER), format_number(0.57, ENGLISH_US, PERCENT_NUMBER)
+    ]
+    // Assert
+    assert seen == ["1,234.5", "12.345,678", "-1.234,5", "1,234,567", "-$ 5,00", "($1,234.50)", "12,5%", "$1,235", "0.0001", "1.235", "$1.235", "0", "", "1234", "1,000,000,000,000,000,000,000", "57%"]
+}
+
+test "the groups have the sizes of their language" {
+    // Arrange
+    let india = Locale { group_rest: 2, ..ENGLISH_US }
+    // Act
+    let text = format_number(12345678.0, india, PLAIN_NUMBER)
+    // Assert
+    assert text == "1,23,45,678" && parse_number("1,00,000", india, PLAIN_NUMBER) == .Some(100000.0) && parse_number("100,000", india, PLAIN_NUMBER) is .None
+}
+
+test "a range has its unit one time when it can" {
+    // Arrange
+    let dash = "\u{2013}"
+    let money = NumberStyle { most: 0, before: "$" }
+    // Act
+    let seen = [format_number_range(0.05, 0.1, ENGLISH_US, PERCENT_NUMBER), format_number_range(5.0, 10.0, SPANISH_AR, PLAIN_NUMBER), format_number_range(5.0, 10.0, ENGLISH_US, money), format_number_range(-0.05, -0.02, ENGLISH_US, PERCENT_NUMBER), format_number_range(1.0, std.f64.NAN, ENGLISH_US, PLAIN_NUMBER), format_number_range(5.0, 5.0, ENGLISH_US, money)]
+    // Assert
+    assert seen == ["5${dash}10%", "5-10", "$$5 $dash $$10", "-5% $dash -2%", "", "$$5"]
+}
+
+test "a number has parts to draw apart" {
+    // Arrange
+    let style = NumberStyle { least: 2, most: 2, before: "$" }
+    // Act
+    let kinds = [p.kind for p in number_parts(1234.5, ENGLISH_US, style)]
+    // Assert
+    assert kinds == [.Unit, .Integer, .Group, .Integer, .Decimal, .Fraction]
+}
+
+test "a text is a number only with the marks of its language" {
+    // Arrange
+    let french = Locale { decimal: ",", group: "\u{202F}", ..ENGLISH_US }
+    let swiss = Locale { group: "\u{2019}", ..ENGLISH_US }
+    // Act
+    // Assert
+    assert us_number("1234.5") == .Some(1234.5) && us_number("1,234.5") == .Some(1234.5) && us_number("-.5") == .Some(-0.5) && us_number("12,345,678") == .Some(12345678.0) && us_number("5-") == .Some(-5.0) && us_number("+7") == .Some(7.0)
+    for bad in ["", "abc", "1.2.3", "1,234.98,7654", "12,5", "1,00", "1,2,3", "1,0000", "-", ".", "--5", ",123"] { assert us_number(bad) is .None }
+    assert ar_number("1.234,5") == .Some(1234.5) && ar_number("1.000") == .Some(1000.0) && ar_number("12.5") is .None && ar_number("1,5.3") is .None && ar_number("12,5") == .Some(12.5)
+    assert parse_number("1 234,5", french, PLAIN_NUMBER) == .Some(1234.5) && parse_number("12 5", french, PLAIN_NUMBER) is .None && parse_number("12.5", french, PLAIN_NUMBER) == .Some(12.5)
+    assert parse_number("1'234.5", swiss, PLAIN_NUMBER) == .Some(1234.5) && parse_number("1\u{2019}234.5", swiss, PLAIN_NUMBER) == .Some(1234.5)
+}
+
+test "a number reads with its unit, its signs and the digits of each script" {
+    // Arrange
+    let usd = NumberStyle { least: 2, most: 2, before: "$" }
+    let books = NumberStyle { accounting: true, ..usd.clone() }
+    let km = NumberStyle { after: "\u{A0}km" }
+    // Act
+    // Assert
+    assert parse_number("$1,234.50", ENGLISH_US, usd) == .Some(1234.5) && parse_number("-$5", ENGLISH_US, usd) == .Some(-5.0) && parse_number("($1,234.56)", ENGLISH_US, books) == .Some(-1234.56)
+    assert parse_number("50%", ENGLISH_US, PERCENT_NUMBER) == .Some(0.5) && parse_number("12,5 %", SPANISH_AR, PERCENT_NUMBER) == .Some(0.125) && parse_number("5 km", ENGLISH_US, km) == .Some(5.0)
+    assert parse_number("\u{FF11}\u{FF12}\u{FF0E}\u{FF15}", ENGLISH_US, PLAIN_NUMBER) == .Some(12.5) && parse_number("\u{0661}\u{0662}\u{0663}", ENGLISH_US, PLAIN_NUMBER) == .Some(123.0)
+    assert parse_number("\u{2212}12", ENGLISH_US, PLAIN_NUMBER) == .Some(-12.0) && parse_number("\u{200E}-\u{200E}12", ENGLISH_US, PLAIN_NUMBER) == .Some(-12.0)
+}
+
+test "a text that can become a number is good while the person writes" {
+    // Arrange
+    let usd = NumberStyle { before: "$" }
+    // Act
+    // Assert
+    for good in ["", "-", "1.", "$1,2", "12,5", "1,00", "1,234.5", "($1", "-.", "$"] { assert is_partial_number(good, ENGLISH_US, usd, true) }
+    for bad in ["1a", "1.5,", "1,2,3", "1,2.5", "1-2", "1.2."] { assert !is_partial_number(bad, ENGLISH_US, usd, true) }
+    assert !is_partial_number("-1", ENGLISH_US, usd, false) && is_partial_number("1", ENGLISH_US, usd, false)
+}
+
+test "property: a number that shows all its decimals reads back the same" {
+    verify.property(seed: 23, trials: 3000) { mut t =>
+        // Arrange
+        let locale = [ENGLISH_US, ENGLISH_GB, SPANISH_AR][t.pick(3)].clone()
+        let decimals = t.uint_span(0, 6)
+        let value = round_to(t.int_span(-900000000, 900000000).to_f64() / std.f64.pow(10.0, decimals.to_f64()), decimals)
+        let styles = [PLAIN_NUMBER.clone(), PERCENT_NUMBER.clone(), NumberStyle { before: "US$ ", least: 2, accounting: true }, NumberStyle { after: " km", grouped: false }]
+        let style = NumberStyle { most: 8, ..styles[t.pick(4)].clone() }
+        // Act
+        let text = format_number(value, locale, style)
+        // Assert
+        parse_number(text, locale, style) == .Some(value) && is_partial_number(text, locale, style, true)
+    }
+}
+
+test "property: each start of a written number is a partial number" {
+    verify.property(seed: 29, trials: 800) { mut t =>
+        // Arrange
+        let locale = [ENGLISH_US, SPANISH_AR][t.pick(2)].clone()
+        let text = format_number(t.int_span(-90000000, 90000000).to_f64() / 100.0, locale, PLAIN_NUMBER)
+        // Act
+        let good = true
+        for n in 0..text.len() + 1 { good = good && is_partial_number(text[0..n], locale, PLAIN_NUMBER, true) }
+        // Assert
+        good
+    }
+}

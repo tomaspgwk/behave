@@ -1,0 +1,117 @@
+namespace behave
+
+test "a hex color reads in each of its lengths" {
+    // Arrange
+    // Act
+    // Assert
+    assert css_color("#f00") == Color.of(.Srgb, 1.0, 0.0, 0.0) && std.f64.abs(css_color("#ff000080").alpha - 0.50196) < 1e-4 && css_color("#F0F8").channels() == [1.0, 0.0, 1.0]
+    for bad in ["#12", "#", "#ggg", "#12345", "#1234567", "f00", "#ñ1"] { assert parse_color(bad) is .None }
+}
+
+test "the names of colors read in any case" {
+    // Arrange
+    // Act
+    // Assert
+    assert css_color("RebeccaPurple") == Color.of(.Srgb, 0.4, 0.2, 0.6) && css_color(" transparent ").alpha == 0.0
+    assert parse_color("currentcolor") is .None && parse_color("constructor") is .None && parse_color("") is .None
+}
+
+test "the old and the new functions read" {
+    // Arrange
+    let half = Color { alpha: 0.5, ..Color.of(.Srgb, 1.0, 0.0, 0.0) }
+    // Act
+    // Assert
+    assert css_color("rgb(255 0 0 / 50%)") == half && css_color("rgba(255, 0, 0, 0.5)") == half && css_color("RGB(100% 50% 0%)").channels() == [1.0, 0.5, 0.0]
+    assert css_color("hsl(120deg 50% 25%)") == Color.of(.Hsl, 120.0, 50.0, 25.0) && css_color("hsla(0.5turn, 50%, 25%, 1)").channels() == [180.0, 50.0, 25.0] && css_color("hsl(-90 50 25)").channels()[0] == 270.0
+}
+
+test "a color keeps the space of its text" {
+    // Arrange
+    // Act
+    // Assert
+    assert css_color("hwb(200 10% 20%)").space is .Hwb && css_color("lab(50% 50% -50%)") == Color.of(.Lab, 50.0, 62.5, -62.5) && css_color("oklch(70% 50% 2rad)").channels()[0] == 0.7 && css_color("oklch(70% 50% 2rad)").channels()[1] == 0.2
+    assert css_color("color(display-p3 1 0 0)").space is .DisplayP3 && css_color("color(xyz 0.5 0.5 0.5)").space is .XyzD65 && css_color("color(srgb 5e-1 .5 +.5)").channels() == [0.5, 0.5, 0.5]
+}
+
+test "none is a missing channel, but not in the old functions" {
+    // Arrange
+    // Act
+    // Assert
+    assert css_color("oklch(0.7 0.1 none)").coords[2] is .None && parse_color("rgb(none, 0, 0)") is .None && css_color("rgb(1 2 3 / none)").alpha == 0.0
+}
+
+test "a channel stops where CSS stops it" {
+    // Arrange
+    // Act
+    // Assert
+    assert css_color("rgb(300 -20 0 / 2)") == Color.of(.Srgb, 1.0, 0.0, 0.0) && css_color("oklch(1.5 -0.1 0)").channels() == [1.0, 0.0, 0.0] && css_color("color(display-p3 1.2 0 0)").channels()[0] == 1.2
+}
+
+test "a text that is not a color gives nothing" {
+    // Arrange
+    let bad = ["red blue", "rgb(1 2)", "rgb(1 2 3 4)", "hsl(10% 50% 50%)", "lab(50 1deg 0)", "lab(50, 1, 0)", "oklch(0.5 0.1 1 / 1 / 1)", "rgb(1 2 3", "rgb(1, 2, 3, 4, 5)", "rgb(1,2)", "color(foo 1 2 3)", "color(srgb 1 2)", "rgb(1x 2 3)", "rgb(. 2 3)", "rgb(1e999 2 3)", "foo(1 2 3)", "rgb(1 2 3 /)", "()"]
+    // Act
+    let seen = [parse_color(b) is .Some(_) for b in bad]
+    // Assert
+    assert !seen.contains(true)
+}
+
+test "each space writes in its form of CSS" {
+    // Arrange
+    let red = css_color("red")
+    // Act
+    let seen = [format_color(red, .Srgb, 5), red.hex(), format_color(red, .Hsl, 5), format_color(red, .Oklch, 5), format_color(red, .Lab, 5), format_color(red, .DisplayP3, 5), format_color(red, .Oklch, 3)]
+    // Assert
+    assert seen == ["rgb(255 0 0)", "#ff0000", "hsl(0 100% 50%)", "oklch(0.628 0.2577 29.23)", "lab(54.29 80.8 69.89)", "color(display-p3 0.9175 0.2003 0.1386)", "oklch(0.63 0.26 29)"]
+}
+
+test "the opacity goes after a slash, and in hex as a fourth byte" {
+    // Arrange
+    // Act
+    // Assert
+    assert format_color(css_color("rgb(255 0 0 / 0.5)"), .Srgb, 5) == "rgb(255 0 0 / 0.5)" && css_color("rgb(0 0 0 / 0.5)").hex() == "#00000080"
+}
+
+test "a missing channel writes none, and a hue that the change lost writes zero" {
+    // Arrange
+    // Act
+    // Assert
+    assert format_color(css_color("oklch(0.5 0 none)"), .Oklch, 5) == "oklch(0.5 0 none)" && format_color(css_color("white"), .Oklch, 5) == "oklch(1 0 0)"
+    assert format_color(css_color("hsl(120 50% 50%)").to(.Hsv), .Hsv, 5) == "hsl(120 50% 50%)"
+}
+
+test "a wide color is cut to the text that holds only sRGB" {
+    // Arrange
+    // Act
+    // Assert
+    assert css_color("color(display-p3 1 0 0)").hex() == "#ff0000" && format_color(Color.of(.Srgb, 1.2, -0.1, 0.5), .Srgb, 5) == "rgb(255 0 127.5)"
+}
+
+test "property: the text of a color reads back the same" {
+    verify.property(seed: 67, trials: 2000) { mut t =>
+        // Arrange
+        let spaces: [ColorSpace; 11] = [.Srgb, .SrgbLinear, .DisplayP3, .Hsl, .Hwb, .Lab, .Lch, .Oklab, .Oklch, .XyzD65, .XyzD50]
+        let space = spaces[t.pick(11)]
+        let c = Color { alpha: t.uint_span(0, 255).to_f64() / 255.0, ..Color.of(.Srgb, t.uint_span(0, 255).to_f64() / 255.0, t.uint_span(0, 255).to_f64() / 255.0, t.uint_span(0, 255).to_f64() / 255.0) }
+        // Act
+        let text = format_color(c, space, 7)
+        let back = parse_color(text)
+        // Assert
+        back is .Some(b) && b.space == space && b.hex() == c.hex() && parse_color(c.hex()) is .Some(h) && h.hex() == c.hex()
+    }
+}
+
+test "property: any text reads as a color or as nothing" {
+    verify.property(seed: 71, trials: 3000) { mut t =>
+        // Arrange
+        let words = ["rgb(", "hsl(", "color(", "srgb ", ",", "/", " ", "1", "-", ".5", "%", "none", "e9", ")", "deg", "#", "ff", "\u{E9}"]
+        let text = ""
+        for _ in 0..t.uint_span(0, 9) { text.push(words[t.pick(18)]) }
+        // Act
+        let c = parse_color(text)
+        // Assert
+        let .Some(found) = c else { return true }
+        let v = found.channels()
+        found.alpha >= 0.0 && found.alpha <= 1.0 && std.f64.is_finite(v[0]) && std.f64.is_finite(v[1]) && std.f64.is_finite(v[2])
+    }
+}

@@ -1,0 +1,60 @@
+namespace behave
+
+priv fn crop_part(x: f32, y: f32, w: f32, h: f32) -> Crop { Crop { area: Area { x, y, w, h } } }
+
+test "a region goes to its own size, or to the one that the application asks" {
+    // Arrange
+    let c = crop_part(10.0, 20.0, 40.0, 20.0)
+    // Act
+    let seen = [c.size(.None, .None), c.size(.Some(400.0), .None), c.size(.None, .Some(10.0)), c.size(.Some(30.0), .Some(30.0)), crop_part(0.0, 0.0, 0.0, 10.0).size(.None, .None), crop_part(0.0, 0.0, 0.2, 0.2).size(.None, .None)]
+    // Assert
+    assert seen == [.Some((40, 20)), .Some((400, 200)), .Some((20, 10)), .Some((30, 30)), .None, .Some((1, 1))]
+}
+
+test "the image goes where the region is at the origin" {
+    // Arrange
+    let plain = crop_part(10.0, 20.0, 50.0, 25.0).map(100.0, 50.0, 50.0, 25.0)
+    let large = crop_part(0.0, 0.0, 40.0, 20.0).map(100.0, 50.0, 400.0, 200.0)
+    // Act
+    // Assert
+    assert plain.at(0.0, 0.0) == (-10.0, -20.0) && plain.at(100.0, 50.0) == (90.0, 30.0) && large.at(0.0, 0.0) == (0.0, 0.0) && large.at(100.0, 50.0) == (1000.0, 500.0)
+}
+
+test "the image turns to the right, and then has its mirrors" {
+    // Arrange
+    let right = Crop { turn: .Right, ..crop_part(0.0, 0.0, 50.0, 100.0) }.map(100.0, 50.0, 50.0, 100.0)
+    let left = Crop { turn: .Left, ..crop_part(0.0, 0.0, 50.0, 100.0) }.map(100.0, 50.0, 50.0, 100.0)
+    let mirror = Crop { flip_x: true, ..crop_part(0.0, 0.0, 100.0, 50.0) }.map(100.0, 50.0, 100.0, 50.0)
+    let both = Crop { turn: .Right, flip_x: true, ..crop_part(0.0, 0.0, 50.0, 100.0) }.map(100.0, 50.0, 50.0, 100.0)
+    // Act
+    // Assert
+    assert right.at(0.0, 0.0) == (50.0, 0.0) && right.at(100.0, 50.0) == (0.0, 100.0) && left.at(0.0, 0.0) == (0.0, 100.0)
+    assert mirror.at(0.0, 0.0) == (100.0, 0.0) && mirror.at(100.0, 50.0) == (0.0, 50.0) && both.at(0.0, 0.0) == (0.0, 0.0) && both.at(100.0, 0.0) == (0.0, 100.0)
+}
+
+test "property: a point of the result comes from one point of the image" {
+    verify.property(seed: 91, trials: 1500) { mut t =>
+        // Arrange
+        let turns: [CropTurn; 4] = [.None, .Right, .Half, .Left]
+        let turn = turns[t.pick(4)]
+        let (w, h) = (t.uint_span(10, 400).to_f32(), t.uint_span(10, 400).to_f32())
+        let (shown_w, shown_h) = turn.size(w, h)
+        let c = Crop { turn, flip_x: t.bool(), flip_y: t.bool(), ..crop_part(0.0, 0.0, shown_w, shown_h) }
+        let (x, y) = (t.uint_span(0, 100).to_f32() / 100.0 * w, t.uint_span(0, 100).to_f32() / 100.0 * h)
+        // Act
+        let m = c.map(w, h, shown_w, shown_h)
+        let (px, py) = m.at(x, y)
+        let (bx, by) = m.back().at(px, py)
+        // Assert
+        let e = 0.01f32
+        std.f32.abs(bx - x) < e && std.f32.abs(by - y) < e && px > -e && py > -e && px < shown_w + e && py < shown_h + e
+    }
+}
+
+test "the result has the name of its source and the extension of its type" {
+    // Arrange
+    // Act
+    let seen = [crop_name("beach.jpeg", "image/png"), crop_name("my.photo.png", "image/jpeg"), crop_name("", "image/webp"), crop_name("beach", "image/avif"), crop_name("a.png", "")]
+    // Assert
+    assert seen == ["beach.png", "my.photo.jpg", "image.webp", "beach.avif", "a.png"]
+}

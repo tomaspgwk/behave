@@ -1,0 +1,40 @@
+/// The pages that a line of pages shows.
+namespace behave
+
+@derive(Eq, std.Hash, std.Show, Copy)
+pub enum PageItem {
+    Page { page: u64 }
+    /// Pages that do not show, before or after the ones around the current page.
+    GapBefore
+    GapAfter
+}
+
+/// The pages from 1 to `count`: `around` of them at each side of the current one, `ends` at each
+/// end, and a gap for the others. The line has the same length for each page, thus no page goes
+/// away from the pointer, and a gap of one page is that page.
+pub fn page_range(page: u64, count: u64, around: u64, ends: u64) -> Vec<PageItem> {
+    let out: Vec<PageItem> = []
+    let slots = 2 * ends + 2 * around + 3
+    if count <= slots {
+        add_pages(mut out, 1, count)
+        return out
+    }
+    let current = clamp_page(page, count)
+    let wished = current - std.num.min(around, current)
+    let start = std.num.min(std.num.max(wished, ends + 2), count - ends - 1 - 2 * around)
+    let end = start + 2 * around
+    add_pages(mut out, 1, ends)
+    out.push(if start > ends + 2 { .GapBefore } else { .Page { page: ends + 1 } })
+    add_pages(mut out, start, end)
+    out.push(if end + ends + 1 < count { .GapAfter } else { .Page { page: count - ends } })
+    add_pages(mut out, count - ends + 1, count)
+    out
+}
+
+/// A page that is there. Without pages it is the first one.
+pub fn clamp_page(page: u64, count: u64) -> u64 { std.num.max(std.num.min(page, count), 1) }
+
+/// The pages that `total` items need, and never less than one.
+pub fn page_count(total: u64, size: u64) -> u64 { if size == 0 || total == 0 { 1 } else { (total - 1) / size + 1 } }
+
+priv fn add_pages(mut out: Vec<PageItem>, first: u64, last: u64) { for page in first..last + 1 { out.push(.Page { page }) } }

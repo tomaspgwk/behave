@@ -1,0 +1,67 @@
+/// A history of the states of something that a person edits, with undo and redo.
+namespace behave
+
+@derive(Eq, std.Hash, std.Show)
+pub struct Undo<T> {
+    pub entries: Vec<T>
+    /// The entry on the screen.
+    pub at: u64 = 0
+    /// The kind of the last edit, and when it was. An edit of the same kind can join it.
+    pub open: Option<UndoGroup> = .None
+    /// How many steps back there can be.
+    pub limit: u64 = 100
+    /// A pause of this length starts a new entry.
+    pub pause_ms: u64 = 500
+}
+
+@derive(Eq, std.Hash, std.Show)
+pub struct UndoGroup { pub kind: str, pub at_ms: u64 }
+
+pub fn Undo.of<T: std.Clone>(move state: T) -> Undo<T> { Undo { entries: [move state] } }
+
+/// Keeps the state after an edit. The edits of one `kind` join in one entry while there is no
+/// pause between them, as the letters of a word. An empty kind is always a new entry.
+pub fn Undo.record<T: std.Clone>(mut u: Undo<T>, move state: T, kind: str, now_ms: u64) {
+    u.entries = u.entries.slice(0, u.at + 1)
+    let joins = if u.open is .Some(g) { kind != "" && g.kind == kind && now_ms < g.at_ms + u.pause_ms } else { false }
+    if joins { u.entries[u.at] = move state } else {
+        u.entries.push(move state)
+        let n = u.entries.len()
+        if n > u.limit + 1 { u.entries = u.entries.slice(n - u.limit - 1, n) }
+        u.at = u.entries.len() - 1
+    }
+    u.open = if kind == "" { .None } else { .Some(UndoGroup { kind: kind.clone(), at_ms: now_ms }) }
+}
+
+/// The next edit starts an entry, as after the caret goes to a different place.
+pub fn Undo.seal<T>(mut u: Undo<T>) { u.open = .None }
+
+/// The state to show after a step back, or nothing at the first entry.
+pub fn Undo.undo<T: std.Clone>(mut u: Undo<T>) -> Option<T> {
+    u.open = .None
+    if u.at == 0 { return .None }
+    u.at -= 1
+    .Some(u.entries[u.at].clone())
+}
+
+pub fn Undo.redo<T: std.Clone>(mut u: Undo<T>) -> Option<T> {
+    u.open = .None
+    if !u.can_redo() { return .None }
+    u.at += 1
+    .Some(u.entries[u.at].clone())
+}
+
+pub fn Undo.can_undo<T>(u: Undo<T>) -> bool { u.at > 0 }
+
+pub fn Undo.can_redo<T>(u: Undo<T>) -> bool { u.at + 1 < u.entries.len() }
+
+/// Changes all the entries, for a fact that is not an edit of the person.
+@inline
+pub fn Undo.change_all<T: std.Clone>(mut u: Undo<T>, change: |T| -> T) { for i in 0..u.entries.len() { u.entries[i] = change(u.entries[i]) } }
+
+/// Starts again from a state that comes from a different place.
+pub fn Undo.reset<T: std.Clone>(mut u: Undo<T>, move state: T) {
+    u.entries = [move state]
+    u.at = 0
+    u.open = .None
+}

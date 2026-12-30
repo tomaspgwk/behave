@@ -1,0 +1,171 @@
+/// The decisions of a calendar: the days that a person can select, where a key goes, and what each
+/// month shows. A month is the date of its first day.
+namespace behave
+
+/// Two days and the ones between them.
+@derive(Eq, std.Hash, std.Show, Copy)
+pub struct DateSpan { pub start: Date, pub end: Date }
+
+/// Days that a person cannot select.
+@derive(Eq, std.Show)
+pub enum DateMatch {
+    On { date: Date }
+    Between { span: DateSpan }
+    /// The days of the week, where Sunday is 0.
+    Weekdays { days: Vec<u64> }
+    Before { date: Date }
+    After { date: Date }
+}
+
+@derive(Eq, std.Show, Copy)
+pub struct DateRangeRules {
+    /// The two ends count: a day alone is 1.
+    pub min_days: Option<u64> = .None
+    pub max_days: Option<u64> = .None
+    /// A range can have days that nobody can select.
+    pub across: bool = false
+}
+
+/// A range that a person is making.
+@derive(Eq, std.Hash, std.Show, Copy)
+pub struct DateRangePick {
+    /// The first press, until a second one makes the range.
+    pub start: Option<Date> = .None
+}
+
+@derive(Eq, std.Show, Copy)
+pub struct CalendarCell {
+    pub date: Date
+    /// The day is of the month before or after.
+    pub outside: bool
+    /// The cell shows nothing.
+    pub hidden: bool
+}
+
+/// How the months look.
+@derive(Eq, std.Show, Copy)
+pub struct CalendarGrid {
+    /// The first day of the week, as in `Locale`.
+    pub week_start: u64 = 0
+    /// Always six weeks, thus the same height for each month.
+    pub six: bool = true
+    /// The days of the months around show.
+    pub outside: bool = true
+}
+
+/// The span between two days in any order.
+pub fn DateSpan.of(a: Date, b: Date) -> DateSpan { if b < a { DateSpan { start: b, end: a } } else { DateSpan { start: a, end: b } } }
+
+pub fn DateSpan.has(s: DateSpan, date: Date) -> bool { date >= s.start && date <= s.end }
+
+/// How many days it has, with its two ends.
+pub fn DateSpan.days(s: DateSpan) -> u64 { std.num.max(s.start.days_to(s.end) + 1, 0).to_u64() }
+
+pub fn is_date_in(date: Date, matches: [DateMatch]) -> bool {
+    for m in matches {
+        let hit = match m {
+            .On { date: d } => date == d
+            .Between { span } => span.has(date)
+            .Weekdays { days } => days.contains(date.weekday())
+            .Before { date: d } => date < d
+            .After { date: d } => date > d
+        }
+        if hit { return true }
+    }
+    false
+}
+
+/// The dates in order after a press on one of them, for a calendar that selects many.
+pub fn toggle_date(dates: [Date], date: Date) -> Vec<Date> {
+    let out: Vec<Date> = [d for d in dates if d != date]
+    if out.len() == dates.len() { out.push(date) }
+    out.sort()
+    out
+}
+
+/// Whether a range follows the rules. `off` says that nobody can select a day.
+pub fn DateRangeRules.takes(r: DateRangeRules, span: DateSpan, off: |Date| -> bool) -> bool {
+    let days = span.days()
+    if r.min_days is .Some(min) && days < min { return false }
+    if r.max_days is .Some(max) && days > max { return false }
+    if r.across { return true }
+    let first = span.start.number()
+    for i in 0..days { if off(Date.from_number(first + i.to_i64())) { return false } }
+    true
+}
+
+/// A press on a day. The first one starts the range, and the second one makes it, before or after
+/// the start. A second one that the rules refuse changes nothing.
+pub fn DateRangePick.press(mut p: DateRangePick, date: Date, rules: DateRangeRules, off: |Date| -> bool) -> Option<DateSpan> {
+    let .Some(start) = p.start else {
+        p.start = .Some(date)
+        return .None
+    }
+    let span = DateSpan.of(start, date)
+    if !rules.takes(span, off) { return .None }
+    p.start = .None
+    .Some(span)
+}
+
+/// The range that a press on `date` makes, to show it before the press. The start alone when the
+/// rules refuse it, and nothing before the first press.
+pub fn DateRangePick.preview(p: DateRangePick, date: Date, rules: DateRangeRules, off: |Date| -> bool) -> Option<DateSpan> {
+    let .Some(start) = p.start else { return .None }
+    let span = DateSpan.of(start, date)
+    .Some(if rules.takes(span, off) { span } else { DateSpan.of(start, start) })
+}
+
+/// Escape: the range that was there stays.
+pub fn DateRangePick.cancel(mut p: DateRangePick) { p.start = .None }
+
+/// The day where a key goes, between the limits. Nothing for a key of a different control.
+pub fn calendar_key(key: ui.KeyIn, mods: ui.Mods, from: Date, week_start: u64, rtl: bool, min: Option<Date>, max: Option<Date>) -> Option<Date> {
+    if mods.cmd || mods.ctrl || mods.opt { return .None }
+    let months: i64 = if mods.shift { 12 } else { 1 }
+    let to = match key {
+        .Left => from.add_days(if rtl { 1 } else { -1 })
+        .Right => from.add_days(if rtl { -1 } else { 1 })
+        .Up => from.add_days(-7)
+        .Down => from.add_days(7)
+        .Home => from.first_of_week(week_start)
+        .End => from.last_of_week(week_start)
+        .PageUp => from.add_months(-months)
+        .PageDown => from.add_months(months)
+        _ => return .None
+    }
+    .Some(to.clamp(min, max))
+}
+
+/// The first of the `count` months to show, so that `date` is in one of them. It moves only when it
+/// must: all the months with `by_page`, or as few as possible.
+pub fn month_to_show(date: Date, first: Date, count: u64, by_page: bool) -> Date {
+    let n = std.num.max(count, 1).to_i64()
+    let away = first.months_to(date)
+    if away >= 0 && away < n { return first.first_of_month() }
+    if by_page { return first.first_of_month().add_months(std.i64.div_floor(away, n) * n) }
+    if away < 0 { date.first_of_month() } else { date.first_of_month().add_months(1 - n) }
+}
+
+/// The weeks of the month number `index` of the `count` ones on the screen, from `first`. A day is
+/// on the screen one time, thus the days around show only before the first month and after the last.
+pub fn CalendarGrid.weeks(g: CalendarGrid, first: Date, index: u64, count: u64) -> Vec<[CalendarCell; 7]> {
+    let month = first.first_of_month().add_months(index.to_i64())
+    let out: Vec<[CalendarCell; 7]> = []
+    for week in month_grid(month, g.week_start, g.six) {
+        let cells = [CalendarCell { date: month, outside: false, hidden: false }; 7]
+        for i in 0..7u64 {
+            let date = week[i]
+            let away = !date.same_month(month)
+            let shows = g.outside && (if date < month { index == 0 } else { index + 1 >= count })
+            cells[i] = CalendarCell { date, outside: away, hidden: away && !shows }
+        }
+        out.push(cells)
+    }
+    out
+}
+
+/// The first and the last day of the months on the screen.
+pub fn months_span(first: Date, count: u64) -> DateSpan {
+    let start = first.first_of_month()
+    DateSpan { start, end: start.add_months(std.num.max(count, 1).to_i64() - 1).last_of_month() }
+}

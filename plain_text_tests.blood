@@ -1,0 +1,22 @@
+namespace behave
+
+test "the digits of each script are 0 to 9" {
+    // Arrange
+    let good = true
+    // Act
+    for zero in DIGIT_ZEROS {
+        let text = ""
+        for d in 0..10u32 { std.text.push_scalar(mut text, zero + d) }
+        good = good && plain_digits(text) == "0123456789"
+    }
+    // Assert
+    assert good
+}
+
+test "the wide forms are ASCII, and other text stays" {
+    // Arrange
+    let wide = "\u{FF21}\u{FF11}\u{FF0E}\u{0661}\u{E9}a"
+    // Act
+    // Assert
+    assert narrow_text(wide) == "A1.\u{0661}\u{E9}a" && plain_digits(wide) == "A1.1\u{E9}a"
+}

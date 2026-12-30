@@ -1,0 +1,71 @@
+/// A value that a person changes before the application takes it, as the one of a drag.
+namespace behave
+
+@derive(Eq, std.Hash, std.Show)
+pub struct Draft<T> {
+    /// What the hand shows now.
+    pub live: Option<T> = .None
+    /// What the hand left, until the application has it.
+    pub rest: Option<DraftRest<T>> = .None
+}
+
+@derive(Eq, std.Hash, std.Show)
+pub struct DraftRest<T> {
+    pub value: T
+    /// The value of the application when the hand left this one.
+    pub before: T
+    /// What the hand left before this one, and the application does not have yet.
+    pub earlier: Vec<T>
+    pub until_ms: u64
+}
+
+/// How long the application can need to take a value, as while it saves. After that the old one
+/// shows again.
+pub const LATE_VALUE_MS: u64 = 1000
+
+/// Shows a value that the application does not have.
+pub fn Draft.hold<T>(mut d: Draft<T>, move value: T) { d.live = .Some(move value) }
+
+pub fn Draft.cancel<T>(mut d: Draft<T>) { d.live = .None }
+
+/// The hand left the value. Answers the one to apply, or nothing when the application has it.
+/// The value stays on the screen until the application gives it back in `Draft.hear`.
+pub fn Draft.drop<T: std.Eq + std.Clone>(mut d: Draft<T>, current: T, now_ms: u64) -> Option<T> {
+    let .Some(live) = d.live else { return .None }
+    let value = live.clone()
+    d.live = .None
+    let earlier: Vec<T> = []
+    if d.rest is .Some(r) {
+        earlier = r.earlier.clone()
+        earlier.push(r.value.clone())
+    } else if value == current { return .None }
+    d.rest = .Some(DraftRest { value: value.clone(), before: current.clone(), earlier, until_ms: now_ms + LATE_VALUE_MS })
+    .Some(move value)
+}
+
+/// Call it when the value of the application changes, and at `Draft.wakes_at`.
+pub fn Draft.hear<T: std.Eq + std.Clone>(mut d: Draft<T>, current: T, now_ms: u64) {
+    let .Some(r) = d.rest else { return }
+    if current == r.before {
+        if now_ms >= r.until_ms { d.rest = .None }
+        return
+    }
+    let place = draft_place(r.earlier, current)
+    d.rest = if place is .Some(i) { .Some(DraftRest { value: r.value.clone(), before: current.clone(), earlier: r.earlier.slice(i + 1, r.earlier.len()), until_ms: now_ms + LATE_VALUE_MS }) } else { .None }
+}
+
+/// The value on the screen.
+pub fn Draft.shown<T: std.Eq + std.Clone>(d: Draft<T>, current: T) -> T { if d.live is .Some(v) { v.clone() } else { d.latest(current) } }
+
+/// The value from which the next change starts: the one that the hand left last.
+pub fn Draft.latest<T: std.Eq + std.Clone>(d: Draft<T>, current: T) -> T {
+    if d.rest is .Some(r) && (current == r.before || draft_place(r.earlier, current) is .Some(_)) { r.value.clone() } else { current.clone() }
+}
+
+/// When to call `Draft.hear` if the value of the application does not change.
+pub fn Draft.wakes_at<T>(d: Draft<T>) -> Option<u64> { if d.rest is .Some(r) { .Some(r.until_ms) } else { .None } }
+
+priv fn draft_place<T: std.Eq>(list: Vec<T>, value: T) -> Option<u64> {
+    for i in 0..list.len() { if list[i] == value { return .Some(i) } }
+    .None
+}

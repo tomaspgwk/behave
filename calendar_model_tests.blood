@@ -1,0 +1,135 @@
+namespace behave
+
+priv fn no_day_off(_d: Date) -> bool { false }
+
+priv fn is_20th(d: Date) -> bool { d == Date { year: 2026, month: 10, day: 20 } }
+
+priv fn iso_span(a: str, b: str) -> DateSpan { DateSpan { start: iso_day(a), end: iso_day(b) } }
+
+priv fn day_after_key(key: ui.KeyIn, from: str) -> str { if calendar_key(key, ui.Mods {}, iso_day(from), 0, false, .None, .None) is .Some(d) { d.iso() } else { "none" } }
+
+test "the days that nobody can select are a day, a span, a day of the week or a side" {
+    // Arrange
+    let off = [DateMatch.On { date: iso_day("2026-10-24") }, .Between { span: iso_span("2026-12-24", "2026-12-26") }, .Weekdays { days: [0] }]
+    // Act
+    // Assert
+    assert is_date_in(iso_day("2026-10-24"), off) && is_date_in(iso_day("2026-12-25"), off) && is_date_in(iso_day("2026-10-18"), off) && !is_date_in(iso_day("2026-10-16"), off)
+    assert is_date_in(iso_day("2026-10-01"), [DateMatch.Before { date: iso_day("2026-10-02") }]) && !is_date_in(iso_day("2026-10-01"), [DateMatch.After { date: iso_day("2026-10-01") }])
+}
+
+test "the keys go by day, week, month and year" {
+    // Arrange
+    let none = ui.Mods {}
+    let shift = ui.Mods { shift: true }
+    // Act
+    let seen = [day_after_key(.Right, "2026-10-31"), day_after_key(.Up, "2026-10-01"), day_after_key(.Home, "2026-10-16"), day_after_key(.PageDown, "2026-01-31"), day_after_key(.Enter, "2026-10-16")]
+    // Assert
+    assert seen == ["2026-11-01", "2026-09-24", "2026-10-11", "2026-02-28", "none"]
+    assert calendar_key(.Left, none, iso_day("2026-10-31"), 0, true, .None, .None) == .Some(iso_day("2026-11-01")) && calendar_key(.End, none, iso_day("2026-10-16"), 1, false, .None, .None) == .Some(iso_day("2026-10-18"))
+    assert calendar_key(.PageUp, shift, iso_day("2028-02-29"), 0, false, .None, .None) == .Some(iso_day("2027-02-28")) && calendar_key(.Down, none, iso_day("2026-10-28"), 0, false, .None, .Some(iso_day("2026-10-30"))) == .Some(iso_day("2026-10-30"))
+    assert calendar_key(.Down, ui.Mods { cmd: true }, iso_day("2026-10-28"), 0, false, .None, .None) is .None
+}
+
+test "the months move only as far as a day needs" {
+    // Arrange
+    let october = iso_day("2026-10-01")
+    // Act
+    let seen = [month_to_show(iso_day("2026-11-01"), october, 1, false).iso(), month_to_show(iso_day("2026-11-01"), october, 2, false).iso(), month_to_show(iso_day("2026-12-01"), october, 2, false).iso(), month_to_show(iso_day("2026-12-01"), october, 2, true).iso(), month_to_show(iso_day("2026-09-30"), october, 2, true).iso(), month_to_show(iso_day("2025-01-15"), october, 2, false).iso()]
+    // Assert
+    assert seen == ["2026-11-01", "2026-10-01", "2026-11-01", "2026-12-01", "2026-08-01", "2025-01-01"] && months_span(october, 2) == iso_span("2026-10-01", "2026-11-30")
+}
+
+test "a range starts, ends at the two sides of its start, and keeps it when the rules refuse the end" {
+    // Arrange
+    let rules = DateRangeRules { min_days: .Some(2) }
+    let p = DateRangePick {}
+    // Act
+    let first = p.press(iso_day("2026-10-16"), rules, is_20th)
+    let same = p.press(iso_day("2026-10-16"), rules, is_20th)
+    let blocked = p.press(iso_day("2026-10-22"), rules, is_20th)
+    let shown = p.preview(iso_day("2026-10-22"), rules, is_20th)
+    let held = p.start
+    let before = p.press(iso_day("2026-10-14"), rules, is_20th)
+    // Assert
+    assert first is .None && same is .None && blocked is .None && held == .Some(iso_day("2026-10-16")) && shown == .Some(iso_span("2026-10-16", "2026-10-16"))
+    assert before == .Some(iso_span("2026-10-14", "2026-10-16")) && p.start is .None && p.preview(iso_day("2026-10-14"), rules, is_20th) is .None
+    assert DateRangeRules { across: true }.takes(iso_span("2026-10-16", "2026-10-22"), is_20th) && !DateRangeRules { max_days: .Some(3) }.takes(iso_span("2026-10-01", "2026-10-04"), no_day_off)
+}
+
+test "a press on a date of many adds it or takes it away" {
+    // Arrange
+    let (a, b, c) = (iso_day("2026-10-01"), iso_day("2026-10-05"), iso_day("2026-10-03"))
+    // Act
+    let more = toggle_date([a, b], c)
+    let less = toggle_date(more, a)
+    // Assert
+    assert more == [a, c, b] && less == [c, b]
+}
+
+test "each day of the months on the screen shows one time" {
+    // Arrange
+    let grid = CalendarGrid { six: false }
+    let first = grid.weeks(OCTOBER, 0, 2)
+    let last = grid.weeks(OCTOBER, 1, 2)
+    let seen: Set<Date> = Set.new()
+    let good = true
+    // Act
+    for weeks in [first.clone(), last.clone()] { for w in weeks { for c in w { if !c.hidden { good = good && seen.insert(c.date) } } } }
+    // Assert
+    assert good && first[0][0] == CalendarCell { date: iso_day("2026-09-27"), outside: true, hidden: false } && last[4][6] == CalendarCell { date: iso_day("2026-12-05"), outside: true, hidden: false }
+    assert CalendarGrid { outside: false }.weeks(OCTOBER, 0, 1)[0][0].hidden && seen.len() == 70
+}
+
+priv const OCTOBER: Date = Date { year: 2026, month: 10, day: 1 }
+
+@derive(Eq, std.Hash, std.Show)
+priv struct DateRangeWorld { pick: DateRangePick, range: Option<DateSpan>, moves: u64 }
+
+@derive(Eq, std.Show, Copy)
+priv enum DateRangeAct { Press { day: u64 }, Cancel }
+
+priv struct DateRangeModel { moves: u64 = 6, forget_rules: bool = false }
+
+priv const SHORT_RANGE: DateRangeRules = DateRangeRules { min_days: .Some(2), max_days: .Some(4) }
+
+priv fn is_4th(d: Date) -> bool { d.day == 4 }
+
+impl verify.Named<DateRangeAct> for DateRangeModel {
+    fn action_name(_m: Self, a: DateRangeAct) -> str { match a { .Press(_) => "press", .Cancel => "cancel" } }
+}
+
+impl verify.Model<DateRangeWorld, DateRangeAct> for DateRangeModel {
+    fn init(m: Self, mut out: Vec<DateRangeWorld>) { out.push(DateRangeWorld { pick: DateRangePick {}, range: .None, moves: m.moves }) }
+
+    fn actions(_m: Self, s: DateRangeWorld, mut out: Vec<DateRangeAct>) {
+        if s.moves == 0 { return }
+        for day in 1..9u64 { if day != 4 { out.push(.Press(day)) } }
+        out.push(.Cancel)
+    }
+
+    fn step(m: Self, old: DateRangeWorld, act: DateRangeAct) -> Option<DateRangeWorld> {
+        let s = old.clone()
+        s.moves -= 1
+        match act {
+            .Press(day) => if s.pick.press(Date { day, ..OCTOBER }, if m.forget_rules { DateRangeRules {} } else { SHORT_RANGE }, |d| is_4th(d)) is .Some(r) { s.range = .Some(r) }
+            .Cancel => s.pick.cancel()
+        }
+        .Some(s)
+    }
+
+    fn check(_m: Self, s: DateRangeWorld, mut out: Vec<verify.FailureId>) {
+        let .Some(r) = s.range else { return }
+        if r.start > r.end { out.push(verify.FailureId.invariant("state", .Custom("a_range_goes_forward"))) }
+        if r.days() < 2 || r.days() > 4 || r.has(Date { day: 4, ..OCTOBER }) { out.push(verify.FailureId.invariant("state", .Custom("a_range_follows_its_rules"))) }
+    }
+}
+
+test "model: a range follows its rules after any order of presses" {
+    let space = verify.spec<DateRangeModel, DateRangeWorld, DateRangeAct>(DateRangeModel {}).explore(.{ name: "range", deadlock: false })
+    assert space.states_len() > 200
+}
+
+test "model: the check finds a calendar that forgets the rules" {
+    let proof = verify.spec<DateRangeModel, DateRangeWorld, DateRangeAct>(DateRangeModel { forget_rules: true }).try_explore(.{ name: "range", deadlock: false }).verdict
+    verify.breaks("the_rules_are_forgotten", proof, op: .Some("state")).assert_caught()
+}
