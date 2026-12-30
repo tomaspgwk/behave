@@ -1,0 +1,22 @@
+namespace behave
+
+test "a tag of a system finds its language" {
+    // Arrange
+    // Act
+    let seen = [if locale_of(t) is .Some(l) { l.tag.clone() } else { "none" } for t in ["es-AR", "es_AR.UTF-8", "EN-us", "en_GB@euro", "de-DE", "not a locale!", ""]]
+    // Assert
+    assert seen == ["es-AR", "es-AR", "en-US", "en-GB", "none", "none", "none"]
+}
+
+test "each ready language has its patterns with their three parts and a different name for each month" {
+    // Arrange
+    let good = true
+    // Act
+    for locale in [ENGLISH_US, ENGLISH_GB, SPANISH_AR] {
+        for pattern in [locale.full.clone(), locale.long.clone(), locale.medium.clone(), locale.numeric.clone()] { good = good && date_order(pattern).len() == 3 }
+        for i in 1..12u64 { for j in 0..i { good = good && locale.months[i] != locale.months[j] && locale.months_short[i] != locale.months_short[j] } }
+        good = good && locale.week_start < 7 && locale.decimal != locale.group && locale.am != locale.pm
+    }
+    // Assert
+    assert good
+}

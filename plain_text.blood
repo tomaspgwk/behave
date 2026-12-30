@@ -2,7 +2,7 @@
 namespace behave
 
 /// The zero of each script. Its other digits come after it.
-priv const ZEROS: [u32; 76] = [
+priv const DIGIT_ZEROS: [u32; 76] = [
     0x0030, 0x0660, 0x06F0, 0x07C0, 0x0966, 0x09E6, 0x0A66, 0x0AE6, 0x0B66, 0x0BE6, 0x0C66, 0x0CE6,
     0x0D66, 0x0DE6, 0x0E50, 0x0ED0, 0x0F20, 0x1040, 0x1090, 0x17E0, 0x1810, 0x1946, 0x19D0, 0x1A80,
     0x1A90, 0x1B50, 0x1BB0, 0x1C40, 0x1C50, 0xA620, 0xA8D0, 0xA900, 0xA9D0, 0xA9F0, 0xAA50, 0xABF0,
@@ -16,7 +16,7 @@ priv const ZEROS: [u32; 76] = [
 pub fn plain_digits(text: str) -> str {
     let out = ""
     for c in text.chars() {
-        std.text.push_scalar(mut out, if digit_of(c) is .Some(d) { 48 + d } else { narrow(c) })
+        std.text.push_scalar(mut out, if script_digit(c) is .Some(d) { 48 + d } else { narrow_char(c) })
     }
     out
 }
@@ -24,7 +24,7 @@ pub fn plain_digits(text: str) -> str {
 /// The wide forms of ASCII as ASCII, and the digits of each script as they are.
 pub fn narrow_text(text: str) -> str {
     let out = ""
-    for c in text.chars() { std.text.push_scalar(mut out, narrow(c)) }
+    for c in text.chars() { std.text.push_scalar(mut out, narrow_char(c)) }
     out
 }
 
@@ -34,9 +34,9 @@ pub fn is_plain_digit(c: u32) -> bool { c >= '0' && c <= '9' }
 pub fn is_direction_mark(c: u32) -> bool { c == 0x061C || c == 0x200E || c == 0x200F || (c >= 0x202A && c <= 0x202E) || (c >= 0x2066 && c <= 0x2069) }
 
 /// The wide form of a character is 0xFEE0 after it.
-priv fn narrow(c: u32) -> u32 { if c >= 0xFF01 && c <= 0xFF5E { c - 0xFEE0 } else { c } }
+priv fn narrow_char(c: u32) -> u32 { if c >= 0xFF01 && c <= 0xFF5E { c - 0xFEE0 } else { c } }
 
-priv fn digit_of(c: u32) -> Option<u32> {
-    for zero in ZEROS { if c >= zero && c < zero + 10 { return .Some(c - zero) } }
+priv fn script_digit(c: u32) -> Option<u32> {
+    for zero in DIGIT_ZEROS { if c >= zero && c < zero + 10 { return .Some(c - zero) } }
     .None
 }
