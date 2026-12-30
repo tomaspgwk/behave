@@ -170,3 +170,21 @@ test "the highlight stays on a line when the number of entries changes" {
     // Assert
     assert nav.at == .Some(1) && placed.at == .Some(.Some(1)) && count == 1
 }
+
+test "a list opens where its control is now, after the page scrolls" {
+    // Arrange
+    let (field, now) = (Area { y: 100.0, w: 80.0, h: 30.0 }, Area { y: 40.0, w: 80.0, h: 30.0 })
+    let (city, fruit) = (Combobox {}, Select {})
+    let l = list_source(["Lima", "Quito"])
+    let _ = city.hear(.Focus(field), l, [], ComboboxRule {}, 0)
+    let _ = fruit.hear(.Focus(field), l, [], SelectRule {}, 0)
+    // Act
+    city.popup.follow(now)
+    fruit.popup.follow(now)
+    let _ = city.hear(.Open(.First), l, [], ComboboxRule {}, 10)
+    let _ = fruit.hear(.Toggle, l, [], SelectRule {}, 10)
+    let opened = (city.popup.control, fruit.popup.control)
+    city.popup.follow(field)
+    // Assert
+    assert opened == (now, now) && city.popup.control == field
+}

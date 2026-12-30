@@ -105,6 +105,7 @@ behave.on_split(mut v, s.side, RANGE, 16.0) { e => .SizeSide(e) }
 - `Sort` has no `follow`: when its list changes during a drag, call `Sort.stop`, or `Sort.give_up` while the button is down.
 - `Connect.follow` gets the new places of the ports when they change while the user has a line.
 - `Floating.follow` gets the new place of the control when the page scrolls or the layout changes.
+- `Popup.follow` gets the new place of the control of a select, a combobox or an autocomplete (`Select.popup`) at the same moments, also while its list is closed.
 - A menu button or a select keeps the only `on_input` of its node. Put `on_tooltip` on a node around it, which is one more stop of `Tab`.
 - After `SortDone.Land`, send `Settle` after `LAND_MS`. Without it, the row stays above the list.
 

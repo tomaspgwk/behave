@@ -171,6 +171,10 @@ fn Popup.open_list(mut s: Popup, by: PopupBy, takes_focus: bool, now_ms: u64) ->
     done
 }
 
+/// Tells the window of a select, a combobox or an autocomplete where its control is now. Call it when
+/// the page scrolls or the layout changes, also while the list is closed.
+pub fn Popup.follow(mut s: Popup, control: Area) { s.put(LIST_CONTROL, control) }
+
 /// The focus went to the field of a list, or out of it. The window waits a moment before it closes,
 /// because a press on the list takes the focus and the application gives it back.
 fn Popup.field_focus(mut s: Popup, on: bool, area: Area, rules: PopupRules, now_ms: u64) {
