@@ -60,7 +60,7 @@ impl ui.App<RepeatEvent> for Stepper {
 
 test "a click is one step, and the button knows when the pointer leaves it" {
     // Arrange
-    let d = stage<Stepper, RepeatEvent>(Stepper {})
+    let d = hand_stage<Stepper, RepeatEvent>(Stepper {})
     // Act
     d.down(20.0, 20.0)
     d.up(20.0, 20.0)
@@ -75,7 +75,7 @@ test "a click is one step, and the button knows when the pointer leaves it" {
 
 test "a key does one step for each press, however frequently it repeats, and a screen reader does one" {
     // Arrange
-    let d = stage<Stepper, RepeatEvent>(Stepper {})
+    let d = hand_stage<Stepper, RepeatEvent>(Stepper {})
     d.focus(ui.key("root").child("more"))
     // Act
     d.key(.Enter)

@@ -106,7 +106,7 @@ impl ui.App<MoveEvent> for Desk {
 
 test "the pointer moves a note and leaves the others, and Escape puts it back" {
     // Arrange
-    let d = stage<Desk, MoveEvent>(Desk {})
+    let d = hand_stage<Desk, MoveEvent>(Desk {})
     // Act
     d.down(30.0, 30.0)
     d.pull(60.0, 50.0)
@@ -126,7 +126,7 @@ test "the pointer moves a note and leaves the others, and Escape puts it back" {
 
 test "Alt and an arrow move the note with the focus, and an arrow alone does not" {
     // Arrange
-    let d = stage<Desk, MoveEvent>(Desk {})
+    let d = hand_stage<Desk, MoveEvent>(Desk {})
     d.down(30.0, 30.0)
     d.up(30.0, 30.0)
     // Act
@@ -139,7 +139,7 @@ test "Alt and an arrow move the note with the focus, and an arrow alone does not
 
 test "the application knows that Alt is down during a drag" {
     // Arrange
-    let d = stage<Desk, MoveEvent>(Desk {})
+    let d = hand_stage<Desk, MoveEvent>(Desk {})
     // Act
     d.down(30.0, 30.0)
     d.host(ui.engine.EV_MOVE, WITH_ALT, 60 * 16, 50 * 16)

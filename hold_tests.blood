@@ -75,7 +75,7 @@ impl ui.App<HoldEvent> for Danger {
 
 test "the pointer holds the button, and a short press is one click" {
     // Arrange
-    let d = stage<Danger, HoldEvent>(Danger {})
+    let d = hand_stage<Danger, HoldEvent>(Danger {})
     // Act
     d.down(20.0, 20.0)
     d.app.now = 1000
@@ -89,7 +89,7 @@ test "the pointer holds the button, and a short press is one click" {
 
 test "a key holds the button until it goes up, and its repeats do nothing" {
     // Arrange
-    let d = stage<Danger, HoldEvent>(Danger {})
+    let d = hand_stage<Danger, HoldEvent>(Danger {})
     d.focus(ui.key("root").child("delete"))
     // Act
     d.key(.Space)
@@ -103,7 +103,7 @@ test "a key holds the button until it goes up, and its repeats do nothing" {
 
 test "Escape and a lost focus cancel the press, and its release is not a click" {
     // Arrange
-    let d = stage<Danger, HoldEvent>(Danger {})
+    let d = hand_stage<Danger, HoldEvent>(Danger {})
     // Act
     d.down(20.0, 20.0)
     d.key(.Escape)
@@ -117,7 +117,7 @@ test "Escape and a lost focus cancel the press, and its release is not a click" 
 
 test "a screen reader presses the button as a click" {
     // Arrange
-    let d = stage<Danger, HoldEvent>(Danger {})
+    let d = hand_stage<Danger, HoldEvent>(Danger {})
     // Act
     d.put(.Activate { id: ui.key("root").child("delete") })
     // Assert

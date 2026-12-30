@@ -39,7 +39,7 @@ pub fn Area.moved(a: Area, by: Spot) -> Area { Area { x: a.x + by.x, y: a.y + by
 pub fn Area.has(a: Area, p: Spot) -> bool { p.x >= a.x && p.x <= a.right() && p.y >= a.y && p.y <= a.bottom() }
 
 /// The number of the grid that is nearest to `n`.
-fn round_to(n: f32, step: f32) -> f32 { std.f32.round(n / step) * step }
+fn to_grid(n: f32, step: f32) -> f32 { std.f32.round(n / step) * step }
 
 /// Space and Enter press the control that has the focus.
 fn is_press_key(key: ui.KeyIn) -> bool { key is .Space || key is .Enter }

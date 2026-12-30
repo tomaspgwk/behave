@@ -226,9 +226,9 @@ priv fn ResizeRules.on_grid(r: ResizeRules, h: ResizeHold) -> Area {
     let body = h.handle is .Body
     if r.ratio > 0.0 && !body {
         let (across, down) = h.handle.sides()
-        return resized(h.from, h.handle, Spot { x: (round_to(a.w, r.step) - h.from.w) * across, y: (round_to(a.h, r.step) - h.from.h) * (if across == 0.0 { down } else { 0.0 }) }, r)
+        return resized(h.from, h.handle, Spot { x: (to_grid(a.w, r.step) - h.from.w) * across, y: (to_grid(a.h, r.step) - h.from.h) * (if across == 0.0 { down } else { 0.0 }) }, r)
     }
-    let to = Area { x: round_to(a.x, r.step), y: round_to(a.y, r.step), w: if body { a.w } else { round_to(a.w, r.step) }, h: if body { a.h } else { round_to(a.h, r.step) } }
+    let to = Area { x: to_grid(a.x, r.step), y: to_grid(a.y, r.step), w: if body { a.w } else { to_grid(a.w, r.step) }, h: if body { a.h } else { to_grid(a.h, r.step) } }
     let inside = if r.bounds is .Some(b) { to.x >= b.x && to.y >= b.y && to.right() <= b.right() && to.bottom() <= b.bottom() } else { true }
     if inside && (body || (to.w >= r.min_w && to.h >= r.min_h && to.w <= r.max_w && to.h <= r.max_h)) { to } else { a }
 }

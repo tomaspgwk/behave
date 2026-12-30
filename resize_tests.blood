@@ -133,7 +133,7 @@ impl ui.App<ResizeEvent> for Lanes {
 priv fn lane() -> ui.Id { ui.key("root").child("place").child("lane") }
 
 priv fn lane_after(handle: ResizeHandle, keys: [ui.KeyIn]) -> Area {
-    let d = stage<Lanes, ResizeEvent>(Lanes { handle })
+    let d = hand_stage<Lanes, ResizeEvent>(Lanes { handle })
     d.focus(lane().child("handle"))
     for k in keys { d.key(k) }
     d.app.area
@@ -161,7 +161,7 @@ test "Page moves an edge a large step, and an arrow of the other axis does nothi
 
 test "End does nothing without a largest size, and a corner has no End" {
     // Arrange
-    let d = stage<Lanes, ResizeEvent>(Lanes { rules: ResizeRules {} })
+    let d = hand_stage<Lanes, ResizeEvent>(Lanes { rules: ResizeRules {} })
     d.focus(lane().child("handle"))
     // Act
     d.key(.End)
@@ -172,7 +172,7 @@ test "End does nothing without a largest size, and a corner has no End" {
 
 test "a press on a handle does not move the box, and one drag is one change" {
     // Arrange
-    let d = stage<Lanes, ResizeEvent>(Lanes {})
+    let d = hand_stage<Lanes, ResizeEvent>(Lanes {})
     // Act
     d.down(5.0, 105.0)
     d.pull(5.0, 120.0)
@@ -184,7 +184,7 @@ test "a press on a handle does not move the box, and one drag is one change" {
 
 test "the box moves with the hand, and Escape puts it back" {
     // Arrange
-    let d = stage<Lanes, ResizeEvent>(Lanes {})
+    let d = hand_stage<Lanes, ResizeEvent>(Lanes {})
     // Act
     d.down(100.0, 150.0)
     d.pull(130.0, 160.0)
@@ -197,7 +197,7 @@ test "the box moves with the hand, and Escape puts it back" {
 
 test "a drag on the empty surface makes a box in the units of the surface, and Shift makes it square" {
     // Arrange
-    let d = stage<Lanes, ResizeEvent>(Lanes { rules: ResizeRules {} })
+    let d = hand_stage<Lanes, ResizeEvent>(Lanes { rules: ResizeRules {} })
     // Act
     d.down(410.0, 300.0)
     d.pull(500.0, 340.0)

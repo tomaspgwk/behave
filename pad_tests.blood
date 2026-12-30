@@ -61,7 +61,7 @@ impl ui.App<PadEvent> for PadApp {
 
 test "a press goes to the point, a drag follows the hand out of the surface, and the release keeps the value" {
     // Arrange
-    let d = stage<PadApp, PadEvent>(PadApp {})
+    let d = hand_stage<PadApp, PadEvent>(PadApp {})
     // Act
     d.down(50.0, 25.0)
     let pressed = d.app.value
@@ -74,7 +74,7 @@ test "a press goes to the point, a drag follows the hand out of the surface, and
 
 test "the keys move the point after a press, and Shift goes ten steps" {
     // Arrange
-    let d = stage<PadApp, PadEvent>(PadApp {})
+    let d = hand_stage<PadApp, PadEvent>(PadApp {})
     d.focus(ui.key("root").child("pad"))
     // Act
     d.key(.Right)
@@ -89,7 +89,7 @@ test "the keys move the point after a press, and Shift goes ten steps" {
 
 test "from right to left, the surface starts at the right" {
     // Arrange
-    let d = stage<PadApp, PadEvent>(PadApp { rtl: true })
+    let d = hand_stage<PadApp, PadEvent>(PadApp { rtl: true })
     // Act
     d.down(50.0, 50.0)
     d.up(50.0, 50.0)
@@ -100,7 +100,7 @@ test "from right to left, the surface starts at the right" {
 
 test "the surface is a stop of the Tab key" {
     // Arrange
-    let d = stage<PadApp, PadEvent>(PadApp {})
+    let d = hand_stage<PadApp, PadEvent>(PadApp {})
     // Act
     d.key(.Tab)
     d.key(.Right)
