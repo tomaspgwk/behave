@@ -95,6 +95,16 @@ test "a move goes by the step, by the large and the small one, and to the limits
     assert seen == [1.5, 0.0, 1.1, 10.0, 0.0, 9.0, 10.0, 1.0]
 }
 
+test "without a step, one step is a hundredth of the range and a large one a tenth" {
+    // Arrange
+    let part = NumberRange { min: 0.0, max: 1.0, step: 0.0 }
+    let large = NumberMove.Step { up: true, size: .Large }
+    // Act
+    let seen = [part.move_from(0.3, STEP_UP), part.move_from(0.29, STEP_UP), part.move_from(0.123456, STEP_DOWN), part.move_from(0.7, large), part.move_from(0.95, large), part.move_from(0.0, STEP_DOWN), NumberRange { large: .Some(0.25), ..part }.move_from(0.3, large), NumberRange { step: 0.0 }.move_from(0.5, STEP_UP), NumberRange { min: 50.0, max: 250.0, step: 0.0 }.move_from(60.0, large)]
+    // Assert
+    assert seen == [0.31, 0.3, 0.113456, 0.8, 1.0, 0.0, 0.55, 1.5, 80.0]
+}
+
 test "a number in a loop starts again after its end" {
     // Arrange
     // Act

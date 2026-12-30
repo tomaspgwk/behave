@@ -6,7 +6,7 @@ namespace behave
 pub struct NumberRange {
     pub min: f64 = std.f64.NEG_INFINITY
     pub max: f64 = std.f64.INFINITY
-    /// Zero: every value is good.
+    /// Zero: every value is good, and one step goes a hundredth of the range, or 1 without limits.
     pub step: f64 = 1.0
     /// What a large move goes. Without it, ten steps.
     pub large: Option<f64> = .None
@@ -81,7 +81,7 @@ pub fn NumberRange.snap(r: NumberRange, value: f64) -> f64 {
 
 /// The value `steps` steps away. A value that is not on the grid goes to the grid first.
 pub fn NumberRange.step_from(r: NumberRange, value: f64, steps: f64) -> f64 {
-    if !(r.step > 0.0) { return number_limit(value + steps, r.min, r.max) }
+    if !(r.step > 0.0) { return number_limit(added_number(value, steps * r.unit()), r.min, r.max) }
     let place = grid_steps(value, r.base(), r.step)
     let from = if steps > 0.0 { std.f64.floor(place) } else { std.f64.ceil(place) }
     round_to(number_limit(r.at(from + steps), r.min, r.top()), r.decimals())
@@ -94,7 +94,7 @@ pub fn NumberRange.move_from(r: NumberRange, value: f64, by: NumberMove) -> f64 
     match size {
         .Step => r.step_from(value, sign)
         .Small => if r.small is .Some(small) { NumberRange { step: small, ..r }.step_from(value, sign) } else { r.step_from(value, sign) }
-        .Large => r.snap(number_limit(value + sign * (r.large ?? r.step * 10.0), r.min, r.max))
+        .Large => r.snap(number_limit(added_number(value, sign * r.far()), r.min, r.max))
     }
 }
 
@@ -167,6 +167,19 @@ pub fn number_key(key: ui.KeyIn, mods: ui.Mods, arrows: NumberArrows, rtl: bool)
         _ => .None
     }
 }
+
+/// How far one step goes.
+fn NumberRange.unit(r: NumberRange) -> f64 {
+    if r.step > 0.0 { return r.step }
+    let part = (r.max - r.min) / 100.0
+    if part > 0.0 && std.f64.is_finite(part) { part } else { 1.0 }
+}
+
+/// How far a large move goes.
+fn NumberRange.far(r: NumberRange) -> f64 { r.large ?? r.unit() * 10.0 }
+
+/// A sum without the error of the binary fractions.
+fn added_number(a: f64, b: f64) -> f64 { round_to(a + b, std.num.max(decimals_of(a), decimals_of(b))) }
 
 /// The decimal digits of a number, with the point after the first `point` of them.
 struct Digits { minus: bool, digits: Vec<u8>, point: i64 }

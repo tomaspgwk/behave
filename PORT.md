@@ -205,7 +205,7 @@ Paths are from `packages/core/src` of the original. "No counterpart" gives the r
 | Original | behave |
 | --- | --- |
 | `number.ts`, `index.ts` | No counterpart: they only export the other files. |
-| `steps.ts` | `number.blood`: `NumberRange`, `NumberMove`, `NumberScrub`, `decimals_of`, `round_to`, `wrap_number`. The snap points are parameters and not a part of the range, so that the range is `Copy`. |
+| `steps.ts` | `number.blood`: `NumberRange`, `NumberMove`, `NumberScrub`, `decimals_of`, `round_to`, `wrap_number`. The snap points are parameters and not a part of the range, so that the range is `Copy`. Different: without a step, an arrow goes a hundredth of the range and a large step a tenth. The original goes 1. |
 | `steps.ts`: `roundTo` | `round_to` rounds the decimal digits that a person reads, thus 1.005 gives 1.01. `toFixed` rounds the binary value and gives 1.00. |
 | `scale.ts` | `number.blood`: `fraction_of`, `value_at`, `NumberScale`. A scale of the application has no variant: give `fraction_of` the three numbers after its function, with `.Linear`. |
 | `keys.ts` | `number.blood`: `number_key`. It answers nothing with Ctrl or Command, a check that the original leaves to each caller. A key of an input method does not come as a key in `ui`. |
@@ -306,7 +306,7 @@ Rows for `PORT.md`. The files of the original are in `packages/core/src/foundati
 
 | Original | behave |
 |---|---|
-| `direct-manipulation/area.ts` | `pad.blood` (`area.blood` is another thing) |
+| `direct-manipulation/area.ts` | `pad.blood` (`area.blood` is another thing). Without a step, an arrow goes a hundredth of the axis. |
 | `direct-manipulation/hold.ts` | `hold.blood` |
 | `direct-manipulation/repeat.ts` | `repeat.blood` |
 | `direct-manipulation/move.ts` | `move.blood` |
@@ -828,7 +828,7 @@ For all of them: the value, the reset, the first value and the cancel of a chang
 
 | Original | behave |
 | --- | --- |
-| `slider/slider-values.ts` | `slider.blood`: `SliderRule.ends`, `moved`, `fit`, `part`, and private functions for the press. |
+| `slider/slider-values.ts` | `slider.blood`: `SliderRule.ends`, `moved`, `fit`, `part`, and private functions for the press. Without a step, the gap counts in hundredths of the line. |
 | `slider/slider-api.ts` | `slider.blood`: `Slider.hear`, `on_slider`. |
 | `slider-api.ts`: adjustment of a screen reader through the native input | No counterpart: `ui` has no such input. The node has the range for a screen reader. |
 | `slider/slider.ts`: format of the value | `format_number` and `format_number_range` of `number_text.blood`, with `NumberStyle.for_step`. |

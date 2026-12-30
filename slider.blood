@@ -112,8 +112,8 @@ pub fn Slider.hear(mut s: Slider, event: SliderEvent, values: [f64], rule: Slide
         }
         .Page(up) => {
             if !s.takes_key(values, rule) { return .Nothing }
-            let far = rule.page ?? rule.range.large ?? rule.range.step * 10.0
-            s.move_to(values[s.at] + (if up { far } else { -far }), values, rule)
+            let far = rule.page ?? rule.range.far()
+            s.move_to(added_number(values[s.at], if up { far } else { -far }), values, rule)
         }
         .Rest => {
             let .Some(from) = std.mem.replace(mut s.keyed, .None) else { return .Nothing }
@@ -132,7 +132,7 @@ pub fn Slider.is_busy(s: Slider) -> bool { s.held is .Some(_) || s.keyed is .Som
 
 /// Where a thumb can go: its neighbors stop it. The ends of the line win over the gap.
 pub fn SliderRule.ends(r: SliderRule, values: [f64], thumb: u64) -> (f64, f64) {
-    let (gap, top) = (r.gap * r.range.step, r.range.top())
+    let (gap, top) = (r.gap * r.range.unit(), r.range.top())
     let low = if thumb > 0 { number_limit(values[thumb - 1] + gap, r.range.min, top) } else { r.range.min }
     let high = if thumb + 1 < values.len() { number_limit(values[thumb + 1] - gap, low, top) } else { number_limit(top, low, top) }
     (low, high)
