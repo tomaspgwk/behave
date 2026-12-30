@@ -1,0 +1,351 @@
+namespace behave
+
+priv fn menu_layer(id: str, parent: str, x: f32) -> Layer {
+    Layer { id: id.clone(), parent: parent.clone(), modal: if parent.is_empty() { .Pointer } else { .None }, area: Area { x, y: 100.0, w: 100.0, h: 100.0 }, control: Area { x, y: 50.0, w: 20.0, h: 20.0 }, blurs: true }
+}
+
+priv fn dialog_layer(id: str) -> Layer {
+    Layer { id: id.clone(), modal: .Window, area: Area { x: 300.0, y: 300.0, w: 200.0, h: 200.0 }, shield: true, on_release: true }
+}
+
+priv fn layers_of(move all: Vec<Layer>) -> Layers {
+    let s = Layers {}
+    for l in move all { s.push(move l) }
+    s
+}
+
+test "the Escape goes to the last layer that opened and takes it" {
+    // Arrange
+    let s = layers_of([dialog_layer("ask"), menu_layer("menu", "", 0.0), Layer { takes_escape: false, ..menu_layer("find", "", 0.0) }])
+    // Act
+    let first = s.hear(.Escape)
+    let _ = s.close("menu", false)
+    let second = s.hear(.Escape)
+    let _ = s.close("ask", false)
+    let none = s.hear(.Escape)
+    // Assert
+    assert first == LayersDone { close: ["menu"], taken: true } && second.close == ["ask"] && none == LayersDone {}
+}
+
+test "a press out of a menu and of its submenu closes the two, and does nothing else" {
+    // Arrange
+    let s = layers_of([menu_layer("menu", "", 0.0), menu_layer("more", "menu", 100.0)])
+    // Act
+    let out = s.hear(.Press { x: 900.0, y: 900.0 })
+    let on_menu = s.hear(.Press { x: 50.0, y: 150.0 })
+    let on_submenu = s.hear(.Press { x: 150.0, y: 150.0 })
+    let on_control = s.hear(.Press { x: 10.0, y: 60.0 })
+    // Assert
+    assert out == LayersDone { close: ["more", "menu"], taken: true } && on_menu.close == ["more"] && !on_menu.taken
+    assert on_submenu == LayersDone {} && on_control.close == ["more"]
+}
+
+test "a press out of a dialog does not close the layer below it" {
+    // Arrange
+    let s = layers_of([menu_layer("menu", "", 0.0), dialog_layer("ask")])
+    // Act
+    let out = s.hear(.Press { x: 900.0, y: 900.0 })
+    // Assert
+    assert out == LayersDone { close: ["ask"], taken: true }
+}
+
+test "a press that closes a menu does not get to the dialog around it" {
+    // Arrange
+    let s = layers_of([dialog_layer("ask"), menu_layer("menu", "ask", 0.0)])
+    s.open[1].modal = .Pointer
+    // Act
+    let out = s.hear(.Press { x: 900.0, y: 900.0 })
+    // Assert
+    assert out.close == ["menu"]
+}
+
+test "a layer that leaves the rest in use closes, and the page gets the press" {
+    // Arrange
+    let s = layers_of([Layer { modal: .None, ..menu_layer("note", "", 0.0) }])
+    // Act
+    let out = s.hear(.Press { x: 900.0, y: 900.0 })
+    // Assert
+    assert out == LayersDone { close: ["note"], taken: false }
+}
+
+test "a press on the control of a tooltip closes the menu below it" {
+    // Arrange
+    let tip = Layer { passive: true, modal: .None, ..menu_layer("tip", "", 500.0) }
+    let s = layers_of([menu_layer("menu", "", 0.0), move tip])
+    // Act
+    let on_control = s.hear(.Press { x: 510.0, y: 60.0 })
+    let on_tip = s.hear(.Press { x: 550.0, y: 150.0 })
+    // Assert
+    assert on_control == LayersDone { close: ["menu"], taken: true } && on_tip == LayersDone {}
+}
+
+test "a press on a toast closes nothing, and the toast never gets the Escape" {
+    // Arrange
+    let toast = Layer { id: "toast", persistent: true, area: Area { x: 800.0, y: 0.0, w: 100.0, h: 50.0 } }
+    let s = layers_of([dialog_layer("ask"), move toast])
+    // Act
+    let out = s.hear(.Press { x: 850.0, y: 20.0 })
+    // Assert
+    assert out == LayersDone {} && s.escapes_to() == .Some("ask") && s.top() == .Some("ask") && s.hears_keys("toast")
+}
+
+test "a layer closes the ones that opened from it, the last one first" {
+    // Arrange
+    let s = layers_of([menu_layer("menu", "", 0.0), menu_layer("more", "menu", 100.0), menu_layer("deep", "more", 200.0), menu_layer("other", "", 300.0)])
+    // Act
+    let closed = s.close("menu", false)
+    // Assert
+    assert closed == ["deep", "more", "menu"] && s.top() == .Some("other") && s.close("menu", false).is_empty()
+}
+
+test "the second press of a double click does not get to the page, but one after the Escape does" {
+    // Arrange
+    let pressed = layers_of([dialog_layer("ask")])
+    let escaped = pressed.clone()
+    // Act
+    let _ = pressed.close("ask", true)
+    let _ = escaped.close("ask", false)
+    let (after_press, after_escape) = (pressed.hear(.Press { x: 900.0, y: 900.0 }), escaped.hear(.Press { x: 900.0, y: 900.0 }))
+    // Assert
+    assert after_press == LayersDone { taken: true } && pressed.blocks("ask")
+    assert after_escape == LayersDone {} && !escaped.blocks("ask")
+}
+
+test "a layer that opens again while it leaves is on top" {
+    // Arrange
+    let s = layers_of([menu_layer("menu", "", 0.0), menu_layer("other", "", 300.0)])
+    let _ = s.close("menu", false)
+    // Act
+    s.push(menu_layer("menu", "", 0.0))
+    // Assert
+    assert s.top() == .Some("menu") && s.open.len() == 2 && s.is_open("menu")
+}
+
+test "two layers that open from each other close, also when they make a circle" {
+    // Arrange
+    let s = layers_of([menu_layer("a", "b", 0.0), menu_layer("b", "a", 100.0)])
+    // Act
+    let closed = s.close("a", false)
+    // Assert
+    assert closed == ["b", "a"]
+}
+
+test "a window without the focus closes the menus, and not the dialogs" {
+    // Arrange
+    let s = layers_of([dialog_layer("ask"), menu_layer("menu", "ask", 0.0), menu_layer("more", "menu", 100.0)])
+    // Act
+    let done = s.hear(.Blur)
+    // Assert
+    assert done == LayersDone { close: ["more", "menu"], taken: false }
+}
+
+test "a dialog stops the shortcuts of the page and of the layers below it" {
+    // Arrange
+    let s = layers_of([menu_layer("menu", "", 0.0), dialog_layer("ask"), menu_layer("pick", "ask", 0.0)])
+    // Act
+    let hears = [s.hears_keys(id) for id in ["", "menu", "ask", "pick", "gone"]]
+    let _ = s.close("ask", false)
+    // Assert
+    assert hears == [false, false, true, true, false] && s.hears_keys("") && !s.hears_keys("pick")
+}
+
+test "a layer moves with its control" {
+    // Arrange
+    let s = layers_of([menu_layer("menu", "", 0.0)])
+    // Act
+    s.put("menu", Area { x: 500.0, y: 500.0, w: 50.0, h: 50.0 }, Area {})
+    // Assert
+    assert s.hear(.Press { x: 50.0, y: 150.0 }).close == ["menu"] && s.hear(.Press { x: 520.0, y: 520.0 }).close.is_empty()
+}
+
+// Every order of the layers
+
+@derive(Eq, std.Show, Copy)
+priv enum LayerAct { Open { which: u64 }, Press { x: u64 }, Escape, Gone, Blur, Shut }
+
+@derive(Eq, std.Show)
+priv struct LayerSeen { s: Layers, left: u64, wrong: bool }
+
+impl std.Hash for LayerSeen { fn hash(v: Self) -> u64 { "$v".hash() } }
+
+priv struct LayersModel { turns: u64 = 7, lonely: bool = false }
+
+impl verify.Named<LayerAct> for LayersModel {
+    fn action_name(_m: Self, a: LayerAct) -> str { match a { .Open(_) => "open", .Press(_) => "press", .Escape => "escape", .Gone => "gone", .Blur => "blur", .Shut => "shut" } }
+}
+
+impl verify.Model<LayerSeen, LayerAct> for LayersModel {
+    fn init(m: Self, mut out: Vec<LayerSeen>) { out.push(LayerSeen { s: Layers {}, left: m.turns, wrong: false }) }
+
+    fn actions(_m: Self, s: LayerSeen, mut out: Vec<LayerAct>) {
+        if s.left == 0 { return }
+        for which in 0..4u64 { out.push(.Open(which)) }
+        for x in [50u64, 150, 400, 900] { out.push(.Press(x)) }
+        for a in [LayerAct.Escape, .Gone, .Blur, .Shut] { out.push(a) }
+    }
+
+    fn step(m: Self, old: LayerSeen, act: LayerAct) -> Option<LayerSeen> {
+        let now = LayerSeen { left: old.left - 1, wrong: false, s: old.s.clone() }
+        // The order numbers only grow, thus they start again in each state.
+        let event: LayersEvent = match act {
+            .Open(which) => {
+                let opens = [menu_layer("menu", "", 0.0), menu_layer("more", "menu", 100.0), dialog_layer("ask"), Layer { modal: .None, passive: true, ..menu_layer("tip", "", 500.0) }]
+                let l = opens[which].clone()
+                // A submenu opens only from an open menu.
+                if l.id == "more" && !now.s.is_open("menu") { return .None }
+                now.s.push(move l)
+                now.renumber()
+                return .Some(now)
+            }
+            .Gone => {
+                for l in old.s.open { if l.leaving is .Some(_) { now.s.gone(l.id) } }
+                return .Some(now)
+            }
+            .Press(x) => .Press { x: x.to_f32(), y: if x == 400 { 400.0 } else { 150.0 } }
+            .Escape => .Escape
+            .Blur | .Shut => .Blur
+        }
+        let done = if act is .Shut { LayersDone { close: ["menu"] } } else { now.s.hear(event) }
+        let ask = now.s.is_open("ask")
+        for id in done.close {
+            if m.lonely { for l in mut now.s.open { if l.id == id { l.leaving = .Some(act is .Press(_)) } } } else { let _ = now.s.close(id, act is .Press(_)) }
+        }
+        // What was below an open dialog stays as it was, unless the window lost the focus or the
+        // application closed it.
+        if ask && !(act is .Blur | .Shut) {
+            for i in 0..old.s.open.len() {
+                let l = old.s.open[i]
+                if l.leaving is .None && !now.s.is_open(l.id) && !above_ask(old.s, i) { now.wrong = true }
+            }
+        }
+        .Some(now)
+    }
+
+    fn check(_m: Self, s: LayerSeen, mut out: Vec<verify.FailureId>) {
+        if s.wrong { out.push(verify.FailureId.invariant("state", .Custom("a_dialog_protects_what_is_below"))) }
+        for l in s.s.open {
+            if l.leaving is .None && !l.parent.is_empty() && !s.s.is_open(l.parent) { out.push(verify.FailureId.invariant("state", .Custom("no_layer_stays_without_its_parent"))) }
+        }
+        for i in 1..s.s.open.len() { if s.s.open[i].order <= s.s.open[i - 1].order { out.push(verify.FailureId.invariant("state", .Custom("the_last_one_is_on_top"))) } }
+    }
+}
+
+priv fn above_ask(s: Layers, i: u64) -> bool {
+    for k in 0..i + 1 { if s.open[k].id == "ask" && s.open[k].leaving is .None { return true } }
+    false
+}
+
+priv fn LayerSeen.renumber(mut s: LayerSeen) {
+    s.s.count = s.s.open.len()
+    for i in 0..s.s.open.len() { s.s.open[i].order = i + 1 }
+}
+
+test "model: no order of the layers leaves one without its parent, or goes past a dialog" {
+    let spec = verify.spec<LayersModel, LayerSeen, LayerAct>(LayersModel {})
+    let space = spec.explore(.{ name: "layers", deadlock: false })
+    assert space.states_len() > 500
+}
+
+test "model: the check finds a layer that closes alone" {
+    let broken = verify.spec<LayersModel, LayerSeen, LayerAct>(LayersModel { turns: 4, lonely: true })
+    let proof = broken.try_explore(.{ name: "layers", deadlock: false }).verdict
+    verify.breaks("closes_alone", proof, op: .Some("state")).assert_caught()
+}
+
+@derive(Eq, std.Show, Copy)
+priv enum StackMsg { Page, Layers { event: LayersEvent }, Entry { on: u64 } }
+
+priv struct StackApp { layers: Layers, page: u64 = 0, entries: u64 = 0 }
+
+priv fn stack_draw(a: StackApp, mut v: ui.View<StackMsg>) {
+    v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.button_box("page", "Page", .Fill, .Fill, ui.StyleId.none(), .Page)
+        for l in a.layers.open {
+            on_layer(mut v, l.id, a.layers, l.id, ui.Style {}, { e => .Layers(e) }) { mut v =>
+                float_at(mut v, "panel", l.area) { mut v =>
+                    v.stack("in", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                        v.rect("back", ui.Box { w: .Fill, h: .Fill })
+                        shield(mut v)
+                        v.button_box("entry", "Entry", .Fixed(40.0), .Fixed(20.0), ui.StyleId.none(), .Entry(l.order))
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn stack_on(mut a: StackApp, move msg: StackMsg, move cmds: ui.Cmds<StackMsg>) -> ui.Cmds<StackMsg> {
+    match msg {
+        .Page => a.page += 1
+        .Entry(on) => a.entries = on
+        .Layers(event) => for id in a.layers.hear(event).close { for gone in a.layers.close(id, event is .Press { .. }) { a.layers.gone(gone) } }
+    }
+    cmds
+}
+
+priv struct StackDesk { app: StackApp, scene: ui.Scene<StackMsg>, shell: ui.FakeShell }
+
+priv fn stack_desk(move layers: Layers) -> StackDesk {
+    let d = StackDesk { app: StackApp { layers: move layers }, scene: ui.Scene.open<StackMsg>(256, 1000.0, 800.0), shell: ui.FakeShell {} }
+    d.paint()
+    d
+}
+
+priv fn StackDesk.paint(mut d: StackDesk) {
+    d.scene.invalidate()
+    let _ = d.scene.step_with(d.app, mut d.shell, ui.OutlineText {}, stack_draw)
+}
+
+priv fn StackDesk.put(mut d: StackDesk, input: ui.Input) {
+    d.scene.input_with(mut d.app, input, stack_draw, stack_on)
+    d.paint()
+}
+
+priv fn StackDesk.click(mut d: StackDesk, x: f32, y: f32) {
+    d.put(.Move { x, y })
+    d.put(.Down { x, y })
+    d.put(.Up { x, y })
+}
+
+test "in the scene a press out of a menu closes it, and the page does not get it" {
+    // Arrange
+    let d = stack_desk(layers_of([menu_layer("menu", "", 0.0), menu_layer("more", "menu", 100.0)]))
+    // Act
+    d.click(50.0, 105.0)
+    let kept = d.app.layers.open.len()
+    d.click(20.0, 110.0)
+    let entry = d.app.entries
+    d.click(900.0, 700.0)
+    let after = d.app.page
+    d.click(900.0, 700.0)
+    // Assert
+    assert kept == 2 && entry == 1 && d.app.layers.open.is_empty() && after == 0 && d.app.page == 1
+}
+
+test "in the scene the Escape closes one layer at a time" {
+    // Arrange
+    let d = stack_desk(layers_of([menu_layer("menu", "", 0.0), menu_layer("more", "menu", 100.0)]))
+    // Act
+    d.put(.Key { key: .Escape })
+    let one = d.app.layers.open.len()
+    d.put(.Key { key: .Escape })
+    // Assert
+    assert one == 1 && d.app.layers.open.is_empty()
+}
+
+test "in the scene a dialog waits for the release, and a press that ends in it does not close it" {
+    // Arrange
+    let d = stack_desk(layers_of([dialog_layer("ask")]))
+    // Act
+    d.put(.Down { x: 900.0, y: 700.0 })
+    let pressed = d.app.layers.is_open("ask")
+    d.put(.Move { x: 400.0, y: 450.0 })
+    d.put(.Up { x: 400.0, y: 450.0 })
+    let inside = d.app.layers.is_open("ask")
+    d.put(.Down { x: 400.0, y: 450.0 })
+    d.put(.Up { x: 900.0, y: 700.0 })
+    let dragged_out = d.app.layers.is_open("ask")
+    d.click(900.0, 700.0)
+    // Assert
+    assert pressed && inside && dragged_out && !d.app.layers.is_open("ask") && d.app.page == 0
+}
