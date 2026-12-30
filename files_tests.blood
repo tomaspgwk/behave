@@ -1,0 +1,72 @@
+namespace behave
+
+priv fn photo(name: str, kind: str, size: u64) -> FileInfo { FileInfo { name: name.clone(), kind: kind.clone(), size } }
+
+priv fn names(files: Vec<FileInfo>) -> Vec<str> { [f.name.clone() for f in files] }
+
+priv fn takes(accept: str, name: str, kind: str) -> bool { FileRules { accept: accept_list(accept) }.choose([photo(name, kind, 1)], |_f, _before| .None).accepted.len() == 1 }
+
+priv fn drags(accept: str, kinds: Vec<str>, most: Option<u64>) -> bool { FileRules { accept: accept_list(accept), most }.takes_drag(kinds) }
+
+test "a list of types has no spaces, no capitals and no empty entries" {
+    // Arrange
+    // Act
+    // Assert
+    assert accept_list(" image/*, .PDF ,,") == ["image/*", ".pdf"] && accept_list("").len() == 0
+}
+
+test "a file is good for its type, its family or its extension" {
+    // Arrange
+    let list = "image/*,application/pdf,.csv"
+    // Act
+    // Assert
+    assert takes(list, "a.png", "image/png") && takes(list, "a.pdf", "application/pdf") && !takes(list, "a.txt", "text/plain") && takes("*/*", "a.txt", "text/plain") && takes("", "a", "")
+    assert takes(".csv", "data.CSV", "application/vnd.ms-excel") && takes(".heic", "photo.heic", "") && !takes("image/*", "photo.heic", "") && takes("text/csv", "a.csv", "Text/CSV; charset=utf-8")
+}
+
+test "a refused file has all its reasons, in order" {
+    // Arrange
+    let rules = FileRules { accept: accept_list("image/*"), max_size: .Some(100), min_size: .Some(2) }
+    // Act
+    let c = rules.choose([photo("a.png", "image/png", 5), photo("b.txt", "text/plain", 500), photo("c.png", "image/png", 1)], |_f, _before| .None)
+    // Assert
+    assert names(c.accepted) == ["a.png"] && c.refused[0].reasons == [.WrongType, .TooLarge] && c.refused[1].reasons == [.TooSmall]
+}
+
+test "the first good files stay when there are too many" {
+    // Arrange
+    let rules = FileRules { accept: accept_list("image/*"), most: .Some(2) }
+    let zero = FileRules { most: .Some(0) }
+    let files = [photo("a.txt", "text/plain", 1), photo("b.png", "image/png", 1), photo("c.png", "image/png", 1), photo("d.png", "image/png", 1)]
+    // Act
+    let c = rules.choose(files, |_f, _before| .None)
+    // Assert
+    assert names(c.accepted) == ["b.png", "c.png"] && c.refused[1].file.name == "d.png" && c.refused[1].reasons == [.TooMany]
+    assert zero.choose(files, |_f, _before| .None).refused[0].reasons == [.TooMany]
+}
+
+test "the rule of the application sees only the good files, and the ones before" {
+    // Arrange
+    let rules = FileRules { accept: accept_list("image/*") }
+    let files = [photo("a.png", "image/png", 1), photo("a.png", "image/png", 1), photo("x.txt", "text/plain", 1)]
+    // Act
+    let c = rules.choose(files, |f, before| -> Option<str> { if names(before).contains(f.name) { .Some("duplicate") } else { .None } })
+    // Assert
+    assert names(c.accepted) == ["a.png"] && c.refused[0].reasons == [.Other { text: "duplicate" }] && c.refused[1].reasons == [.WrongType]
+}
+
+test "a drag is good until its types say that it is not" {
+    // Arrange
+    // Act
+    // Assert
+    assert drags("image/*", ["image/png"], .None) && !drags("image/*", ["image/png", "application/pdf"], .None) && !drags("", ["image/png", "image/png"], .Some(1)) && drags(".pdf", ["", ""], .Some(3))
+    assert drags("image/*,.pdf", ["application/pdf"], .None) && !drags("image/*,.pdf", ["text/plain"], .None) && drags(".csv", ["application/vnd.ms-excel"], .None) && drags(".sketch", ["application/x-sketch"], .None)
+}
+
+test "a size has the unit that a person reads" {
+    // Arrange
+    // Act
+    let seen = [format_file_size(n, ENGLISH_US) for n in [512u64, 1, 1536, 25000000, 999999, 999600000, 999400, 0]]
+    // Assert
+    assert seen == ["512 bytes", "1 byte", "1.5 kB", "25 MB", "1 MB", "1 GB", "999 kB", "0 bytes"] && format_file_size(1536, SPANISH_AR) == "1,5 kB"
+}

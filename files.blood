@@ -1,0 +1,130 @@
+/// Which files a control accepts, and why it does not accept the others.
+namespace behave
+
+@derive(Eq, std.Show)
+pub struct FileInfo {
+    pub name: str
+    /// The MIME type, or empty when the platform does not know it.
+    pub kind: str = ""
+    pub size: u64 = 0
+}
+
+@derive(Eq, std.Show)
+pub struct FileRules {
+    /// MIME types ("image/png"), families ("image/*") and extensions (".pdf"). Empty: any file.
+    pub accept: Vec<str> = []
+    /// The most files at a time.
+    pub most: Option<u64> = .None
+    pub max_size: Option<u64> = .None
+    pub min_size: Option<u64> = .None
+}
+
+@derive(Eq, std.Show)
+pub enum FileReason {
+    WrongType
+    TooLarge
+    TooSmall
+    TooMany
+    /// The reason of the application.
+    Other { text: str }
+}
+
+/// A file that the control does not accept, with all the reasons.
+@derive(Eq, std.Show)
+pub struct FileRefusal { pub file: FileInfo, pub reasons: Vec<FileReason> }
+
+@derive(Eq, std.Show)
+pub struct FileChoice { pub accepted: Vec<FileInfo> = [], pub refused: Vec<FileRefusal> = [] }
+
+/// The entries of a list as "image/*, .PDF".
+pub fn accept_list(text: str) -> Vec<str> { [std.text.lower(t.trim()) for t in text.split(",") if t.trim().len() > 0] }
+
+/// Divides the files of one choice, drop or paste. When there are too many, the first good ones stay.
+/// `check` is the rule of the application: it gets a file that passes the others and the ones before
+/// it, and answers a reason.
+@inline
+pub fn FileRules.choose(r: FileRules, files: [FileInfo], check: |FileInfo, Vec<FileInfo>| -> Option<str>) -> FileChoice {
+    let out = FileChoice {}
+    for file in files {
+        let reasons = r.reasons(file)
+        if reasons.len() == 0 { if check(file, out.accepted) is .Some(text) { reasons.push(.Other { text: text.clone() }) } }
+        if reasons.len() == 0 && r.most is .Some(most) && out.accepted.len() >= most { reasons.push(.TooMany) }
+        if reasons.len() == 0 { out.accepted.push(file.clone()) } else { out.refused.push(FileRefusal { file: file.clone(), reasons: move reasons }) }
+    }
+    out
+}
+
+/// Whether the control can accept what a hand drags over it. `kinds` has the MIME type of each file,
+/// or an empty text: the names and the sizes come only with the drop.
+pub fn FileRules.takes_drag(r: FileRules, kinds: [str]) -> bool {
+    if r.most is .Some(most) && kinds.len() > most { return false }
+    for k in kinds { if r.takes_kind(k) == .Some(false) { return false } }
+    true
+}
+
+/// The size for a person: 1536 is "1.5 kB".
+pub fn format_file_size(bytes: u64, locale: Locale) -> str {
+    let units = ["", "kB", "MB", "GB", "TB"]
+    let value = bytes.to_f64()
+    let unit: u64 = 0
+    while std.f64.round(value) >= 1000.0 && unit < 4 {
+        value /= 1000.0
+        unit += 1
+    }
+    let number = format_number(value, locale, NumberStyle { most: if value < 10.0 && unit > 0 { 1 } else { 0 } })
+    if unit > 0 { "$number ${units[unit]}" } else { "$number ${if bytes == 1 { locale.byte } else { locale.bytes }}" }
+}
+
+/// The types with which a system gives an extension. Windows gives a CSV as a file of Excel.
+priv const KNOWN: [(str, str); 14] = [
+    (".pdf", "application/pdf"), (".png", "image/png"), (".jpg", "image/jpeg"), (".jpeg", "image/jpeg"), (".gif", "image/gif"),
+    (".webp", "image/webp"), (".svg", "image/svg+xml"), (".txt", "text/plain"), (".md", "text/markdown text/x-markdown"),
+    (".csv", "text/csv application/vnd.ms-excel"), (".json", "application/json"), (".zip", "application/zip application/x-zip-compressed"),
+    (".mp4", "video/mp4"), (".mp3", "audio/mpeg")
+]
+
+priv fn FileRules.reasons(r: FileRules, file: FileInfo) -> Vec<FileReason> {
+    let out: Vec<FileReason> = []
+    if !r.takes_file(file) { out.push(.WrongType) }
+    if r.max_size is .Some(max) && file.size > max { out.push(.TooLarge) }
+    if r.min_size is .Some(min) && file.size < min { out.push(.TooSmall) }
+    out
+}
+
+/// An extension is of the name, thus a file without a type can be good.
+priv fn FileRules.takes_file(r: FileRules, file: FileInfo) -> bool {
+    if r.accept.len() == 0 { return true }
+    let name = std.text.lower(file.name)
+    let kind = bare_kind(file.kind)
+    for a in r.accept { if if a.starts_with(".") { name.ends_with(std.text.lower(a)) } else { is_kind(kind, std.text.lower(a)) } { return true } }
+    false
+}
+
+/// Nothing: only the name of the file can say it.
+priv fn FileRules.takes_kind(r: FileRules, kind: str) -> Option<bool> {
+    let bare = bare_kind(kind)
+    if r.accept.len() == 0 { return .Some(true) }
+    if bare == "" { return .None }
+    let unknown = false
+    for a in r.accept {
+        let entry = std.text.lower(a)
+        if !entry.starts_with(".") { if is_kind(bare, entry) { return .Some(true) } else { continue } }
+        let known = false
+        for (extension, kinds) in KNOWN {
+            if extension != entry { continue }
+            known = true
+            if kinds.split(" ").contains(bare) { return .Some(true) }
+        }
+        unknown = unknown || !known
+    }
+    if unknown { .None } else { .Some(false) }
+}
+
+/// "Text/CSV; charset=utf-8" is a "text/csv".
+priv fn bare_kind(kind: str) -> str { std.text.lower(kind.split(";")[0].trim()) }
+
+priv fn is_kind(kind: str, entry: str) -> bool {
+    if entry == "*" || entry == "*/*" { return true }
+    if kind == "" { return false }
+    if entry.ends_with("/*") { kind.starts_with(entry[0..entry.len() - 1]) } else { kind == entry }
+}
