@@ -1,0 +1,172 @@
+namespace behave
+
+priv const PNG: str = "image/png"
+
+priv fn file(name: str, kind: str) -> FileInfo { FileInfo { name: name.clone(), kind: kind.clone(), size: 10 } }
+priv fn names(n: u64) -> Vec<Entry> { [Entry { text: "$i" } for i in 0..n] }
+
+test "new files join the ones that are there, up to the most in all" {
+    // Arrange
+    let rule = FileInputRule { files: FileRules { accept: ["image/*"], most: .Some(2) }, many: true }
+    // Act
+    let seen = rule.add([file("a.txt", "text/plain"), file("b.png", PNG), file("c.png", PNG)], 1) { _f, _before => .None }
+    // Assert
+    assert !seen.replaces && seen.takes == [1u64] && [r.reasons[0].clone() for r in seen.refused] == [FileReason.WrongType, .TooMany]
+}
+
+test "a control for one file takes the first good one in place of the old one, and keeps the old one when none is good" {
+    // Arrange
+    let rule = FileInputRule { files: FileRules { accept: [".pdf"], most: .Some(5) } }
+    // Act
+    let good = rule.add([file("a.png", PNG), file("b.pdf", ""), file("c.pdf", "")], 1) { _f, _before => .None }
+    let bad = rule.add([file("a.png", PNG)], 1) { _f, _before => .None }
+    // Assert
+    assert good.replaces && good.takes == [1u64] && good.refused.len() == 2 && !bad.replaces && bad.takes.is_empty() && bad.refused.len() == 1
+}
+
+test "the rule of the application can refuse a file" {
+    // Arrange
+    let rule = FileInputRule { many: true }
+    // Act
+    let seen = rule.add([file("a.png", PNG), file("a.png", PNG)], 0) { f, before => if before.len() > 0 && before[0].name == f.name { .Some("twice") } else { .None } }
+    // Assert
+    assert seen.takes == [0u64] && seen.refused[0].reasons == [FileReason.Other { text: "twice" }]
+}
+
+test "a drag says if the control can take it, and a full one cannot" {
+    // Arrange
+    let (s, full, off) = (FileInput {}, FileInput {}, FileInput {})
+    let rule = FileInputRule { files: FileRules { most: .Some(2) }, many: true }
+    // Act
+    let _ = s.hear(.Over([PNG.clone()]), names(1), rule)
+    let _ = full.hear(.Over([PNG.clone()]), names(2), rule)
+    let _ = off.hear(.Over([PNG.clone()]), names(0), FileInputRule { off: true })
+    let seen = [s.drag, full.drag, off.drag]
+    let _ = s.hear(.Out, names(1), rule)
+    // Assert
+    assert seen == [.Some(true), .Some(false), .None] && s.drag is .None
+}
+
+test "after a file goes, the focus is on the next one, on the last one, or on the button" {
+    // Arrange
+    let s = FileInput { list: Roving { at: .Some(1) } }
+    // Act
+    let middle = s.hear(.Remove(1), names(3), FileInputRule {})
+    let next = s.at(names(2))
+    let before = s.hear(.Remove(0), names(2), FileInputRule {})
+    let moved = s.at(names(1))
+    let last = s.hear(.Remove(0), names(1), FileInputRule {})
+    // Assert
+    assert middle == .Remove { at: 1, last: false } && next == .Some(1) && before == .Remove { at: 0, last: false } && moved == .Some(0) && last == .Remove { at: 0, last: true } && s.at(names(0)) is .None
+}
+
+test "a control that is off keeps its files, and is not missing" {
+    // Arrange
+    let s = FileInput {}
+    let rule = FileInputRule { off: true, many: true }
+    // Act
+    let done = s.hear(.Remove(0), names(1), rule)
+    let seen = rule.add([file("a.png", PNG)], 0) { _f, _before => .None }
+    let problems = [rule.problem(0, true), FileInputRule {}.problem(0, true), FileInputRule {}.problem(1, true)]
+    // Assert
+    assert done is .Nothing && seen.takes.is_empty() && problems == [.None, .Some(FormProblem.Missing), .None]
+}
+
+priv struct FilesApp { input: FileInput = FileInput {}, held: Vec<Entry>, rule: FileInputRule = FileInputRule { many: true }, emptied: bool = false }
+
+impl ui.App<FileInputEvent> for FilesApp {
+    fn draw(a: Self, mut v: ui.View<FileInputEvent>) {
+        v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.col("list", ui.Box { w: .Fixed(200.0), h: .Hug }) { mut v =>
+                for i in 0..a.held.len() { v.row_ix(i, ui.Box { w: .Fill, h: .Fixed(20.0) }) { mut v => v.button_box("x", "Remove", .Fixed(20.0), .Fill, ui.StyleId.none(), .Remove(i)) } }
+            }
+            on_file_list(mut v, a.input, a.held, a.rule, "Files", "", { _x, y => if y >= 0.0 && y < 20.0 * a.held.len().to_f32() { .Some((y / 20.0).to_u64()) } else { .None } }) { move e => move e }
+        }
+    }
+
+    fn on(mut a: Self, e: FileInputEvent, mut _cmds: ui.Cmds<FileInputEvent>) {
+        if a.input.hear(e, a.held, a.rule) is .Remove { at, last } {
+            a.held = [a.held[i].clone() for i in 0..a.held.len() if i != at]
+            a.emptied = last
+        }
+    }
+}
+
+test "in the scene, the arrows and a press go to a file, and Delete and the button of a file take it out" {
+    // Arrange
+    let d = hand_stage<FilesApp, FileInputEvent>(FilesApp { held: names(4) })
+    // Act
+    d.focus(ui.key("root").child("list"))
+    d.key(.Down)
+    d.key(.Delete)
+    let first = [e.text.clone() for e in d.app.held]
+    d.down(100.0, 50.0)
+    d.up(100.0, 50.0)
+    d.key(.Backspace)
+    let second = [e.text.clone() for e in d.app.held]
+    d.down(5.0, 5.0)
+    d.up(5.0, 5.0)
+    d.focus(ui.key("root").child("list"))
+    d.key(.Delete)
+    // Assert
+    assert first == ["0", "2", "3"] && second == ["0", "2"] && d.app.held.is_empty() && d.app.emptied
+}
+
+// Every order of the events of a control with three files
+
+@derive(Eq, std.Hash, std.Show)
+priv struct FilesWorld { at: Option<u64>, held: Vec<u64>, wanted: Option<u64>, turns: u64 }
+
+@derive(Eq, std.Show, Copy)
+priv enum FilesAct { Focus { at: u64 }, Remove { at: u64 } }
+
+priv struct FilesModel { stay: bool = false }
+
+impl verify.Named<FilesAct> for FilesModel { fn action_name(_m: Self, a: FilesAct) -> str { std.text.show(a) } }
+
+impl verify.Model<FilesWorld, FilesAct> for FilesModel {
+    fn init(_m: Self, mut out: Vec<FilesWorld>) { out.push(FilesWorld { at: .None, held: [0, 1, 2, 3], wanted: .None, turns: 7 }) }
+
+    fn actions(_m: Self, w: FilesWorld, mut out: Vec<FilesAct>) {
+        if w.turns == 0 { return }
+        for at in 0..w.held.len() {
+            out.push(.Focus(at))
+            out.push(.Remove(at))
+        }
+    }
+
+    fn step(m: Self, old: FilesWorld, a: FilesAct) -> Option<FilesWorld> {
+        let w = old.clone()
+        w.turns -= 1
+        let s = FileInput { list: Roving { at: w.at } }
+        let all = names(w.held.len())
+        match a {
+            .Focus(at) => {
+                let _ = s.hear(.List(.Focus(at)), all, FileInputRule {})
+                w.wanted = .Some(w.held[at])
+            }
+            .Remove(at) => {
+                if w.wanted == .Some(w.held[at]) { w.wanted = .None }
+                if m.stay { let _ = FileInput {} } else { let _ = s.hear(.Remove(at), all, FileInputRule {}) }
+                w.held = [w.held[i] for i in 0..w.held.len() if i != at]
+            }
+        }
+        w.at = s.list.at
+        .Some(w)
+    }
+
+    fn check(_m: Self, w: FilesWorld, mut out: Vec<verify.FailureId>) {
+        must(if w.at is .Some(at) { at < w.held.len() } else { true }, "the_focus_is_on_a_file", mut out)
+        if w.wanted is .Some(file) { must(w.at is .Some(at) && w.held[at] == file, "the_focus_stays_on_its_file", mut out) }
+    }
+}
+
+test "model: the focus stays on its file while the others go" {
+    let space = verify.spec<FilesModel, FilesWorld, FilesAct>(FilesModel {}).explore(.{ name: "files", deadlock: false })
+    assert space.states_len() > 60
+}
+
+test "model: the check finds a list that does not follow its files" {
+    let proof = verify.spec<FilesModel, FilesWorld, FilesAct>(FilesModel { stay: true }).try_explore(.{ name: "files", deadlock: false }).verdict
+    verify.breaks("no_relist", proof, op: .Some("state")).assert_caught()
+}
