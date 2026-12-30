@@ -1,0 +1,157 @@
+namespace behave
+
+test "a press runs the action, and the presses during it do nothing" {
+    // Arrange
+    let s = Button {}
+    // Act
+    let first = s.hear(.Press, .On, 0)
+    let _ = s.hear(.Wait, .On, 0)
+    let second = s.hear(.Press, .On, 10)
+    let _ = s.hear(.Settle(false), .On, 20)
+    let third = s.hear(.Press, .On, 30)
+    // Assert
+    assert first is .Run && second is .Nothing && third is .Run
+}
+
+test "an action that fails leaves its mark until the next press" {
+    // Arrange
+    let s = Button {}
+    // Act
+    let _ = s.hear(.Press, .On, 0)
+    let _ = s.hear(.Settle(true), .On, 5)
+    let after = s.failed
+    let _ = s.hear(.Press, .On, 10)
+    // Assert
+    assert after && !s.failed && !s.is_busy()
+}
+
+test "a screen reader hears one time of an action that takes a second" {
+    // Arrange
+    let s = Button {}
+    let _ = s.hear(.Wait, .On, 100)
+    // Act
+    let wakes = s.wakes_at()
+    let early = s.hear(.Tick, .On, 1099)
+    let said = s.hear(.Tick, .On, 1100)
+    let again = s.hear(.Tick, .On, 5000)
+    // Assert
+    assert wakes == .Some(1100) && early is .Nothing && said is .Say && again is .Nothing && s.wakes_at() is .None
+}
+
+test "a fast action says nothing" {
+    // Arrange
+    let s = Button {}
+    let _ = s.hear(.Wait, .On, 0)
+    let _ = s.hear(.Settle(false), .On, 900)
+    // Act
+    let done = s.hear(.Tick, .On, 1000)
+    // Assert
+    assert done is .Nothing && s.wakes_at() is .None
+}
+
+priv struct ButtonApp { button: Button = Button {}, off: ButtonOff = .On, runs: u64 = 0, after: u64 = 0 }
+
+impl ui.App<ButtonEvent> for ButtonApp {
+    fn draw(a: Self, mut v: ui.View<ButtonEvent>) {
+        v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.rect("save", ui.Box { w: .Fixed(100.0), h: .Fixed(30.0) })
+            on_button(mut v, a.off, "Save", if a.button.is_busy() { "Saving" } else { "" }) { e => e }
+            v.button("after", "After", .Tick)
+        }
+    }
+
+    fn on(mut a: Self, e: ButtonEvent, mut cmds: ui.Cmds<ButtonEvent>) {
+        if e is .Tick { a.after += 1 }
+        if a.button.hear(e, a.off, 0) is .Run {
+            a.runs += 1
+            cmds.send(.Wait)
+        }
+    }
+}
+
+test "in the scene, the pointer and the keys press a button one time while it works, and it keeps the focus" {
+    // Arrange
+    let d = hand_stage<ButtonApp, ButtonEvent>(ButtonApp {})
+    // Act
+    d.key(.Tab)
+    d.key(.Enter)
+    d.key(.Space)
+    d.down(20.0, 10.0)
+    d.up(20.0, 10.0)
+    let says = d.scene.a11y.speak(ui.key("root").child("save"))
+    d.put(.Activate { id: ui.key("root").child("save") })
+    // Assert
+    assert d.app.runs == 1 && d.app.after == 0 && says.contains("Save") && says.contains("Saving")
+}
+
+test "in the scene, a button that is off goes out of the order of Tab, or keeps the focus and does nothing" {
+    // Arrange
+    let off = hand_stage<ButtonApp, ButtonEvent>(ButtonApp { off: .Off })
+    let held = hand_stage<ButtonApp, ButtonEvent>(ButtonApp { off: .WithFocus })
+    // Act
+    off.key(.Tab)
+    off.key(.Enter)
+    held.key(.Tab)
+    held.key(.Enter)
+    let first = held.app.after
+    held.key(.Tab)
+    held.key(.Enter)
+    // Assert
+    assert off.app.after == 1 && off.app.runs == 0 && first == 0 && held.app.after == 1 && held.app.runs == 0
+}
+
+// Every order of the events of a button
+
+@derive(Eq, std.Hash, std.Show)
+priv struct ButtonWorld { button: Button, running: u64, says: u64, turns: u64 }
+
+priv struct ButtonModel { ignore_busy: bool = false }
+
+impl verify.Named<ButtonEvent> for ButtonModel { fn action_name(_m: Self, e: ButtonEvent) -> str { std.text.show(e) } }
+
+impl verify.Model<ButtonWorld, ButtonEvent> for ButtonModel {
+    fn init(_m: Self, mut out: Vec<ButtonWorld>) { out.push(ButtonWorld { button: Button {}, running: 0, says: 0, turns: 8 }) }
+
+    fn actions(_m: Self, w: ButtonWorld, mut out: Vec<ButtonEvent>) {
+        if w.turns == 0 { return }
+        out.push(.Press)
+        out.push(.Tick)
+        if w.running > 0 { for failed in [true, false] { out.push(.Settle(failed)) } }
+    }
+
+    fn step(m: Self, old: ButtonWorld, e: ButtonEvent) -> Option<ButtonWorld> {
+        let w = old.clone()
+        w.turns -= 1
+        // One turn is 600 ms.
+        let now = (8 - w.turns) * 600
+        if e is .Settle(_) { w.running -= 1 }
+        if e is .Press && m.ignore_busy { w.button.since_ms = .None }
+        match w.button.hear(e, .On, now) {
+            .Run => {
+                w.running += 1
+                w.says = 0
+                let _ = w.button.hear(.Wait, .On, now)
+            }
+            .Say => w.says += 1
+            .Nothing => {}
+        }
+        .Some(w)
+    }
+
+    fn check(_m: Self, w: ButtonWorld, mut out: Vec<verify.FailureId>) {
+        must(w.running <= 1, "one_action_runs_at_a_time", mut out)
+        must(w.button.is_busy() == (w.running == 1), "the_button_is_busy_while_its_action_runs", mut out)
+        must(w.says <= 1, "an_action_is_said_one_time", mut out)
+        must(!(w.button.is_busy() && w.button.failed), "a_new_action_has_no_old_error", mut out)
+    }
+}
+
+test "model: a button runs one action at a time" {
+    let space = verify.spec<ButtonModel, ButtonWorld, ButtonEvent>(ButtonModel {}).explore(.{ name: "button", deadlock: false })
+    assert space.states_len() > 60
+}
+
+test "model: the check finds a button that does not look at its action" {
+    let proof = verify.spec<ButtonModel, ButtonWorld, ButtonEvent>(ButtonModel { ignore_busy: true }).try_explore(.{ name: "button", deadlock: false }).verdict
+    verify.breaks("busy_is_ignored", proof, op: .Some("state")).assert_caught()
+}
