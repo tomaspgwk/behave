@@ -102,23 +102,27 @@ pub fn roving_key(key: ui.KeyIn, mods: ui.Mods, rule: RovingRule) -> Option<Rovi
 /// of that node. The entries MUST NOT have a click of their own. Enter and Space press the entry
 /// with the stop.
 pub fn on_roving<Msg>(mut v: ui.View<Msg>, s: Roving, entries: [Entry], preferred: Option<u64>, rule: RovingRule, at: |f32, f32| -> Option<u64>, send: |RovingEvent| -> Msg) {
-    v.on_input({ move e =>
-        match e.kind {
-            .Down { button: .Left, .. } => if at(e.x, e.y) is .Some(i) { .Send(send(.Focus(i))) } else { .Pass }
-            .Up { button: .Left } => {
-                let i = at(e.x, e.y)
-                if i is .Some(i) && s.at == .Some(i) { .Send(send(.Press(i))) } else { .Pass }
-            }
-            .Key { key, .. } => {
-                if roving_key(key, e.mods, rule) is .Some(step) { return .Send(send(.Go(step))) }
-                let plain = e.mods == (ui.Mods {})
-                if plain && key is .Enter | .Space { if s.stop(entries, preferred, rule) is .Some(i) { return .Send(send(.Press(i))) } }
-                .Pass
-            }
-            .Blur => .Send(send(.Leave))
-            _ => .Pass
+    v.on_input({ move e => if roving_input(e, s, entries, preferred, rule, at) is .Some(event) { .Send(send(event)) } else { .Pass } })
+}
+
+/// The event of an input on the node of a group. A component that joins a group with other keys calls
+/// it from its own handler.
+pub fn roving_input(e: ui.InputEvent, s: Roving, entries: [Entry], preferred: Option<u64>, rule: RovingRule, at: |f32, f32| -> Option<u64>) -> Option<RovingEvent> {
+    match e.kind {
+        .Down { button: .Left, .. } => if at(e.x, e.y) is .Some(i) { .Some(.Focus(i)) } else { .None }
+        .Up { button: .Left } => {
+            let i = at(e.x, e.y)
+            if i is .Some(i) && s.at == .Some(i) { .Some(.Press(i)) } else { .None }
         }
-    })
+        .Key { key, .. } => {
+            if roving_key(key, e.mods, rule) is .Some(step) { return .Some(.Go(step)) }
+            let plain = e.mods == (ui.Mods {})
+            if plain && key is .Enter | .Space { if s.stop(entries, preferred, rule) is .Some(i) { return .Some(.Press(i)) } }
+            .None
+        }
+        .Blur => .Some(.Leave)
+        _ => .None
+    }
 }
 
 /// The same step for `n` places of which only some are `open`.
