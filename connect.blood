@@ -1,0 +1,135 @@
+/// A line that the user draws from one port to another one: the nodes of an editor, the steps of a
+/// flow. The ports are places in a list, and their areas are in the points of the surface node.
+namespace behave
+
+@derive(Eq, std.Show, Copy)
+pub struct Connect {
+    pub held: Option<ConnectHold> = .None
+    /// The last thing that the line did, for a screen reader.
+    pub note: Option<ConnectNote> = .None
+}
+
+@derive(Eq, std.Show, Copy)
+pub struct ConnectHold {
+    pub from: u64
+    /// The port that gets the line if the user leaves it now.
+    pub to: Option<u64> = .None
+    /// The free end of the line.
+    pub at: Spot
+    pub keys: bool = false
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum ConnectNote { Start { from: u64 }, Target { from: u64, to: u64 }, Connect { from: u64, to: u64 }, Cancel { from: u64 } }
+
+/// What a port is while the user draws a line.
+@derive(Eq, std.Show, Copy)
+pub enum ConnectRole { Source, Target, Candidate }
+
+@derive(Eq, std.Show, Copy)
+pub enum ConnectEvent {
+    Press { from: u64, at: Spot }
+    Pull { at: Spot }
+    /// The end of a press, or Enter.
+    Drop
+    Cancel
+    /// The keyboard starts a line from a port.
+    Start { from: u64 }
+    /// The keyboard goes to the nearest port that can take the line.
+    Go { way: SpatialWay }
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum ConnectDone { Nothing, Connect { from: u64, to: u64 } }
+
+/// How near a port the hand must be to give it the line, in points.
+pub const CONNECT_REACH: f32 = 28.0
+
+/// Applies an event. `can` says if a port can have a line to another one.
+pub fn Connect.hear(mut s: Connect, event: ConnectEvent, ports: [Area], can: |u64, u64| -> bool) -> ConnectDone {
+    match event {
+        .Press { from, at } => s.held = .Some(ConnectHold { from, at })
+        .Pull(at) => {
+            let .Some(h) = s.held else { return .Nothing }
+            if h.keys { return .Nothing }
+            let best: Option<(u64, f32)> = .None
+            for i in 0..ports.len() {
+                let far = ports[i].middle().minus(at).far()
+                let nearer = if best is .Some(b) { far < b.1 } else { far <= CONNECT_REACH }
+                if nearer && i != h.from && can(h.from, i) { best = .Some((i, far)) }
+            }
+            s.held = .Some(if best is .Some(b) { ConnectHold { to: .Some(b.0), at: ports[b.0].middle(), ..h } } else { ConnectHold { to: .None, at, ..h } })
+        }
+        .Drop => {
+            let .Some(h) = s.held else { return .Nothing }
+            let .Some(to) = h.to else {
+                // Enter without a port waits for one.
+                if !h.keys { s.held = .None }
+                return .Nothing
+            }
+            s.held = .None
+            s.note = .Some(.Connect { from: h.from, to })
+            return .Connect { from: h.from, to }
+        }
+        .Cancel => {
+            if s.held is .Some(h) { if h.keys { s.note = .Some(.Cancel(h.from)) } }
+            s.held = .None
+        }
+        .Start(from) => {
+            if s.held is .Some(_) || from >= ports.len() { return .Nothing }
+            let some = false
+            for i in 0..ports.len() { if i != from && can(from, i) { some = true } }
+            if !some { return .Nothing }
+            s.held = .Some(ConnectHold { from, at: ports[from].middle(), keys: true })
+            s.note = .Some(.Start(from))
+        }
+        .Go(way) => {
+            let .Some(h) = s.held else { return .Nothing }
+            if !h.keys { return .Nothing }
+            let start = h.to ?? h.from
+            if nearest(ports[start], ports, way, { i => i != start && i != h.from && can(h.from, i) }) is .Some(to) {
+                s.held = .Some(ConnectHold { to: .Some(to), at: ports[to].middle(), ..h })
+                s.note = .Some(.Target { from: h.from, to })
+            }
+        }
+    }
+    .Nothing
+}
+
+/// What the port `port` is for the line of the hand. Nothing: it has no part in it.
+pub fn Connect.role(s: Connect, port: u64, can: |u64, u64| -> bool) -> Option<ConnectRole> {
+    let .Some(h) = s.held else { return .None }
+    if port == h.from { .Some(.Source) } else if h.to == .Some(port) { .Some(.Target) } else if can(h.from, port) { .Some(.Candidate) } else { .None }
+}
+
+/// Puts the behavior on the node just closed, which is the port `port`. `area` is where it is in the
+/// surface. Space or Enter starts a line, the arrows select a port, Space or Enter connects it, and
+/// Escape or a lost focus lets it go. `said` is the text of `Connect.note`.
+pub fn on_port<Msg>(mut v: ui.View<Msg>, s: Connect, port: u64, area: Area, name: str, said: str, send: |ConnectEvent| -> Msg) {
+    let (held, keys) = if s.held is .Some(h) { (h.from == port, h.keys) } else { (false, false) }
+    v.on_input({ move e =>
+        let at = Spot { x: area.x + e.x, y: area.y + e.y }
+        match e.kind {
+            .Down { button: .Left, .. } => .Send(send(.Press { from: port, at }))
+            .Move => if held && !keys { .Send(send(.Pull(at))) } else { .Pass }
+            .Up { .. } => if held && !keys { .Send(send(.Drop)) } else { .Pass }
+            .Cancel | .Blur => if held { .Send(send(.Cancel)) } else { .Pass }
+            .Key { key, repeat } => {
+                if held && key is .Escape { return .Send(send(.Cancel)) }
+                if has_command(e.mods) || key is .Tab { return .Pass }
+                if !held { return if is_press_key(key) && !repeat { .Send(send(.Start(port))) } else { .Pass } }
+                match key {
+                    .Up => .Send(send(.Go(.Up)))
+                    .Down => .Send(send(.Go(.Down)))
+                    .Left => .Send(send(.Go(.Left)))
+                    .Right => .Send(send(.Go(.Right)))
+                    .Space | .Enter => if repeat || !keys { .Take } else { .Send(send(.Drop)) }
+                    _ => .Take
+                }
+            }
+            _ => .Pass
+        }
+    })
+    v.describe_label(name)
+    v.describe(0, said)
+}
