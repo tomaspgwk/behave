@@ -1,0 +1,317 @@
+/// A text field that suggests entries. The value is the text, which can be any text.
+namespace behave
+
+@derive(Eq, std.Show, Copy)
+pub struct AutocompleteRule {
+    pub filter: Option<MatchMode> = .Some(.Contains)
+    /// The first match gets the highlight while the user writes.
+    pub auto: bool = true
+    /// The field gets the rest of the first entry that starts with the text, selected after the
+    /// caret, and the arrows fill in the entry with the highlight. It needs a `ui.TextField`.
+    pub inline: bool = false
+    /// The list opens when the field gets the focus.
+    pub on_focus: bool = false
+    /// The choice of an entry also sends the text.
+    pub submits: bool = false
+    pub loops: bool = true
+    pub mac: bool = false
+    pub off: bool = false
+    pub read_only: bool = false
+    /// Without it, the Escape and a press out do not close the list.
+    pub closable: bool = true
+}
+
+@derive(Eq, std.Show)
+pub struct Autocomplete {
+    pub popup: Popup = Popup {}
+    pub nav: ListNav = ListNav {}
+    /// What the list searches: the text, without the part that an entry filled in.
+    pub query: str = ""
+    pub by_hand: bool = false
+    /// The last text of this state. Another one comes from outside, and the list searches it.
+    priv seen: str = ""
+    /// The focus that comes back to the field does not open the list.
+    priv comes_back: bool = false
+}
+
+@derive(Eq, std.Show)
+pub enum AutocompleteEvent {
+    /// The user changed the text. `grows` says that letters came in and the caret is at the end.
+    Write { text: str, grows: bool }
+    Focus { area: Area }
+    Blur
+    /// A press on the field that already has the focus.
+    Press
+    /// The button beside the field.
+    Toggle
+    Open { start: ListStart }
+    List { event: ListEvent }
+    /// The hand goes down on the list, on an entry or on none.
+    Touch { at: Option<u64> }
+    /// The caret goes to the end, which accepts the text that an entry filled in.
+    Accept
+    Clear
+    Close { why: PopupWhy }
+    /// The entries or their status changed.
+    Refresh
+    /// It is time to do what waits: see `Autocomplete.wakes_at`.
+    Tick
+}
+
+/// A new text of the field, and what is selected in it. Without a selection, the caret stays.
+@derive(Eq, std.Show)
+pub struct AutocompleteText { pub text: str, pub select: Option<TextRange> = .None }
+
+/// What the application must do after an event.
+@derive(Eq, std.Show)
+pub struct AutocompleteDone {
+    pub text: Option<AutocompleteText> = .None
+    /// The user selected this entry, which can have the same text as another one.
+    pub picked: Option<u64> = .None
+    /// The user sends this text.
+    pub submit: Option<str> = .None
+    pub popup: PopupDone = .Nothing
+    /// Put this entry in view.
+    pub show: Option<u64> = .None
+    /// What the list searches changed.
+    pub query: Option<str> = .None
+    /// The highlight is on the last entry: it is time to load more of them.
+    pub last: bool = false
+    /// Give the focus to the field.
+    pub focus: bool = false
+}
+
+/// Applies an event. `text` is the present text of the field, before a `Write`.
+pub fn Autocomplete.hear(mut s: Autocomplete, event: AutocompleteEvent, l: ListSource, text: str, rule: AutocompleteRule, now_ms: u64) -> AutocompleteDone {
+    if rule.off { return AutocompleteDone {} }
+    let was = s.query.clone()
+    let outside: Option<u64> = .None
+    if text != s.seen {
+        s.seen = text.clone()
+        s.query = text.clone()
+        s.by_hand = false
+        if s.popup.open { outside = s.settle(l, rule, true) }
+    }
+    let done = s.apply(event, l, text, rule, now_ms)
+    if done.show is .None { done.show = outside }
+    if done.text is .Some(t) { s.seen = t.text.clone() }
+    if done.focus { s.comes_back = true }
+    if s.query != was { done.query = .Some(s.query.clone()) }
+    done
+}
+
+/// The places to draw, in their order.
+pub fn Autocomplete.shown(s: Autocomplete, l: ListSource, rule: AutocompleteRule) -> Vec<u64> { l.find(s.query, s.query.is_empty(), rule.filter) }
+
+pub fn Autocomplete.wakes_at(s: Autocomplete) -> Option<u64> { s.popup.wakes_at() }
+
+/// Follows the entries after the list changes. `place` says where an entry is now.
+pub fn Autocomplete.relist(mut s: Autocomplete, place: |u64| -> Option<u64>) { s.nav.relist(place) }
+
+/// Applies an edit of the user to the field, and answers with its event when the text changes.
+pub fn autocomplete_edit(mut f: ui.TextField, change: ui.FieldChange) -> Option<AutocompleteEvent> {
+    let adds = change.operation is .Type | .Commit | .Paste
+    if !(f.apply_change(change) is .Changed) { return .None }
+    let end = f.value.len()
+    .Some(.Write { text: f.value.clone(), grows: adds && f.selection.caret == end && f.selection.anchor == end })
+}
+
+/// Puts the text in the field, as one step of its undo.
+pub fn AutocompleteText.put(t: AutocompleteText, mut f: ui.TextField) {
+    if f.value != t.text {
+        f.select_all()
+        let _ = if t.text.is_empty() { f.cut() } else { f.paste(t.text) }
+    }
+    if t.select is .Some(r) { f.select(r.start, r.end) }
+}
+
+/// Puts the keys and the focus on the text field just closed. `text` is the text of the field.
+pub fn on_autocomplete_field<Msg: std.Storable>(mut v: ui.View<Msg>, s: Autocomplete, text: str, rule: AutocompleteRule, send: |move AutocompleteEvent| -> Msg) {
+    if rule.off { return }
+    let filled = rule.inline && text != s.query
+    v.on_input_masked(ui.InputMask.keys().union(ui.InputMask.focus_change()), { move e =>
+        match e.kind {
+            .Focus => .Send(send(.Focus(area_of(e.rect))))
+            .Blur => .Send(send(.Blur))
+            .Key { key, .. } => if s.key(key, e.mods, filled, rule) is .Some(event) { .Send(send(event.clone())) } else { .Pass }
+            _ => .Pass
+        }
+    })
+}
+
+/// Puts the list on the node just closed. A press on it gives the focus back to the field.
+pub fn on_autocomplete_list<Msg: std.Storable>(mut v: ui.View<Msg>, s: Autocomplete, rule: AutocompleteRule, at: |f32, f32| -> Option<u64>, send: |move AutocompleteEvent| -> Msg) {
+    v.on_input_masked(ui.InputMask.pointer(), { move e =>
+        if e.kind is .Down { button: .Left, .. } { return .Send(send(.Touch(at(e.x, e.y)))) }
+        if list_event(e, s.nav, rule.list(), at) is .Some(event) { .Send(send(.List(event.clone()))) } else { .Pass }
+    })
+}
+
+priv fn Autocomplete.apply(mut s: Autocomplete, event: AutocompleteEvent, l: ListSource, text: str, rule: AutocompleteRule, now_ms: u64) -> AutocompleteDone {
+    match event {
+        .Focus(area) => {
+            s.popup.field_focus(true, area, rule.popup(), now_ms)
+            let back = std.mem.replace(mut s.comes_back, false)
+            if rule.on_focus && !back { s.open(.Plain, l, rule, now_ms) } else { AutocompleteDone {} }
+        }
+        .Blur => {
+            s.popup.field_focus(false, Area {}, rule.popup(), now_ms)
+            AutocompleteDone {}
+        }
+        .Tick => s.after(s.popup.hear(.Tick, rule.popup(), now_ms))
+        .Refresh => AutocompleteDone { show: if s.popup.open { s.settle(l, rule, false) } else { .None } }
+        .Close(why) => {
+            let done = s.after(s.popup.hear(.Close(why), rule.popup(), now_ms))
+            if why is .Escape && !(done.popup is .Nothing) && text != s.query { done.text = .Some(autocomplete_ends(s.query)) }
+            done
+        }
+        _ if rule.read_only => AutocompleteDone {}
+        .Write { text: next, grows } => s.write(next, grows, l, text, rule, now_ms)
+        .Press => if rule.on_focus { s.open(.Plain, l, rule, now_ms) } else { AutocompleteDone {} }
+        .Toggle => {
+            let done = if s.popup.open { s.after(s.popup.hear(.Close(.Control), rule.popup(), now_ms)) } else { s.open(.Plain, l, rule, now_ms) }
+            done.focus = true
+            done
+        }
+        .Open(start) => s.open(start, l, rule, now_ms)
+        .Touch(at) => {
+            if !s.popup.open { return AutocompleteDone {} }
+            if at is .Some(_) { let _ = s.nav.hear(.Point(at), l.entries, s.shown(l, rule), [], rule.list(), now_ms) }
+            AutocompleteDone { focus: true }
+        }
+        .Accept => {
+            if text == s.query { return AutocompleteDone {} }
+            s.query = text.clone()
+            s.by_hand = true
+            AutocompleteDone { text: .Some(autocomplete_ends(text)), show: s.settle(l, rule, true) }
+        }
+        .Clear => {
+            s.query = ""
+            s.by_hand = false
+            let done = AutocompleteDone { focus: true }
+            if !text.is_empty() { done.text = .Some(AutocompleteText { text: "" }) }
+            if s.popup.open { done.show = s.settle(l, rule, true) }
+            done
+        }
+        .List(e) => match e {
+            .Enter(_) => {
+                if s.popup.open && s.nav.at is .Some(at) { return s.pick(at, l, text, rule, now_ms) }
+                AutocompleteDone { submit: .Some(text.clone()), ..s.after(s.popup.hear(.Close(.Button), rule.popup(), now_ms)) }
+            }
+            _ if !s.popup.open => AutocompleteDone {}
+            .Press { at, .. } => AutocompleteDone { focus: true, ..s.pick(at, l, text, rule, now_ms) }
+            .Point(at) => if at is .Some(_) { s.moves(.Point(at), l, rule, now_ms) } else { AutocompleteDone {} }
+            .Go { step, .. } => {
+                let done = s.moves(.Go { step, mods: ui.Mods {} }, l, rule, now_ms)
+                if rule.inline && s.nav.at is .Some(at) { done.text = .Some(autocomplete_fill(l.entries[at].text, s.query)) }
+                done
+            }
+            _ => AutocompleteDone {}
+        }
+    }
+}
+
+priv fn Autocomplete.write(mut s: Autocomplete, next: str, grows: bool, l: ListSource, text: str, rule: AutocompleteRule, now_ms: u64) -> AutocompleteDone {
+    if next == text { return AutocompleteDone {} }
+    s.query = next.clone()
+    s.by_hand = true
+    s.comes_back = false
+    let done = AutocompleteDone { text: .Some(AutocompleteText { text: next.clone() }) }
+    if rule.inline && grows && s.completion(l, rule) is .Some(at) {
+        let rest = l.entries[at].text[autocomplete_start(l.entries[at].text, next) ?? 0..].clone()
+        if !rest.is_empty() { done.text = .Some(AutocompleteText { text: "$next$rest", select: .Some(TextRange { start: next.len(), end: next.len() + rest.len() }) }) }
+    }
+    if !s.popup.open { done.popup = s.popup.open_list(.Key, false, now_ms) }
+    done.show = s.settle(l, rule, true)
+    done
+}
+
+priv fn Autocomplete.open(mut s: Autocomplete, start: ListStart, l: ListSource, rule: AutocompleteRule, now_ms: u64) -> AutocompleteDone {
+    if s.popup.open || rule.read_only { return AutocompleteDone {} }
+    let done = AutocompleteDone { popup: s.popup.open_list(if start is .Plain { .Press } else { .Key }, false, now_ms) }
+    if start is .First && s.by_hand && !s.query.is_empty() { done.show = s.settle(l, rule, true) } else if !(start is .Plain) {
+        done.show = s.moves(.Go { step: if start is .Last { .Last } else { .First }, mods: ui.Mods {} }, l, rule, now_ms).show
+    }
+    done
+}
+
+priv fn Autocomplete.after(mut s: Autocomplete, popup: PopupDone) -> AutocompleteDone {
+    if popup is .Closed { .. } { s.nav.at = .None }
+    AutocompleteDone { popup }
+}
+
+/// Fills the field with an entry, and closes the list.
+priv fn Autocomplete.pick(mut s: Autocomplete, at: u64, l: ListSource, text: str, rule: AutocompleteRule, now_ms: u64) -> AutocompleteDone {
+    if at >= l.entries.len() || l.entries[at].off || rule.read_only { return AutocompleteDone {} }
+    let label = l.entries[at].text.clone()
+    s.query = label.clone()
+    s.by_hand = false
+    let done = s.after(s.popup.hear(.Close(.Button), rule.popup(), now_ms))
+    done.picked = .Some(at)
+    if label != text { done.text = .Some(autocomplete_ends(label)) }
+    if rule.submits { done.submit = .Some(label) }
+    done
+}
+
+priv fn Autocomplete.moves(mut s: Autocomplete, event: ListEvent, l: ListSource, rule: AutocompleteRule, now_ms: u64) -> AutocompleteDone {
+    let done = s.nav.hear(event, l.entries, s.shown(l, rule), [], rule.list(), now_ms)
+    AutocompleteDone { show: done.show, last: done.last }
+}
+
+/// A new text gives the highlight to its best match. Other changes of the list keep the one that
+/// there is, while its entry shows.
+priv fn Autocomplete.settle(mut s: Autocomplete, l: ListSource, rule: AutocompleteRule, fresh: bool) -> Option<u64> {
+    let shown = s.shown(l, rule)
+    let typing = rule.auto || rule.inline
+    let target: Option<Option<u64>> = if typing && s.by_hand && !s.query.is_empty() {
+        let on = [i for i in shown if !l.entries[i].off]
+        let best = if rule.inline { s.completion(l, rule) } else { l.named(s.query, on) }
+        .Some(if best is .Some(_) { best } else if on.is_empty() { .None } else { .Some(on[0]) })
+    } else if fresh && typing { .Some(.None) } else { .None }
+    let placed = ListPlaced {}
+    s.nav.settle(mut placed, target, shown, fresh)
+}
+
+/// The first entry that starts with the text, and is on.
+priv fn Autocomplete.completion(s: Autocomplete, l: ListSource, rule: AutocompleteRule) -> Option<u64> {
+    if std.text.trim_view(s.query).is_empty() { return .None }
+    for i in s.shown(l, rule) { if !l.entries[i].off && autocomplete_start(l.entries[i].text, s.query) is .Some(_) { return .Some(i) } }
+    .None
+}
+
+priv fn Autocomplete.key(s: Autocomplete, key: ui.KeyIn, mods: ui.Mods, filled: bool, rule: AutocompleteRule) -> Option<AutocompleteEvent> {
+    let open = s.popup.open
+    if mods.opt {
+        if key is .Down && !open { return .Some(.Open(.Plain)) }
+        return if key is .Up && open { .Some(.Close(.Control)) } else { .None }
+    }
+    if key is .Escape { return if open { .Some(.Close(.Escape)) } else { .None } }
+    if filled && key is .Right | .End && !mods.shift { return .Some(.Accept) }
+    let .Some(event) = list_key(key, mods, rule.list()) else { return .None }
+    if open || event is .Enter(_) { return .Some(.List(event.clone())) }
+    let .Go { step, .. } = event else { return .None }
+    if step is .Next { .Some(.Open(.First)) } else if step is .Back { .Some(.Open(.Last)) } else { .None }
+}
+
+priv fn AutocompleteRule.list(r: AutocompleteRule) -> ListRule { ListRule { keys: RovingRule { loops: r.loops, page: 10 }, select: SelectionRule { kind: .None }, field: true, mac: r.mac } }
+
+priv fn AutocompleteRule.popup(r: AutocompleteRule) -> PopupRules { PopupRules { focus_out: true, takes_focus: false, tab_closes: false, closable: r.closable, ..PopupKind.List.rules() } }
+
+/// A text with the caret at its end.
+priv fn autocomplete_ends(text: str) -> AutocompleteText { AutocompleteText { text: text.clone(), select: .Some(TextRange { start: text.len(), end: text.len() }) } }
+
+/// The text of an entry in the field, with the part that the user did not write selected.
+priv fn autocomplete_fill(label: str, query: str) -> AutocompleteText { AutocompleteText { text: label.clone(), select: .Some(TextRange { start: autocomplete_start(label, query) ?? label.len(), end: label.len() }) } }
+
+/// Where the rest of a text starts after `start`, without its case and its accents. Nothing when the
+/// text starts in another way.
+priv fn autocomplete_start(text: str, start: str) -> Option<u64> {
+    let needle = [fold_char(c) for c in std.text.chars(start)]
+    let n = 0u64
+    for (i, c) in std.text.char_indices(text) {
+        if n == needle.len() { return .Some(i) }
+        if fold_char(c) != needle[n] { return .None }
+        n += 1
+    }
+    if n == needle.len() { .Some(text.len()) } else { .None }
+}
