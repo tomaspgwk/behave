@@ -1,0 +1,422 @@
+/// A panel that comes from an edge of the window and rests at some sizes. The hand pulls it, throws
+/// it, and closes it.
+namespace behave
+
+/// How a sheet moves. The default is the sheet of iOS.
+@derive(Eq, std.Show, Copy)
+pub struct SheetFeel {
+    /// The time of its spring, in seconds, and its bounce after a throw.
+    pub spring_s: f32 = 0.34
+    pub bounce: f32 = 0.12
+    pub snap: SnapRules = SnapRules { rate: 0.99, fling_min: 0.5 }
+    /// How far it goes past its largest size, and how easy that is. See `band`.
+    pub band_most: f32 = 24.0
+    pub band_give: f32 = 1.9
+    /// How far the hand goes before a press is a drag.
+    pub slop: f32 = 4.0
+}
+
+/// For a person who does not want motion.
+pub const SHEET_CALM: SheetFeel = SheetFeel { spring_s: 0.2, bounce: 0.0 }
+
+/// The sheet at this moment. Make it with `SheetBox.new`.
+@derive(Eq, std.Show)
+pub struct SheetBox {
+    /// The edge from which it comes: never `Start` or `End`.
+    pub side: PlaceSide = .Bottom
+    pub stops: Vec<SnapStop>
+    /// The size of all the panel.
+    pub content: f32
+    /// The hand can close it.
+    pub closable: bool = true
+    /// A pull on a list in the sheet makes the sheet larger before the list scrolls.
+    pub grows_first: bool = true
+    pub feel: SheetFeel = SheetFeel {}
+}
+
+/// What the list below the hand can do. `at_start`: it cannot scroll to the edge of the sheet.
+@derive(Eq, std.Show, Copy)
+pub struct SheetScroll { pub at_start: bool, pub at_end: bool }
+
+@derive(Eq, std.Show, Copy)
+pub enum SheetEvent {
+    /// The hand, at a point of the window.
+    Down { x: f32, y: f32 }
+    Move { x: f32, y: f32, scroll: Option<SheetScroll> }
+    Up
+    /// The system took the press.
+    Cancel
+    /// The application moves it, opens it, or refuses a close.
+    To { point: SnapPoint }
+    Close
+    /// A close that the rules refuse: the sheet moves a little and comes back.
+    Nudge
+    /// The size of the window or of the content changed. When its place is not in the list now, it
+    /// goes to `want`, or to the nearest one. `jump`: without a motion.
+    Fit { want: Option<SnapPoint>, jump: bool }
+    /// See `Sheet.wakes_at`.
+    Tick
+}
+
+@derive(Eq, std.Hash, std.Show, Copy)
+pub enum SheetWhy { Swipe, Fit, Code }
+
+/// What the application must do after an event.
+@derive(Eq, std.Show, Copy)
+pub struct SheetDone {
+    /// The sheet goes to rest at another place.
+    pub snapped: Option<SnapPoint> = .None
+    pub why: SheetWhy = .Code
+    /// The hand closed it: close its layer, or refuse with `To`.
+    pub swiped: bool = false
+    /// The hand tried to close a sheet that is not closable.
+    pub refused: bool = false
+    /// Scroll the list by this.
+    pub scroll: f32 = 0.0
+    /// The hand left the list with this speed, in points for each millisecond.
+    pub fling: f32 = 0.0
+    /// The sheet stopped. When `Sheet.at` is `None`, it is not on the screen.
+    pub rested: bool = false
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum SheetPhase {
+    Rest
+    /// The button is down, but the hand did not move enough.
+    Press { across: f32, along: f32 }
+    /// `pull` is the size without resistance when the hand was at `grip`.
+    Drag { grip: f32, pull: f32, last: f32, scrolls: bool, caught: Option<SheetCatch> }
+    /// The hand moves the list.
+    Scroll { last: f32 }
+    Settle { to: Option<u64>, way: SheetWay, at_ms: u64, end_ms: u64 }
+}
+
+/// A motion to `goal`. The speed is in points for each second.
+@derive(Eq, std.Show, Copy)
+pub struct SheetWay { pub from: f32, pub speed: f32, pub goal: f32, pub spring: motion.Spring }
+
+/// Where a sheet went when the hand stopped it.
+@derive(Eq, std.Show, Copy)
+pub struct SheetCatch { pub to: u64, pub across: f32, pub along: f32 }
+
+@derive(Eq, std.Show)
+pub struct Sheet {
+    /// How much of the panel is on the screen when nothing moves it. See `Sheet.size_at`.
+    pub size: f32 = 0.0
+    /// The place where it rested last. `None`: closed.
+    pub at: Option<u64> = .None
+    /// The same, as the application wrote it, or where it goes.
+    pub point: Option<SnapPoint> = .None
+    pub phase: SheetPhase = .Rest
+    pub hand: Velocity = Velocity {}
+}
+
+/// The speed with which a refused close starts.
+priv const NUDGE_SPEED: f32 = 1.0
+
+/// `space` is the size of the window from the edge, and `content` the one of the panel.
+pub fn SheetBox.new(points: [SnapPoint], side: PlaceSide, space: f32, content: f32) -> SheetBox {
+    let stops = snap_stops(points, space, content)
+    if stops.is_empty() { stops.push(SnapStop { size: content, point: .Content, all: [SnapPoint.Content] }) }
+    SheetBox { side, stops, content }
+}
+
+/// A sheet that is open from the start, at `point` or at its first place.
+pub fn Sheet.there(b: SheetBox, point: SnapPoint) -> Sheet {
+    let i = snap_find(b.stops, point) ?? 0
+    Sheet { size: b.stops[i].size, at: .Some(i), point: .Some(b.stops[i].point) }
+}
+
+pub fn Sheet.hear(mut s: Sheet, event: SheetEvent, b: SheetBox, now_ms: u64) -> SheetDone {
+    if b.stops.is_empty() { return SheetDone {} }
+    match event {
+        .Down { x, y } => {
+            let (across, along) = b.axis(x, y)
+            match s.phase {
+                .Rest => if s.at is .Some(_) { s.phase = .Press { across, along } }
+                .Settle { to, .. } => {
+                    // A sheet that closes does not stop for the hand.
+                    let .Some(i) = to else { return SheetDone {} }
+                    s.size = s.size_at(now_ms)
+                    s.phase = .Drag { grip: along, pull: b.pull_of(s.size), last: along, scrolls: false, caught: .Some(SheetCatch { to: i, across, along }) }
+                }
+                _ => return SheetDone {}
+            }
+            s.hand.clear()
+            s.hand.add(along, now_ms)
+            SheetDone {}
+        }
+        .Move { x, y, scroll } => {
+            let (across, along) = b.axis(x, y)
+            s.hand.add(along, now_ms)
+            s.pull(across, along, scroll, b)
+        }
+        .Up => s.drop(b, s.hand.now(now_ms), now_ms)
+        .Cancel => s.drop(b, 0.0, now_ms)
+        .To(point) => {
+            if s.phase is .Drag { .. } { return SheetDone {} }
+            let .Some(i) = snap_find(b.stops, point) else { return SheetDone {} }
+            s.settle(.Some(i), s.speed_at(now_ms), .Code, b, now_ms)
+        }
+        .Close => {
+            if s.closes() || (s.at is .None && s.phase is .Rest) { return SheetDone {} }
+            s.settle(.None, s.speed_at(now_ms), .Code, b, now_ms)
+        }
+        .Nudge => {
+            if !(s.phase is .Rest) || s.at is .None { return SheetDone {} }
+            s.settle(s.at, -NUDGE_SPEED, .Code, b, now_ms)
+        }
+        .Fit { want, jump } => s.fit(want, jump, b, now_ms)
+        .Tick => {
+            let .Settle { to, way, end_ms, .. } = s.phase else { return SheetDone {} }
+            if now_ms < end_ms { return SheetDone {} }
+            s.size = way.goal
+            s.at = to
+            s.phase = .Rest
+            if to is .None { s.point = .None }
+            SheetDone { rested: true }
+        }
+    }
+}
+
+/// How much of the panel is on the screen now. While `Sheet.moves`, draw each frame.
+pub fn Sheet.size_at(s: Sheet, now_ms: u64) -> f32 {
+    if s.phase is .Settle { way, at_ms, .. } { std.f32.max(way.pose(now_ms.saturating_sub(at_ms)).x, 0.0) } else { s.size }
+}
+
+pub fn Sheet.moves(s: Sheet) -> bool { s.phase is .Settle { .. } }
+
+/// Whether it goes to its edge. It is not in use then.
+pub fn Sheet.closes(s: Sheet) -> bool { s.phase is .Settle { to, .. } && to is .None }
+
+/// When the sheet stops.
+pub fn Sheet.wakes_at(s: Sheet) -> Option<u64> { if s.phase is .Settle { end_ms, .. } { .Some(end_ms) } else { .None } }
+
+/// Where the panel is when `size` of it is on the screen.
+pub fn SheetBox.area(b: SheetBox, size: f32, window: Area) -> Area {
+    match b.side {
+        .Top => Area { h: b.content, y: window.y + size - b.content, ..window }
+        .Left | .Start => Area { w: b.content, x: window.x + size - b.content, ..window }
+        .Right | .End => Area { w: b.content, x: window.x + window.w - size, ..window }
+        .Bottom => Area { h: b.content, y: window.y + window.h - size, ..window }
+    }
+}
+
+/// How dark the rest of the window is, from 0 to 1. It is clear up to the place `clear`, and dark at
+/// the next one.
+pub fn SheetBox.dim(b: SheetBox, size: f32, clear: Option<SnapPoint>) -> f32 {
+    let first: Option<u64> = if clear is .Some(p) { snap_find(b.stops, p) } else { .None }
+    let low = if first is .Some(i) { b.stops[i].size } else { 0.0 }
+    let next = if first is .Some(i) { i + 1 } else { 0 }
+    if next >= b.stops.len() { return if size > low { 1.0 } else { 0.0 } }
+    ui.clamp01((size - low) / (b.stops[next].size - low))
+}
+
+/// How near the sheet is to its largest size, from the place before it: from 0 to 1. The view below
+/// goes back with it.
+pub fn SheetBox.expand(b: SheetBox, size: f32) -> f32 {
+    let n = b.stops.len()
+    let low = if n > 1 { b.stops[n - 2].size } else { 0.0 }
+    if b.largest() <= low { return if size >= b.largest() { 1.0 } else { 0.0 } }
+    ui.clamp01((size - low) / (b.largest() - low))
+}
+
+/// Whether the window stays in use with the sheet at `point`, because it is not larger than `clear`.
+pub fn SheetBox.page_in_use(b: SheetBox, point: SnapPoint, clear: Option<SnapPoint>) -> bool {
+    let .Some(c) = clear else { return false }
+    snap_find(b.stops, point) is .Some(i) && snap_find(b.stops, c) is .Some(k) && i <= k
+}
+
+/// Whether a window opens as a sheet.
+@derive(Eq, std.Hash, std.Show, Copy)
+pub enum SheetWhen { Never, Always, Small }
+
+/// `Small` is for a narrow window that a finger uses.
+pub fn SheetWhen.now(w: SheetWhen, window_w: f32, touch: bool) -> bool { w is .Always || (w is .Small && touch && window_w <= 640.0) }
+
+/// Lets the hand pull the sheet from the open container, which is its panel or its handle. The
+/// buttons and the fields in it keep their presses. `scroll` is the list below the hand.
+pub fn on_sheet<Msg>(mut v: ui.View<Msg>, scroll: Option<SheetScroll>, send: |SheetEvent| -> Msg) {
+    v.on_drag(|e: ui.DragEvent| -> Option<Msg> {
+        .Some(send(match e.kind {
+            .Start => .Down { x: e.x, y: e.y }
+            .Move => .Move { x: e.x, y: e.y, scroll }
+            .End => .Up
+            .Cancel => .Cancel
+        }))
+    })
+}
+
+/// A move of the hand. Along the axis, more is nearer to the edge of the sheet.
+priv fn Sheet.pull(mut s: Sheet, across: f32, along: f32, scroll: Option<SheetScroll>, b: SheetBox) -> SheetDone {
+    match s.phase {
+        .Press { across: x, along: y } => {
+            let (dx, dy) = (across - x, along - y)
+            let slop = b.feel.slop
+            if std.f32.max(std.f32.abs(dx), std.f32.abs(dy)) < slop { return SheetDone {} }
+            if std.f32.abs(dx) > std.f32.abs(dy) {
+                s.phase = .Rest
+                return SheetDone {}
+            }
+            if scroll is .Some(c) && !b.takes(dy < 0.0, c.at_start, s.size >= b.largest() - 0.5) {
+                s.phase = .Scroll(along)
+                return SheetDone {}
+            }
+            // From where the hand passed the limit, thus the sheet is always the same behind it.
+            let grip = y + (if dy < 0.0 { -slop } else { slop })
+            s.phase = .Drag { grip, pull: s.size, last: along, scrolls: false, caught: .None }
+            s.size = b.shown(s.size + grip - along)
+            SheetDone {}
+        }
+        .Scroll(last) => {
+            s.phase = if along > last && scroll is .Some(c) && c.at_start { .Drag { grip: along, pull: s.size, last: along, scrolls: false, caught: .None } } else { .Scroll(along) }
+            SheetDone {}
+        }
+        .Drag { grip, pull, last, scrolls, caught } => {
+            let still: Option<SheetCatch> = if caught is .Some(c) && std.f32.max(std.f32.abs(across - c.across), std.f32.abs(along - c.along)) < b.feel.slop { caught } else { .None }
+            let up = last - along
+            // The list is at its start again, thus the sheet goes on from here.
+            let (from, base) = if scrolls { (last, s.size) } else { (grip, pull) }
+            let hand = base + from - along
+            if scroll is .Some(c) {
+                if scrolls && (if up > 0.0 { !c.at_end } else { !c.at_start }) {
+                    s.phase = .Drag { grip, pull, last: along, scrolls, caught: still }
+                    return SheetDone { scroll: up }
+                }
+                let most = b.largest()
+                if up > 0.0 && hand > most && s.size <= most && !c.at_end {
+                    s.size = most
+                    s.phase = .Drag { grip: along, pull: most, last: along, scrolls: true, caught: still }
+                    return SheetDone { scroll: hand - most }
+                }
+            }
+            s.size = b.shown(hand)
+            s.phase = .Drag { grip: from, pull: base, last: along, scrolls: false, caught: still }
+            SheetDone {}
+        }
+        _ => SheetDone {}
+    }
+}
+
+/// The hand left the sheet with `speed`, which is above zero to the edge.
+priv fn Sheet.drop(mut s: Sheet, b: SheetBox, speed: f32, now_ms: u64) -> SheetDone {
+    if s.phase is .Press { .. } | .Scroll(_) {
+        s.phase = .Rest
+        s.fix(b, now_ms)
+    }
+    let .Drag { grip, pull, last, scrolls, caught } = s.phase else { return SheetDone {} }
+    if caught is .Some(c) {
+        s.at = .Some(c.to)
+        return s.settle(.Some(c.to), 0.0, .Code, b, now_ms)
+    }
+    if scrolls {
+        let i = b.stops.len() - 1
+        let new = s.at != .Some(i)
+        s.at = .Some(i)
+        s.point = .Some(b.stops[i].point)
+        s.phase = .Rest
+        s.fix(b, now_ms)
+        return SheetDone { fling: -speed, snapped: if new { s.point } else { .None }, why: .Swipe }
+    }
+    let sizes: Vec<f32> = [0.0]
+    for p in b.stops { sizes.push(p.size) }
+    let own = -speed * b.slope(s.size)
+    let to = snap_to(sizes, s.size, own, b.feel.snap)
+    if b.closable {
+        let done = s.settle(if to == 0 { .None } else { .Some(to - 1) }, own, .Swipe, b, now_ms)
+        return SheetDone { swiped: to == 0, ..done }
+    }
+    // The resistance hides how far the hand went, thus the hand says if it wanted to close.
+    let refused = snap_to(sizes, pull + grip - last, -speed, b.feel.snap) == 0
+    let done = s.settle(.Some(if refused { 0 } else { to.saturating_sub(1) }), own, .Swipe, b, now_ms)
+    SheetDone { refused, ..done }
+}
+
+/// Goes to the size of its place, when the window changed below the hand.
+priv fn Sheet.fix(mut s: Sheet, b: SheetBox, now_ms: u64) {
+    let .Some(i) = s.at else { return }
+    if std.f32.abs(b.stops[std.num.min(i, b.stops.len() - 1)].size - s.size) >= 0.5 { let _ = s.settle(s.at, 0.0, .Fit, b, now_ms) }
+}
+
+priv fn Sheet.fit(mut s: Sheet, want: Option<SnapPoint>, jump: bool, b: SheetBox, now_ms: u64) -> SheetDone {
+    let .Some(point) = s.point else { return SheetDone {} }
+    if s.closes() { return SheetDone {} }
+    let kept = snap_find(b.stops, point)
+    let other: Option<u64> = if want is .Some(p) { snap_find(b.stops, p) } else { .None }
+    let i = kept ?? other ?? snap_near([p.size for p in b.stops], s.size_at(now_ms))
+    match s.phase {
+        // The hand has it. It finds its place after the hand leaves it.
+        .Drag { .. } | .Press { .. } | .Scroll(_) => {
+            s.at = .Some(i)
+            if kept is .Some(_) { return SheetDone {} }
+            s.point = .Some(b.stops[i].point)
+            return SheetDone { snapped: s.point, why: .Fit }
+        }
+        .Settle { .. } => {}
+        .Rest => {
+            s.size = std.f32.min(s.size, b.content)
+            if jump || std.f32.abs(b.stops[i].size - s.size) < 0.5 {
+                s.size = b.stops[i].size
+                s.at = .Some(i)
+                if kept is .Some(_) { return SheetDone {} }
+                s.point = .Some(b.stops[i].point)
+                return SheetDone { snapped: s.point, why: .Fit }
+            }
+        }
+    }
+    s.at = kept
+    s.settle(.Some(i), s.speed_at(now_ms), .Fit, b, now_ms)
+}
+
+/// Starts the motion to a place, from the present size and speed.
+priv fn Sheet.settle(mut s: Sheet, to: Option<u64>, speed: f32, why: SheetWhy, b: SheetBox, now_ms: u64) -> SheetDone {
+    let from = s.size_at(now_ms)
+    let to: Option<u64> = if to is .Some(i) { .Some(std.num.min(i, b.stops.len() - 1)) } else { .None }
+    let goal = if to is .Some(i) { b.stops[i].size } else { 0.0 }
+    let bounce = if std.f32.abs(speed) >= b.feel.snap.fling_min { b.feel.bounce } else { 0.0 }
+    let way = SheetWay { from, speed: speed * 1000.0, goal, spring: motion.Spring { duration: b.feel.spring_s, bounce } }
+    let long = std.f32.ceil(motion.settle_within(way.segment(), 0.5, 20.0) * 1000.0).to_u64()
+    s.size = from
+    s.phase = .Settle { to, way, at_ms: now_ms, end_ms: now_ms + long }
+    s.point = if to is .Some(i) { .Some(b.stops[i].point) } else { .None }
+    SheetDone { snapped: if to != s.at { s.point } else { .None }, why }
+}
+
+priv fn Sheet.speed_at(s: Sheet, now_ms: u64) -> f32 {
+    if s.phase is .Settle { way, at_ms, .. } { way.pose(now_ms.saturating_sub(at_ms)).v / 1000.0 } else { 0.0 }
+}
+
+priv fn SheetWay.segment(w: SheetWay) -> motion.Segment { motion.segment(w.spring, w.from, w.speed, w.goal) }
+
+priv fn SheetWay.pose(w: SheetWay, ms: u64) -> motion.Pose { motion.pose(w.segment(), ms.to_f32() / 1000.0) }
+
+/// The place across the sheet, and along it: more is nearer to its edge.
+priv fn SheetBox.axis(b: SheetBox, x: f32, y: f32) -> (f32, f32) {
+    match b.side { .Bottom => (x, y), .Top => (x, -y), .Right | .End => (y, x), .Left | .Start => (y, -x) }
+}
+
+/// Whether the sheet, and not the list, gets a move of the hand.
+priv fn SheetBox.takes(b: SheetBox, grows: bool, at_start: bool, largest: bool) -> bool { if grows { !largest && b.grows_first } else { at_start } }
+
+priv fn SheetBox.largest(b: SheetBox) -> f32 { b.stops[b.stops.len() - 1].size }
+
+/// The size on the screen for a hand at `pull`, with the resistance past the limits.
+priv fn SheetBox.shown(b: SheetBox, pull: f32) -> f32 {
+    let (least, most) = (b.stops[0].size, b.largest())
+    if pull > most { return most + band(pull - most, b.feel.band_most, b.feel.band_give) }
+    if b.closable { return std.f32.max(pull, 0.0) }
+    if pull < least { least - band(least - pull, b.feel.band_most, b.feel.band_give) } else { pull }
+}
+
+priv fn SheetBox.pull_of(b: SheetBox, size: f32) -> f32 {
+    let (least, most) = (b.stops[0].size, b.largest())
+    if size > most { return most + band_pull(size - most, b.feel.band_most, b.feel.band_give) }
+    if !b.closable && size < least { least - band_pull(least - size, b.feel.band_most, b.feel.band_give) } else { size }
+}
+
+/// How much slower than the hand the sheet goes at this size.
+priv fn SheetBox.slope(b: SheetBox, size: f32) -> f32 {
+    let (least, most) = (b.stops[0].size, b.largest())
+    let past = if size > most { size - most } else if !b.closable && size < least { least - size } else { 0.0 }
+    if past <= 0.0 { 1.0 } else { band_slope(band_pull(past, b.feel.band_most, b.feel.band_give), b.feel.band_most, b.feel.band_give) }
+}
