@@ -1,0 +1,171 @@
+/// A color that a person makes with an area of two channels, a line for each channel, numbers, a
+/// text and samples. The application keeps the color in the space of the rule, thus a hue stays
+/// when the color goes to grey and comes back. For the samples, use `on_roving` and send `Choose`.
+namespace behave
+
+@derive(Eq, std.Show)
+pub struct ColorPicker {
+    pub pad: Pad = Pad {}
+    pub line: Slider = Slider {}
+    /// The channel of the line that the person uses.
+    pub channel: Option<ColorChannel> = .None
+    /// The color before the hand or the keys changed it.
+    pub from: Option<Color> = .None
+    /// What the person types, until it is a color.
+    pub text: Option<str> = .None
+}
+
+@derive(Eq, std.Show, Copy)
+pub struct ColorRule {
+    pub edit: ColorEdit = .Hsv
+    /// The colors that the value can have. Nothing: all.
+    pub gamut: Option<ColorGamut> = .Some(.Srgb)
+    pub rtl: bool = false
+    pub access: ControlUse = .Change
+}
+
+@derive(Eq, std.Show)
+pub enum ColorEvent {
+    Area { x: ColorChannel, y: ColorChannel, event: PadEvent }
+    /// The key of an area came up, or the focus went away.
+    Rest
+    Line { channel: ColorChannel, event: SliderEvent }
+    /// A number that the person wrote for a channel.
+    Number { channel: ColorChannel, value: f64 }
+    /// A sample, or a color that the system took from the screen.
+    Choose { color: Color }
+    Type { text: str }
+    /// Enter, or the focus goes out of the text.
+    Commit
+    /// Escape: the text is again the one of the color.
+    Revert
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum ColorDone {
+    Nothing
+    /// The color of a drag or of a key that continues. It can be out of the gamut: `ColorRule.shown`
+    /// is what to draw and to write.
+    Set { color: Color }
+    /// The color at the end: the one to keep.
+    Keep { color: Color }
+}
+
+/// Applies an event. `color` MUST be in the space of the rule: `ColorRule.put` does it.
+pub fn ColorPicker.hear(mut s: ColorPicker, event: ColorEvent, color: Color, rule: ColorRule) -> ColorDone {
+    let change = rule.access is .Change
+    match event {
+        .Area { x, y, event } => {
+            if !change {
+                if s.pad.held { s.pad = Pad {} }
+                return s.settle(color, rule)
+            }
+            let (across, up) = (rule.edit.axis(x), rule.edit.axis(y))
+            let range = PadRange { x: across.pad(), y: up.pad() }
+            let value = Spot { x: across.read(color).to_f32(), y: up.read(color).to_f32() }
+            if s.from is .None && !(event is .Drop | .Pull(_)) { s.from = .Some(color) }
+            let to = match s.pad.hear(event, value, range) { .Nothing => return .Nothing, .Set(to) => to, .Keep(to) => to }
+            if event is .Drop { return s.settle(color, rule) }
+            .Set(up.put(across.put(color, round_to(to.x.to_f64(), 4)), round_to(to.y.to_f64(), 4)))
+        }
+        .Rest => if s.pad.held || s.line.is_busy() { .Nothing } else { s.settle(color, rule) }
+        .Line { channel, event } => {
+            if s.channel != .Some(channel) {
+                s.line = Slider {}
+                s.channel = .Some(channel)
+            }
+            let axis = rule.edit.axis(channel)
+            if change && s.from is .None && event is .Press { .. } | .Step(_) | .Page(_) { s.from = .Some(color) }
+            let was = s.line.is_busy()
+            let done = s.line.hear(event, [axis.read(color)], rule.line(axis, false))
+            if event is .Cancel && was && !s.line.is_busy() { return if std.mem.replace(mut s.from, .None) is .Some(from) && from != color { .Set(from) } else { .Nothing } }
+            if done is .Set(values) { return .Set(axis.put(color, values[0])) }
+            if was && !s.line.is_busy() { s.settle(color, rule) } else { .Nothing }
+        }
+        .Number { channel, value } => {
+            let axis = rule.edit.axis(channel)
+            if !change || !std.f64.is_finite(value) { return .Nothing }
+            let next = rule.line(axis, false).range.snap(value)
+            if next == axis.read(color) { .Nothing } else { .Keep(rule.shown(axis.put(color, next))) }
+        }
+        .Choose(chosen) => {
+            let next = rule.shown(rule.put(chosen))
+            if !change || next == color { .Nothing } else { .Keep(next) }
+        }
+        .Type(text) => {
+            if change { s.text = .Some(text.clone()) }
+            .Nothing
+        }
+        .Commit => {
+            let .Some(text) = std.mem.replace(mut s.text, .None) else { return .Nothing }
+            if parse_color(text) is .Some(typed) { s.hear(.Choose(typed), color, rule) } else { .Nothing }
+        }
+        .Revert => {
+            s.text = .None
+            .Nothing
+        }
+    }
+}
+
+/// A color in the space of the rule. Only Oklch can have more than sRGB.
+pub fn ColorRule.put(r: ColorRule, color: Color) -> Color { (if r.edit is .Oklch { color } else { color.fit(.Srgb) }).to(r.edit.space()) }
+
+/// The color in the gamut of the rule: the value to write, with `format_color` or `Color.hex`.
+pub fn ColorRule.shown(r: ColorRule, color: Color) -> Color { if r.gamut is .Some(gamut) && !color.is_in(gamut) { color.fit(gamut) } else { color } }
+
+/// The first of the samples that looks as the color, whatever its space is.
+pub fn ColorRule.sample(r: ColorRule, samples: [Color], color: Color) -> Option<u64> {
+    let now = r.shown(color)
+    for i in 0..samples.len() {
+        let one = r.shown(r.put(samples[i]))
+        if color_distance(one, now) < 0.002 && std.f64.abs(one.alpha - now.alpha) < 0.005 { return .Some(i) }
+    }
+    .None
+}
+
+/// Puts the behavior on the node just closed, which is the area of two channels: `y` grows to the
+/// top. The thumb is at `ColorAxis.read` of each one. `label` and `said` are for a screen reader.
+pub fn on_color_area<Msg: std.Storable>(mut v: ui.View<Msg>, s: ColorPicker, color: Color, rule: ColorRule, x: ColorChannel, y: ColorChannel, label: str, said: str, send: |move ColorEvent| -> Msg) {
+    let (held, rtl) = (s.pad.held, rule.rtl)
+    if !(rule.access is .Off) {
+        v.on_input({ move e =>
+            let event: Option<PadEvent> = match e.kind {
+                .Down { button: .Left, .. } => if rule.access is .Change { .Some(.Press(pad_spot(e, rtl))) } else { return .Take }
+                .Move => if held { .Some(.Pull(pad_spot(e, rtl))) } else { .None }
+                .Up { .. } | .Cancel => if held { .Some(.Drop) } else { .None }
+                .Key { key, .. } => {
+                    let does = pad_key(key, e.mods, rtl)
+                    if does is .Some(_) && !(rule.access is .Change) { return .Take }
+                    does
+                }
+                .KeyUp { .. } | .Blur => if s.from is .Some(_) && !held { return .Send(send(.Rest)) } else { .None }
+                _ => .None
+            }
+            if event is .Some(event) { .Send(send(.Area { x, y, event })) } else { .Pass }
+        })
+    }
+    let axis = rule.edit.axis(x)
+    v.describe_range(axis.read(color).to_f32(), 0.0, axis.max.to_f32(), false, true)
+    v.describe_label(label)
+    v.describe(match rule.access { .Change => 0, .Read => ui.READ_ONLY, .Off => ui.DISABLED }, said)
+}
+
+/// Puts the behavior on the node just closed, which is the line of a channel. `pad` and `size` are
+/// the ones of `on_slider`, and the thumb is at `ColorAxis.read` of its `max`.
+pub fn on_color_line<Msg: std.Storable>(mut v: ui.View<Msg>, s: ColorPicker, color: Color, rule: ColorRule, channel: ColorChannel, upright: bool, pad: f32, size: f32, label: str, said: str, send: |move ColorEvent| -> Msg) {
+    let axis = rule.edit.axis(channel)
+    let line = if s.channel == .Some(channel) { s.line.clone() } else { Slider {} }
+    on_slider(mut v, line, [axis.read(color)], rule.line(axis, upright), pad, size, label, said) { event => send(.Line { channel, event }) }
+}
+
+priv fn ColorRule.line(r: ColorRule, axis: ColorAxis, upright: bool) -> SliderRule {
+    SliderRule { range: NumberRange { min: 0.0, max: axis.max, step: axis.step }, page: .Some(axis.max / 10.0), upright, rtl: r.rtl, access: r.access }
+}
+
+priv fn ColorAxis.pad(a: ColorAxis) -> PadAxis { PadAxis { min: 0.0, max: a.max.to_f32(), step: a.step.to_f32() } }
+
+/// Ends a movement: the color goes into the gamut.
+priv fn ColorPicker.settle(mut s: ColorPicker, color: Color, rule: ColorRule) -> ColorDone {
+    let .Some(from) = std.mem.replace(mut s.from, .None) else { return .Nothing }
+    if from == color { .Nothing } else { .Keep(rule.shown(color)) }
+}
