@@ -213,7 +213,7 @@ priv fn Layers.find(s: Layers, id: str) -> Option<u64> {
 
 priv fn Layers.press(s: Layers, x: f32, y: f32) -> LayersDone {
     let done = LayersDone {}
-    for l in s.open { if l.persistent && l.leaving is .None && l.area.holds(x, y) { return done } }
+    for l in s.open { if l.persistent && l.leaving is .None && l.area.is_under(x, y) { return done } }
     for k in 0..s.open.len() {
         let l = s.open[s.open.len() - 1 - k]
         if l.persistent { continue }
@@ -224,7 +224,7 @@ priv fn Layers.press(s: Layers, x: f32, y: f32) -> LayersDone {
             if by_press { done.taken = true }
             break
         }
-        if inside && l.passive && !l.area.holds(x, y) { continue }
+        if inside && l.passive && !l.area.is_under(x, y) { continue }
         if inside || (l.shield && done.taken) { break }
         if !(l.modal is .None) { done.taken = true }
         done.close.push(l.id.clone())
@@ -237,9 +237,9 @@ priv fn Layers.press(s: Layers, x: f32, y: f32) -> LayersDone {
 priv fn Layers.holds(s: Layers, id: str, x: f32, y: f32) -> bool {
     for l in s.open {
         let counts = l.id == id || l.leaving is .None
-        if counts && s.under(l.id, id) && (l.area.holds(x, y) || l.control.holds(x, y)) { return true }
+        if counts && s.under(l.id, id) && (l.area.is_under(x, y) || l.control.is_under(x, y)) { return true }
     }
     false
 }
 
-priv fn Area.holds(a: Area, x: f32, y: f32) -> bool { a.w > 0.0 && a.h > 0.0 && x >= a.x && x <= a.x + a.w && y >= a.y && y <= a.y + a.h }
+priv fn Area.is_under(a: Area, x: f32, y: f32) -> bool { a.w > 0.0 && a.h > 0.0 && a.holds(Spot { x, y }) }

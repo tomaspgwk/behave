@@ -13,7 +13,15 @@
 - The value belongs to the application. A behavior does not keep a copy of it: it gets it as a parameter and answers with the new one.
 - A composite (list, menu, tabs, tree, grid) is one stop of `Tab`. Its state has the active entry, and the node with the focus gets the keys.
 - The entries of a list are `[Entry]` (`entry.blood`). Do not write a second type for the same thing.
+- A composite is one node with `on_x`. A function of the application, `at: |x, y| -> Option<u64>`, says which entry is at a place of it. The entries have no `on_click`. `ui` keeps only the first `on_input` of a node: to join two behaviors on one node, call their key functions (`list_key`, `roving_key`) from one handler.
+- `priv` is private to the namespace, not to the file. The name of a private helper starts with the name of its file. A helper for the scenes of the tests is in `lists_stage_tests.blood`.
 - A function takes `rtl: bool` when left and right change with the direction of the text.
+
+## Components
+
+- A component (select, dialog, calendar) joins the parts of the base and adds only its own rules. It does not repeat what the base does. When a part of the base has a defect, correct it there, with a test.
+- The state of a component contains the states of its parts, and one event wraps theirs. The application sends one message type for each component.
+- The drawing function of a component, when there is one, takes the look as styles or as closures (`@inline`), and gives only the structure: nodes, order, layers, description.
 
 ## Port
 
