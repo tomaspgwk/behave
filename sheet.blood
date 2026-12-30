@@ -375,7 +375,7 @@ priv fn Sheet.settle(mut s: Sheet, to: Option<u64>, speed: f32, why: SheetWhy, b
     let goal = if to is .Some(i) { b.stops[i].size } else { 0.0 }
     let bounce = if std.f32.abs(speed) >= b.feel.snap.fling_min { b.feel.bounce } else { 0.0 }
     let way = SheetWay { from, speed: speed * 1000.0, goal, spring: motion.Spring { duration: b.feel.spring_s, bounce } }
-    let long = std.f32.ceil(motion.settle_within(way.segment(), 0.5, 20.0) * 1000.0).to_u64()
+    let long = way.long_ms()
     s.size = from
     s.phase = .Settle { to, way, at_ms: now_ms, end_ms: now_ms + long }
     s.point = if to is .Some(i) { .Some(b.stops[i].point) } else { .None }
@@ -388,7 +388,10 @@ priv fn Sheet.speed_at(s: Sheet, now_ms: u64) -> f32 {
 
 priv fn SheetWay.segment(w: SheetWay) -> motion.Segment { motion.segment(w.spring, w.from, w.speed, w.goal) }
 
-priv fn SheetWay.pose(w: SheetWay, ms: u64) -> motion.Pose { motion.pose(w.segment(), ms.to_f32() / 1000.0) }
+/// How long it moves, in milliseconds.
+fn SheetWay.long_ms(w: SheetWay) -> u64 { std.f32.ceil(motion.settle_within(w.segment(), 0.5, 20.0) * 1000.0).to_u64() }
+
+fn SheetWay.pose(w: SheetWay, ms: u64) -> motion.Pose { motion.pose(w.segment(), ms.to_f32() / 1000.0) }
 
 /// The place across the sheet, and along it: more is nearer to its edge.
 priv fn SheetBox.axis(b: SheetBox, x: f32, y: f32) -> (f32, f32) {
