@@ -1,0 +1,83 @@
+/// The places where a thing that the hand leaves comes to rest.
+namespace behave
+
+/// A size as the application writes it.
+@derive(Eq, std.Show, Copy)
+pub enum SnapPoint {
+    /// A part of the space, from 0 to 1.
+    Part { of: f32 }
+    Points { size: f32 }
+    /// The size of the thing itself. No place is larger.
+    Content
+}
+
+/// A place in points. `all` has each point that is less than one point away.
+@derive(Eq, std.Show)
+pub struct SnapStop { pub size: f32, pub point: SnapPoint, pub all: Vec<SnapPoint> }
+
+@derive(Eq, std.Show, Copy)
+pub struct SnapRules {
+    /// The part of the speed that stays after each millisecond. See `thrown`.
+    pub rate: f32
+    /// Below this speed the nearest place wins.
+    pub fling_min: f32
+    /// A fast throw can go past a place.
+    pub skips: bool = true
+}
+
+/// The places from the smallest to the largest. `space` is all the space, and `content` is the size
+/// of the thing. Of two places together, the last one in the list gives the name.
+pub fn snap_stops(points: [SnapPoint], space: f32, content: f32) -> Vec<SnapStop> {
+    let sorted: Vec<(f32, u64)> = []
+    for i in 0..points.len() {
+        let size = match points[i] { .Part(of) => of * space, .Points(size) => size, .Content => content }
+        if std.f32.min(size, content) > 0.0 { sorted.push((std.f32.min(size, content), i)) }
+    }
+    sorted.sort_by({ (a: (f32, u64), b: (f32, u64)) -> std.Ordering => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { a.1.cmp(b.1) } })
+    let stops: Vec<SnapStop> = []
+    let named = 0u64
+    for (size, i) in sorted {
+        let n = stops.len()
+        if n > 0 && size - stops[n - 1].size < 1.0 {
+            stops[n - 1].all.push(points[i])
+            stops[n - 1].size = size
+            if i > named {
+                stops[n - 1].point = points[i]
+                named = i
+            }
+            continue
+        }
+        named = i
+        stops.push(SnapStop { size, point: points[i], all: [points[i]] })
+    }
+    stops
+}
+
+/// The place that has this point.
+pub fn snap_find(stops: [SnapStop], point: SnapPoint) -> Option<u64> {
+    for i in 0..stops.len() { if stops[i].all.contains(point) { return .Some(i) } }
+    .None
+}
+
+/// The place nearest to `at`. The smaller one wins when two are at the same distance.
+pub fn snap_near(sizes: [f32], at: f32) -> u64 {
+    let best = 0u64
+    for i in 0..sizes.len() { if std.f32.abs(sizes[i] - at) < std.f32.abs(sizes[best] - at) { best = i } }
+    best
+}
+
+/// The place where a thing at `at` comes to rest. `sizes` goes from the smallest to the largest. A
+/// throw goes at least to the next place in its direction.
+pub fn snap_to(sizes: [f32], at: f32, speed: f32, rules: SnapRules) -> u64 {
+    if std.f32.abs(speed) < rules.fling_min { return snap_near(sizes, at) }
+    let up = speed > 0.0
+    let next: Option<u64> = .None
+    for i in 0..sizes.len() {
+        if up && sizes[i] > at + 0.5 && next is .None { next = .Some(i) }
+        if !up && sizes[i] < at - 0.5 { next = .Some(i) }
+    }
+    let to = snap_near(sizes, at + thrown(speed, rules.rate))
+    let .Some(n) = next else { return to }
+    if if up { sizes[to] <= at + 0.5 } else { sizes[to] >= at - 0.5 } { to = n }
+    if rules.skips { to } else if up { std.num.min(to, n) } else { std.num.max(to, n) }
+}

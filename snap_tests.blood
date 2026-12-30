@@ -1,0 +1,76 @@
+namespace behave
+
+priv const THROW: SnapRules = SnapRules { rate: 0.998, fling_min: 0.3 }
+
+test "the places go from the smallest to the largest, and no one is larger than the content" {
+    // Arrange
+    let points = [SnapPoint.Part(1.0), .Points(300.0), .Part(0.25), .Points(0.0)]
+    // Act
+    let stops = snap_stops(points, 800.0, 600.0)
+    // Assert
+    assert [s.size for s in stops] == [200.0, 300.0, 600.0]
+}
+
+test "two places together are one, with the name of the last one in the list" {
+    // Arrange
+    let points = [SnapPoint.Content, .Part(1.0), .Points(100.0), .Points(100.4)]
+    // Act
+    let stops = snap_stops(points, 800.0, 800.0)
+    // Assert
+    assert stops.len() == 2 && stops[1].point == .Part(1.0) && stops[0].point == .Points(100.4)
+    assert snap_find(stops, .Content) == .Some(1) && snap_find(stops, .Points(100.0)) == .Some(0) && snap_find(stops, .Part(0.5)) is .None
+}
+
+test "a slow release goes to the nearest place" {
+    // Arrange
+    let sizes = [0.0f32, 300.0, 600.0, 800.0]
+    // Act
+    let (up, down) = (snap_to(sizes, 420.0, 0.1, THROW), snap_to(sizes, 480.0, -0.1, THROW))
+    // Assert
+    assert up == 1 && down == 2
+}
+
+test "a throw goes past a place, unless the rules say that it cannot" {
+    // Arrange
+    let sizes = [0.0f32, 300.0, 600.0, 800.0]
+    // Act
+    let far = snap_to(sizes, 310.0, 1.0, THROW)
+    let step = snap_to(sizes, 310.0, 2.0, SnapRules { skips: false, ..THROW })
+    let back = snap_to(sizes, 790.0, -2.0, SnapRules { skips: false, ..THROW })
+    // Assert
+    assert far == 3 && step == 2 && back == 2
+}
+
+test "a throw goes at least to the next place in its direction" {
+    // Arrange
+    let sizes = [0.0f32, 300.0, 600.0, 800.0]
+    // Act
+    let next = snap_to(sizes, 320.0, 0.31, SnapRules { rate: 0.9, ..THROW })
+    let closed = snap_to(sizes, 290.0, -0.8, THROW)
+    let last = snap_to(sizes, 800.0, 3.0, THROW)
+    // Assert
+    assert next == 2 && closed == 0 && last == 3
+}
+
+test "a throw never goes back" {
+    verify.property(seed: 21, trials: 600) { mut t =>
+        // Arrange
+        let sizes = [0.0f32, 150.0, 400.0, 420.0, 800.0]
+        let at = t.uint_span(0, 800).to_f32()
+        let speed = (t.uint_span(0, 160).to_f32() - 80.0) / 10.0
+        // Act
+        let to = sizes[snap_to(sizes, at, speed, SnapRules { skips: t.uint_span(0, 1) == 1, ..THROW })]
+        // Assert
+        std.f32.abs(speed) < 0.3 || (if speed > 0.0 { to >= at - 0.5 } else { to <= at + 0.5 })
+    }
+}
+
+test "a stroke has one of the directions of the circle, or none when it is short" {
+    // Act
+    let four = [sector_of(0.0, -40.0, 4), sector_of(40.0, 2.0, 4), sector_of(0.0, 40.0, 4), sector_of(-40.0, 0.0, 4)]
+    let short = sector_of(3.0, 4.0, 8)
+    let turned = sector_of(0.0, -40.0, 4, SECTOR_DEAD, 0.25)
+    // Assert
+    assert four == [.Some(0), .Some(1), .Some(2), .Some(3)] && sector_of(30.0, -30.0, 8) == .Some(1)
+    assert short is .None && sector_of(3.0, 4.0, 8, 2.0) == .Some(3) && turned == .Some(3) && sector_of(50.0, 0.0, 0) is .None
+}
