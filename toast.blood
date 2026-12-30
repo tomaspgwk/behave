@@ -1,0 +1,461 @@
+/// Messages that come above the window and go away alone: their queue, their time, what stops it,
+/// and what a screen reader says.
+namespace behave
+
+@derive(Eq, std.Hash, std.Show, Copy)
+pub enum ToastKind {
+    Plain
+    Success
+    /// A screen reader stops what it says for this one.
+    Error
+    Info
+    Warning
+    /// It stays until an update.
+    Loading
+}
+
+@derive(Eq, std.Show)
+pub struct Toast {
+    /// A toast with the name of one that is open takes its place. Without a name, it gets one.
+    pub id: str = ""
+    pub kind: ToastKind = .Plain
+    pub title: str = ""
+    pub text: str = ""
+    /// How long it shows. `TOAST_STAYS`: until something closes it. Without it, the time of the rules.
+    pub long_ms: Option<u64> = .None
+    /// A screen reader says it at once. Without it, only an error.
+    pub urgent: Option<bool> = .None
+    /// The hand and the Escape close it.
+    pub closable: bool = true
+    /// The application must agree with each close: see `ToastsDone.asks`.
+    pub asks: bool = false
+}
+
+pub const TOAST_STAYS: u64 = std.u64.MAX
+
+@derive(Eq, std.Hash, std.Show, Copy)
+pub enum ToastWhy {
+    Timeout
+    /// Its button "Close" or "Cancel".
+    Button
+    /// The button that does something, as "Undo".
+    Action
+    Swipe
+    Escape
+    Code
+}
+
+@derive(Eq, std.Show)
+pub struct ToastItem {
+    pub toast: Toast
+    pub long_ms: u64
+    pub clock: Countdown
+    /// Its place among the ones on the screen: zero is the newest one.
+    pub index: u64 = 0
+    pub closed: bool = false
+    /// The side to which the hand threw it.
+    pub away: Option<ThrowTo> = .None
+    pub motion: Presence = Presence {}
+    /// The work of its action runs, thus it stays.
+    pub pending: bool = false
+    /// The work of its action failed.
+    pub failed: bool = false
+    /// The number of the last work. An answer with another number is old.
+    pub turn: u64 = 0
+    /// Its height, when the application knows it.
+    pub tall: f32 = 0.0
+    /// A screen reader said it, or will say it at `Toasts.say_ms`.
+    said: bool = false
+    waits_say: bool = false
+}
+
+@derive(Eq, std.Show)
+pub struct ToastRules {
+    /// The toasts are at the top of the window, and not at the bottom.
+    pub top: bool = false
+    pub align: PlaceAlign = .End
+    /// How many show together. The other ones wait, and their time too.
+    pub most: u64 = 3
+    pub long_ms: u64 = 5000
+    /// The stack is always open.
+    pub open: bool = false
+    pub hover_stops: bool = true
+    /// The time stops while the window of the application does not have the focus.
+    pub blur_stops: bool = true
+    /// The time of the motion in and out.
+    pub motion_ms: u64 = 0
+    pub rtl: bool = false
+}
+
+@derive(Eq, std.Show)
+pub struct Toasts {
+    /// The newest one first, also the ones that go out.
+    pub items: Vec<ToastItem> = []
+    pub over: bool = false
+    /// The toast below the pointer.
+    pub pointed: str = ""
+    /// The toast with the focus of the keyboard.
+    pub focus: str = ""
+    pub window_away: bool = false
+    /// The application stops the time.
+    pub stopped: bool = false
+    /// The one in the hand, and its movement.
+    pub swiped: str = ""
+    pub throw: Throw = Throw {}
+    count: u64 = 0
+    /// The pointer left while the toast below it was closing.
+    left: bool = false
+    say_from: Option<u64> = .None
+    say_ms: Option<u64> = .None
+}
+
+@derive(Eq, std.Show)
+pub enum ToastEvent {
+    Show { toast: Toast }
+    /// Changes a toast that is open, and its time starts again. It does not bring back a closed one.
+    Update { id: str, toast: Toast }
+    /// The work of a `Loading` toast ended. Without a toast to show, it closes.
+    Settle { id: str, toast: Option<Toast> }
+    Close { id: str, why: ToastWhy }
+    CloseAll
+    /// The button that does something. With `work`, the toast waits for `Ended`.
+    Act { id: str, work: bool }
+    Ended { id: str, turn: u64, good: bool }
+    /// The pointer is on a toast, or left all of them.
+    Over { id: str }
+    Leave
+    /// The focus of a toast. `by_key`: not from a press of the pointer.
+    Focus { id: str, by_key: bool }
+    Unfocus { id: str }
+    /// The shortcut of the toasts: the focus goes to the newest one, or back.
+    Enter
+    /// The window of the application lost the focus, or has it again.
+    Away { on: bool }
+    /// The application stops the time of all.
+    Stop { on: bool }
+    Swipe { id: str, event: ThrowEvent }
+    /// The height of a toast, after the application measured it.
+    Tall { id: str, tall: f32 }
+    Tick
+}
+
+/// What the application must do after an event.
+@derive(Eq, std.Show)
+pub struct ToastsDone {
+    pub closed: Vec<ToastClosed> = []
+    /// Close these with the reason `Code` to agree. Without that, they stay, and their time starts
+    /// again.
+    pub asks: Vec<ToastClosed> = []
+    /// What a screen reader says now.
+    pub say: Vec<ToastSay> = []
+    /// Do the work of the action, and send `Ended`.
+    pub run: Option<ToastRun> = .None
+    pub focus: Option<ToastFocus> = .None
+}
+
+@derive(Eq, std.Show)
+pub struct ToastClosed { pub id: str, pub why: ToastWhy }
+
+@derive(Eq, std.Show)
+pub struct ToastSay { pub text: str, pub urgent: bool }
+
+@derive(Eq, std.Show)
+pub struct ToastRun { pub id: str, pub turn: u64 }
+
+/// Where the focus goes. `Back`: to where it was before the toasts.
+@derive(Eq, std.Show)
+pub enum ToastFocus { Toast { id: str }, Back }
+
+/// Where a toast is in the stack, from the edge of the window.
+@derive(Eq, std.Show)
+pub struct ToastPlace {
+    pub id: str
+    pub index: u64
+    /// Its distance from the edge.
+    pub at: f32
+    pub tall: f32
+}
+
+/// Toasts that come together make one message for a screen reader: each one waits this time for the
+/// next one, but the first one does not wait more than the limit.
+priv const TOAST_SAY_MS: u64 = 100
+priv const TOAST_SAY_MOST_MS: u64 = 400
+
+pub fn Toasts.hear(mut s: Toasts, event: ToastEvent, r: ToastRules, now_ms: u64) -> ToastsDone {
+    let done = ToastsDone {}
+    match event {
+        .Show(toast) => s.show(toast.clone(), r)
+        .Update { id, toast } => s.update(id, toast, r)
+        .Settle { id, toast } => match toast { .Some(t) => s.update(id, t, r), .None => s.shut(id, .Code, mut done) }
+        .Close { id, why } => s.shut(id, why, mut done)
+        .CloseAll => for id in [i.toast.id.clone() for i in s.items if !i.closed] { s.shut(id, .Code, mut done) }
+        .Act { id, work } => {
+            if s.find(id) is .Some(i) && !s.items[i].pending {
+                if work {
+                    s.items[i].pending = true
+                    s.items[i].failed = false
+                    s.items[i].turn += 1
+                    done.run = .Some(ToastRun { id: id.clone(), turn: s.items[i].turn })
+                } else { s.shut(id, .Action, mut done) }
+            }
+        }
+        .Ended { id, turn, good } => {
+            if s.find(id) is .Some(i) && s.items[i].pending && s.items[i].turn == turn {
+                s.items[i].pending = false
+                s.items[i].failed = !good
+                if good { s.shut(id, .Action, mut done) }
+            }
+        }
+        .Over(id) => {
+            s.over = true
+            s.left = false
+            s.pointed = id.clone()
+        }
+        .Leave => if s.find(s.pointed) is .None && s.is_drawn(s.pointed) { s.left = true } else { s.unpoint() }
+        .Focus { id, by_key } => s.focus = if by_key { id.clone() } else { "" }
+        .Unfocus(id) => if s.focus == id { s.focus = "" }
+        .Enter => {
+            if !s.focus.is_empty() {
+                s.focus = ""
+                done.focus = .Some(.Back)
+            } else {
+                for i in s.items {
+                    if !i.closed && i.index < r.most {
+                        s.focus = i.toast.id.clone()
+                        done.focus = .Some(.Toast(i.toast.id.clone()))
+                        break
+                    }
+                }
+            }
+        }
+        .Away(on) => s.window_away = on
+        .Stop(on) => s.stopped = on
+        .Swipe { id, event } => s.swipe_by(id, event, r, now_ms, mut done)
+        .Tall { id, tall } => for i in mut s.items { if i.toast.id == id { i.tall = tall } }
+        .Tick => s.tick(now_ms, mut done)
+    }
+    s.settle(r, now_ms)
+    done
+}
+
+/// When the state needs a `Tick`.
+pub fn Toasts.wakes_at(s: Toasts) -> Option<u64> {
+    let at = s.say_ms
+    for i in s.items { at = sooner(at, sooner(if i.closed { .None } else { i.clock.wakes_at() }, i.motion.wakes_at())) }
+    at
+}
+
+/// Whether the stack is open, thus each toast shows all of it.
+pub fn Toasts.is_open(s: Toasts, r: ToastRules) -> bool { r.open || s.over || !s.focus.is_empty() }
+
+/// Whether something stops the time of all of them.
+pub fn Toasts.waits(s: Toasts, r: ToastRules) -> bool {
+    (s.over && r.hover_stops) || !s.focus.is_empty() || (s.window_away && r.blur_stops) || s.stopped || s.throw.across is .Some(_)
+}
+
+/// How much of the time of a toast stays, from 1 to 0. `None`: it has no time.
+pub fn ToastItem.part(i: ToastItem, now_ms: u64) -> Option<f32> {
+    if i.long_ms == TOAST_STAYS { return .None }
+    if i.long_ms == 0 { return .Some(0.0) }
+    .Some(i.clock.left(now_ms).to_f32() / i.long_ms.to_f32())
+}
+
+/// How far the hand moved a toast.
+pub fn Toasts.thrown_from(s: Toasts, id: str) -> Spot { if s.swiped == id { s.throw.by } else { Spot {} } }
+
+/// The places of the toasts on the screen. In a closed stack, each one is behind the newest one, with
+/// its size, and `peek` of it shows. In an open one, `gap` is between them. One that goes out keeps
+/// its index, and does not move the other ones.
+pub fn Toasts.places(s: Toasts, r: ToastRules, gap: f32, peek: f32) -> Vec<ToastPlace> {
+    let open = s.is_open(r)
+    let front = 0.0f32
+    for i in s.items { if i.shows(r) && i.index == 0 { front = i.tall } }
+    let places: Vec<ToastPlace> = []
+    for i in s.items {
+        if !i.motion.drawn() { continue }
+        let at = i.index.to_f32() * peek
+        if open {
+            at = 0.0
+            for j in s.items { if j.shows(r) && j.index < i.index { at += j.tall + gap } }
+        }
+        places.push(ToastPlace { id: i.toast.id.clone(), index: i.index, at, tall: if open || i.index == 0 { i.tall } else { front } })
+    }
+    places
+}
+
+/// Draws one toast in the open container, in `at`. The hand throws it away, and the Escape closes it
+/// when it has the focus. The buttons in `body` keep their presses. Draw the toasts in a layer above
+/// all the others that does not block the window, and the newest one last.
+@inline
+pub fn toast_view<Msg: std.Storable>(mut v: ui.View<Msg>, s: Toasts, id: str, at: Area, look: ui.Style, send: |move ToastEvent| -> Msg, body: |mut ui.View<Msg>| -> ()) {
+    float_at(mut v, id, at.moved(s.thrown_from(id))) { mut v =>
+        v.stack("toast", ui.Box { w: .Fill, h: .Fill, style: v.style(look) }) { mut v =>
+            on_throw(mut v) { e => send(.Swipe { id: id.clone(), event: e }) }
+            body(mut v)
+        }
+        toast_input(mut v, s, id, send)
+    }
+}
+
+/// Whether it is in the queue and has a place on the screen.
+pub fn ToastItem.shows(i: ToastItem, r: ToastRules) -> bool { !i.closed && i.index < r.most }
+
+/// Puts the pointer, the focus and the Escape on a toast, which is the node just closed.
+fn toast_input<Msg: std.Storable>(mut v: ui.View<Msg>, s: Toasts, id: str, send: |move ToastEvent| -> Msg) {
+    let pointed = s.over && !s.left && s.pointed == id
+    let over = s.over
+    v.on_input_masked(ui.InputMask.of(.Move).with(.Leave).with(.Key).with(.Focus).with(.Blur), { move e =>
+        match e.kind {
+            .Move => if pointed { .Pass } else { .Send(send(.Over(id.clone()))) }
+            .Leave => .Send(send(.Leave))
+            .Focus => .Send(send(.Focus { id: id.clone(), by_key: !over }))
+            .Blur => .Send(send(.Unfocus(id.clone())))
+            .Key { key: .Escape, .. } => .Send(send(.Close { id: id.clone(), why: .Escape }))
+            _ => .Pass
+        }
+    })
+}
+
+priv fn Toasts.show(mut s: Toasts, move toast: Toast, r: ToastRules) {
+    if toast.id.is_empty() {
+        s.count += 1
+        toast.id = "toast-${s.count}"
+    } else if s.find(toast.id) is .Some(i) {
+        s.items[i].renew(move toast, r)
+        return
+    }
+    // One with this name still goes out: the new one takes its place.
+    s.items.retain({ (i: ToastItem) -> bool => i.toast.id != toast.id })
+    let long_ms = toast.time(r.long_ms)
+    s.items.insert(0, ToastItem { toast: move toast, long_ms, clock: Countdown { rest_ms: long_ms } }) ?? return
+}
+
+priv fn Toasts.update(mut s: Toasts, id: str, toast: Toast, r: ToastRules) {
+    if s.find(id) is .Some(i) { s.items[i].renew(Toast { id: id.clone(), ..toast.clone() }, r) }
+}
+
+/// A new kind has its own time. Without it, the toast keeps the time that it had.
+priv fn ToastItem.renew(mut i: ToastItem, move toast: Toast, r: ToastRules) {
+    let long_ms = if toast.long_ms is .None && toast.kind == i.toast.kind { i.long_ms } else { toast.time(r.long_ms) }
+    i.toast = move toast
+    i.long_ms = long_ms
+    i.clock = Countdown { rest_ms: long_ms }
+    i.said = false
+    i.waits_say = false
+}
+
+priv fn Toast.time(t: Toast, usual: u64) -> u64 { t.long_ms ?? (if t.kind is .Loading { TOAST_STAYS } else { usual }) }
+
+priv fn Toasts.shut(mut s: Toasts, id: str, why: ToastWhy, mut done: ToastsDone) {
+    let .Some(i) = s.find(id) else { return }
+    if why is .Escape | .Swipe && !s.items[i].toast.closable { return }
+    let gone = ToastClosed { id: id.clone(), why }
+    if s.items[i].toast.asks && !(why is .Code) {
+        s.items[i].clock = Countdown { rest_ms: s.items[i].long_ms }
+        done.asks.push(move gone)
+        return
+    }
+    done.closed.push(move gone)
+    s.items[i].closed = true
+    if s.focus != id { return }
+    // The next one gets the focus, or the one before it.
+    let left: Vec<str> = []
+    let at = 0u64
+    for k in 0..s.items.len() {
+        if s.items[k].closed || !s.items[k].motion.open { continue }
+        if k < i { at += 1 }
+        left.push(s.items[k].toast.id.clone())
+    }
+    let next = focus_after_loss(at, left.len())
+    s.focus = if next is .Some(n) { left[n].clone() } else { "" }
+    done.focus = .Some(if next is .Some(n) { .Toast(left[n].clone()) } else { .Back })
+}
+
+priv fn Toasts.swipe_by(mut s: Toasts, id: str, event: ThrowEvent, r: ToastRules, now_ms: u64, mut done: ToastsDone) {
+    let .Some(i) = s.find(id) else { return }
+    if !s.items[i].toast.closable { return }
+    if event is .Down(_) { s.swiped = id.clone() } else if s.swiped != id { return }
+    let away = s.throw.hear(event, throw_sides(r.top, r.align, r.rtl), now_ms)
+    if s.throw.press is .None { s.swiped = "" }
+    let .Away(to) = away else { return }
+    s.shut(id, .Swipe, mut done)
+    if s.items[i].closed { s.items[i].away = .Some(to) }
+}
+
+priv fn Toasts.tick(mut s: Toasts, now_ms: u64, mut done: ToastsDone) {
+    for id in [i.toast.id.clone() for i in s.items if !i.closed && i.clock.is_over(now_ms)] { s.shut(id, .Timeout, mut done) }
+    if s.say_ms is .Some(at) && now_ms >= at {
+        for urgent in [true, false] {
+            let text = ""
+            for i in s.items {
+                if !i.closed && !i.said && i.motion.open && i.toast.is_urgent() == urgent { for t in [i.toast.title.clone(), i.toast.text.clone()] { text = sentences(text, t) } }
+            }
+            if !text.is_empty() { done.say.push(ToastSay { text, urgent }) }
+        }
+        for i in mut s.items {
+            if i.motion.open { i.said = true }
+            i.waits_say = false
+        }
+        s.say_ms = .None
+        s.say_from = .None
+    }
+}
+
+/// Puts each toast where the queue says: its index, its motion, its time and its message.
+priv fn Toasts.settle(mut s: Toasts, r: ToastRules, now_ms: u64) {
+    if s.swiped != "" && s.find(s.swiped) is .None {
+        s.swiped = ""
+        s.throw = Throw {}
+    }
+    let waits = s.waits(r)
+    let index = 0u64
+    let new = false
+    for i in mut s.items {
+        if !i.closed {
+            i.index = index
+            index += 1
+        }
+        let on = i.shows(r)
+        let _ = i.motion.set(on, r.motion_ms, now_ms)
+        let _ = i.motion.tick(now_ms)
+        i.clock.run(on && !waits && !i.pending && i.long_ms != TOAST_STAYS, now_ms)
+        if on && !i.said && !i.waits_say {
+            i.waits_say = true
+            new = true
+        }
+    }
+    s.items.retain({ (i: ToastItem) -> bool => !i.closed || i.motion.drawn() })
+    if s.left && !s.is_drawn(s.pointed) { s.unpoint() }
+    if new {
+        let from = s.say_from ?? now_ms
+        s.say_from = .Some(from)
+        s.say_ms = .Some(std.num.min(now_ms + TOAST_SAY_MS, from + TOAST_SAY_MOST_MS))
+    }
+}
+
+priv fn Toasts.unpoint(mut s: Toasts) {
+    s.over = false
+    s.left = false
+    s.pointed = ""
+}
+
+/// The place of a toast that is open.
+priv fn Toasts.find(s: Toasts, id: str) -> Option<u64> {
+    for i in 0..s.items.len() { if s.items[i].toast.id == id && !s.items[i].closed { return .Some(i) } }
+    .None
+}
+
+priv fn Toasts.is_drawn(s: Toasts, id: str) -> bool {
+    for i in s.items { if i.toast.id == id { return i.motion.drawn() } }
+    false
+}
+
+priv fn Toast.is_urgent(t: Toast) -> bool { t.urgent ?? (t.kind is .Error) }
+
+/// Joins two texts for a screen reader, which makes a stop at a point.
+priv fn sentences(a: str, b: str) -> str {
+    let b = std.text.show(b.trim())
+    if a.is_empty() || b.is_empty() { return "$a$b" }
+    for end in [".", "!", "?", "…", "。", "！", "？"] { if a.ends_with(end) { return "$a $b" } }
+    "$a. $b"
+}

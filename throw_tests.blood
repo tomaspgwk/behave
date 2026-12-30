@@ -1,0 +1,79 @@
+namespace behave
+
+/// Presses at zero, goes through each place and time, and lets go. The answer is the one of the end.
+priv fn throw_by(places: [(Spot, u64)], up_ms: u64, sides: [ThrowTo]) -> ThrowDone {
+    let s = Throw {}
+    let _ = s.hear(.Down(Spot {}), sides, 0)
+    let last = Spot {}
+    for (at, ms) in places {
+        let _ = s.hear(.Move(at), sides, ms)
+        last = at
+    }
+    s.hear(.Up(last), sides, up_ms)
+}
+
+test "the sides are the edge and the corner, which follows the direction of the text" {
+    // Act
+    let sides = [throw_sides(false, .End, false), throw_sides(false, .End, true), throw_sides(true, .Start, false), throw_sides(true, .Center, false)]
+    // Assert
+    assert sides == [[ThrowTo.Down, .Right], [ThrowTo.Down, .Left], [ThrowTo.Up, .Left], [ThrowTo.Up]]
+}
+
+test "a press is a throw after some points, and only on an axis with a side" {
+    // Arrange
+    let (near, down, wrong, across) = (Throw {}, Throw {}, Throw {}, Throw {})
+    for s in [0u64] {
+        let _ = near.hear(.Down(Spot {}), [ThrowTo.Down], s)
+        let _ = down.hear(.Down(Spot {}), [ThrowTo.Down], s)
+        let _ = wrong.hear(.Down(Spot {}), [ThrowTo.Down], s)
+        let _ = across.hear(.Down(Spot {}), [ThrowTo.Down, .Right], s)
+    }
+    // Act
+    let first = near.hear(.Move(Spot { x: 3.0, y: 2.0 }), [ThrowTo.Down], 10)
+    let second = down.hear(.Move(Spot { y: 20.0 }), [ThrowTo.Down], 10)
+    let third = wrong.hear(.Move(Spot { x: 20.0, y: 2.0 }), [ThrowTo.Down], 10)
+    let fourth = across.hear(.Move(Spot { x: 20.0, y: 2.0 }), [ThrowTo.Down, .Right], 10)
+    // Assert
+    assert first is .Nothing && near.press is .Some(_) && second is .Start && down.across == .Some(false)
+    assert third is .Nothing && wrong.press is .None && fourth is .Start && across.by == Spot { x: 20.0 }
+}
+
+test "a movement to a side that is not permitted goes little" {
+    // Arrange
+    let s = Throw {}
+    let _ = s.hear(.Down(Spot {}), [ThrowTo.Down], 0)
+    // Act
+    let _ = s.hear(.Move(Spot { y: -50.0 }), [ThrowTo.Down], 10)
+    let against = s.by.y
+    let _ = s.hear(.Move(Spot { x: 9.0, y: 50.0 }), [ThrowTo.Down], 20)
+    // Assert
+    assert against < 0.0 && against > -15.0 && s.by == Spot { y: 50.0 }
+}
+
+test "a long way or a fast one throws the thing, and a stop or the other side does not" {
+    // Arrange
+    let two = [ThrowTo.Down, .Right]
+    let short = [(Spot { y: 7.0 }, 16u64), (Spot { y: 14.0 }, 32u64), (Spot { y: 21.0 }, 48u64)]
+    // Act
+    let far = throw_by([(Spot { y: 45.0 }, 1000u64)], 2000, two)
+    let near = throw_by([(Spot { y: 20.0 }, 1000u64)], 2000, two)
+    let other = throw_by([(Spot { x: -80.0 }, 40u64)], 41, two)
+    let stopped = throw_by(short, 1048, [ThrowTo.Down])
+    let fast = throw_by(short, 56, [ThrowTo.Down])
+    let rested = throw_by([(Spot { y: 4.0 }, 60u64), (Spot { y: 16.0 }, 76u64), (Spot { y: 32.0 }, 92u64)], 96, [ThrowTo.Down])
+    // Assert
+    assert [far, near, other, stopped, fast, rested] == [ThrowDone.Away(.Down), .Back, .Back, .Back, .Away(.Down), .Away(.Down)]
+}
+
+test "a press without a movement is not a throw, and a cancel puts the thing back" {
+    // Arrange
+    let s = Throw {}
+    let _ = s.hear(.Down(Spot {}), [ThrowTo.Down], 0)
+    // Act
+    let still = s.hear(.Up(Spot { x: 1.0 }), [ThrowTo.Down], 10)
+    let _ = s.hear(.Down(Spot {}), [ThrowTo.Down], 20)
+    let _ = s.hear(.Move(Spot { y: 90.0 }), [ThrowTo.Down], 30)
+    let back = s.hear(.Cancel, [ThrowTo.Down], 40)
+    // Assert
+    assert still is .Nothing && back is .Back && s == Throw {}
+}

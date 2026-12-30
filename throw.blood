@@ -1,0 +1,123 @@
+/// A thing that the hand throws away to a side, as a toast.
+namespace behave
+
+@derive(Eq, std.Hash, std.Show, Copy)
+pub enum ThrowTo { Up, Down, Left, Right }
+
+@derive(Eq, std.Show)
+pub struct Throw {
+    pub press: Option<Spot> = .None
+    /// The press is a throw along an axis. True: to the left and the right.
+    pub across: Option<bool> = .None
+    /// Where the thing shows, from its place.
+    pub by: Spot = Spot {}
+    pub hand_x: Velocity = Velocity {}
+    pub hand_y: Velocity = Velocity {}
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum ThrowEvent {
+    /// The hand, at a point of the window.
+    Down { at: Spot }
+    Move { at: Spot }
+    Up { at: Spot }
+    Cancel
+}
+
+/// `Away`: the thing goes away to this side. `Back`: it goes back to its place.
+@derive(Eq, std.Hash, std.Show, Copy)
+pub enum ThrowDone { Nothing, Start, Away { to: ThrowTo }, Back }
+
+/// How far the hand goes before a press is a throw.
+priv const THROW_SLOP: f32 = 8.0
+/// How far it goes to throw the thing away.
+priv const THROW_FAR: f32 = 40.0
+/// The speed that throws it away from a shorter way, in points for each millisecond.
+priv const THROW_FAST: f32 = 0.3
+/// How easy a movement to a side that is not permitted is.
+priv const THROW_GIVE: f32 = 4.0
+
+/// Applies an event. `sides` are the ones to which the thing can go.
+pub fn Throw.hear(mut s: Throw, event: ThrowEvent, sides: [ThrowTo], now_ms: u64) -> ThrowDone {
+    match event {
+        .Down(at) => {
+            s = Throw { press: .Some(at) }
+            s.saw(at, now_ms)
+            .Nothing
+        }
+        .Move(at) => {
+            let .Some(from) = s.press else { return .Nothing }
+            let by = at.minus(from)
+            let first = s.across is .None
+            if first {
+                if by.far() < THROW_SLOP { return .Nothing }
+                let across = std.f32.abs(by.x) > std.f32.abs(by.y)
+                if !throw_has_axis(sides, across) {
+                    s = Throw {}
+                    return .Nothing
+                }
+                s.across = .Some(across)
+            }
+            let across = s.across ?? false
+            s.saw(at, now_ms)
+            s.by = if across { Spot { x: thrown_by(by.x, .Left, .Right, sides) } } else { Spot { y: thrown_by(by.y, .Up, .Down, sides) } }
+            if first { .Start } else { .Nothing }
+        }
+        .Up(at) => {
+            let (press, across) = (s.press, s.across)
+            let speed = if across == .Some(true) { s.hand_x.now(now_ms) } else { s.hand_y.now(now_ms) }
+            s = Throw {}
+            let (.Some(from), .Some(across)) = (press, across) else { return .Nothing }
+            let by = at.minus(from)
+            for to in sides {
+                if to.across() != across { continue }
+                let sign: f32 = if to is .Up | .Left { -1.0 } else { 1.0 }
+                let far = (if across { by.x } else { by.y }) * sign
+                if far >= THROW_FAR || (far > THROW_SLOP && speed * sign >= THROW_FAST) { return .Away(to) }
+            }
+            .Back
+        }
+        .Cancel => {
+            let went = s.across is .Some(_)
+            s = Throw {}
+            if went { .Back } else { .Nothing }
+        }
+    }
+}
+
+/// The sides of a thing at an edge of the window: to the edge, and to the corner where it lines up.
+pub fn throw_sides(top: bool, align: PlaceAlign, rtl: bool) -> Vec<ThrowTo> {
+    let sides: Vec<ThrowTo> = [if top { ThrowTo.Up } else { .Down }]
+    match align {
+        .Start => sides.push(if rtl { .Right } else { .Left })
+        .End => sides.push(if rtl { .Left } else { .Right })
+        .Center => {}
+    }
+    sides
+}
+
+/// Puts the hand on the open container. The buttons in it keep their presses.
+pub fn on_throw<Msg>(mut v: ui.View<Msg>, send: |ThrowEvent| -> Msg) {
+    v.on_drag(|e: ui.DragEvent| -> Option<Msg> {
+        let at = Spot { x: e.x, y: e.y }
+        .Some(send(match e.kind { .Start => .Down(at), .Move => .Move(at), .End => .Up(at), .Cancel => .Cancel }))
+    })
+}
+
+priv fn Throw.saw(mut s: Throw, at: Spot, now_ms: u64) {
+    s.hand_x.add(at.x, now_ms)
+    s.hand_y.add(at.y, now_ms)
+}
+
+priv fn ThrowTo.across(t: ThrowTo) -> bool { t is .Left | .Right }
+
+priv fn throw_has_axis(sides: [ThrowTo], across: bool) -> bool {
+    for to in sides { if to.across() == across { return true } }
+    false
+}
+
+priv fn thrown_by(by: f32, back: ThrowTo, on: ThrowTo, sides: [ThrowTo]) -> f32 {
+    for to in sides { if (by < 0.0 && to == back) || (by > 0.0 && to == on) { return by } }
+    let far = THROW_GIVE * std.f32.ln(1.0 + std.f32.abs(by) / THROW_GIVE)
+    if by < 0.0 { -far } else { far }
+}
