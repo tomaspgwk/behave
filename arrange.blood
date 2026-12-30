@@ -1,0 +1,274 @@
+/// The order of entries of any size, in a list, in a line or in a grid. One entry moves, or a group as
+/// one block. The entries open the place while it moves, and only the drop changes the order. For a
+/// long list of equal rows that draws only the ones on the screen, see `Sort`.
+namespace behave
+
+@derive(Eq, std.Show, Copy)
+pub enum ArrangeWay { Down, Across, Grid }
+
+@derive(Eq, std.Show, Copy)
+pub struct ArrangeRule { pub way: ArrangeWay = .Down, pub rtl: bool = false }
+
+@derive(Eq, std.Show)
+pub struct Arrange {
+    pub held: Option<ArrangeHold> = .None
+    /// What the last entry did, for a screen reader.
+    pub note: Option<SortNote> = .None
+}
+
+/// The entries have an id of the application, which does not change with their place.
+@derive(Eq, std.Show)
+pub struct ArrangeHold {
+    pub id: u64
+    /// All the ids that move, in their order. `id` is one of them.
+    pub ids: Vec<u64>
+    /// The place of the block among the other entries.
+    pub to: u64 = 0
+    pub keys: bool = false
+    /// The entry is in the hand. Before that, the press can be a click.
+    pub taken: bool = false
+    /// The entry can have a click, but it cannot move.
+    pub fixed: bool = false
+    /// Where the press was, where the hand is, and where the entry was, in the node of the list.
+    pub at: Spot = Spot {}
+    pub now: Spot = Spot {}
+    pub area: Area = Area {}
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum ArrangeEvent {
+    Press { id: u64, at: Spot, fixed: bool }
+    /// Send it again with the same place after the list scrolls.
+    Pull { at: Spot }
+    /// The keyboard takes an entry.
+    Take { id: u64 }
+    Go { key: SortKey }
+    Drop
+    Cancel
+}
+
+@derive(Eq, std.Show)
+pub enum ArrangeDone {
+    Nothing
+    Click { id: u64 }
+    /// The new order is `arranged(order, ids, to)`.
+    Move { ids: Vec<u64>, to: u64 }
+}
+
+/// Applies an event. `order` has all the ids. `group` has the ones that move with the entry, for
+/// example the selection. `place` gives the area of each entry when the list has another order.
+pub fn Arrange.hear(mut s: Arrange, event: ArrangeEvent, order: [u64], group: [u64], rule: ArrangeRule, place: |[u64]| -> Vec<Area>) -> ArrangeDone {
+    match event {
+        .Press { id, at, fixed } => {
+            let .Some(i) = index_of(order, id) else { return .Nothing }
+            s.held = .Some(ArrangeHold { id, ids: [id], at, now: at, area: place(order)[i], fixed })
+        }
+        .Pull(at) => {
+            let .Some(seen) = s.held else { return .Nothing }
+            let old = seen.clone()
+            if old.keys || old.fixed || !(old.taken || at.minus(old.at).is_drag()) { return .Nothing }
+            if !old.taken { s.take(old.id, order, group) }
+            let .Some(h) = s.held else { return .Nothing }
+            let hold = ArrangeHold { at: old.at, now: at, area: old.area, ..h.clone() }
+            let shown = arranged(order, hold.ids, hold.to)
+            let to = place_of(hold, shown, place(shown), rule)
+            s.held = .Some(move hold)
+            s.put(to, order)
+        }
+        .Take(id) => {
+            if s.held is .Some(_) || !has_id(order, id) { return .Nothing }
+            s.take(id, order, group)
+            if s.held is .Some(h) { s.held = .Some(ArrangeHold { keys: true, ..h.clone() }) }
+        }
+        .Go(key) => {
+            let .Some(h) = s.held else { return .Nothing }
+            if !h.keys { return .Nothing }
+            let most = order.len() - h.ids.len()
+            let at = h.to
+            let to = match key {
+                .First => 0u64
+                .Last => most
+                .Up | .Down if rule.way is .Grid => {
+                    let row = columns_of(place(arranged(order, h.ids, at)))
+                    // A row above the first one, or below the last one, is not a place.
+                    if key is .Up { if at >= row { at - row } else { at } } else { if at + row <= most { at + row } else { at } }
+                }
+                .Up => if rule.way is .Down { at.saturating_sub(1) } else { at }
+                .Down => if rule.way is .Down { at + 1 } else { at }
+                .Left | .Right => if rule.way is .Down { at } else if (key is .Right) != rule.rtl { at + 1 } else { at.saturating_sub(1) }
+                _ => at
+            }
+            s.put(to, order)
+        }
+        .Drop => {
+            let .Some(old) = s.held else { return .Nothing }
+            let h = old.clone()
+            s.held = .None
+            if !h.taken { return .Click(h.id) }
+            let next = arranged(order, h.ids, h.to)
+            s.say(.Drop, h, next)
+            if next != order.to_vec() { return .Move { ids: h.ids.clone(), to: h.to } }
+        }
+        .Cancel => {
+            let .Some(old) = s.held else { return .Nothing }
+            let h = old.clone()
+            s.held = .None
+            if h.taken { s.say(.Cancel, h, order) }
+        }
+    }
+    .Nothing
+}
+
+/// The order to draw: the entries in the hand are in the place where they drop.
+pub fn Arrange.order(s: Arrange, order: [u64]) -> Vec<u64> { if s.held is .Some(h) { if h.taken { arranged(order, h.ids, h.to) } else { order.to_vec() } } else { order.to_vec() } }
+
+/// True for an entry that the hand or the keyboard moves.
+pub fn Arrange.has(s: Arrange, id: u64) -> bool { if s.held is .Some(h) { h.taken && has_id(h.ids, id) } else { false } }
+
+/// Where to draw a copy of the entry below the pointer, in the node of the list.
+pub fn Arrange.copy_area(s: Arrange) -> Option<Area> { if s.held is .Some(h) { if h.taken && !h.keys { .Some(h.area.moved(h.now.minus(h.at))) } else { .None } } else { .None } }
+
+/// The application changed the list from `was` to `now` while an entry is in the hand. The entry
+/// stays where the user put it, and a list without it ends the movement.
+pub fn Arrange.follow(mut s: Arrange, was: [u64], now: [u64]) {
+    let .Some(old) = s.held else { return }
+    let h = old.clone()
+    if !has_id(now, h.id) {
+        s.held = .None
+        return
+    }
+    if !h.taken { return }
+    let ids: Vec<u64> = [i for i in now if has_id(h.ids, i)]
+    let to = if h.to == block_place(was, h.id, h.ids) { block_place(now, h.id, ids) } else { count_of(arranged(was, h.ids, h.to).view_of()[0..h.to]) { i => has_id(now, i) } }
+    s.held = .Some(ArrangeHold { ids: move ids, to, ..h })
+}
+
+/// The order with `ids`, in their present order, as one block at the place `to` among the others.
+pub fn arranged(order: [u64], ids: [u64], to: u64) -> Vec<u64> {
+    let block: Vec<u64> = [i for i in order if has_id(ids, i)]
+    let rest: Vec<u64> = [i for i in order if !has_id(ids, i)]
+    let at = std.num.min(to, rest.len())
+    let out: Vec<u64> = []
+    for i in 0..at { out.push(rest[i]) }
+    for i in block { out.push(i) }
+    for i in at..rest.len() { out.push(rest[i]) }
+    out
+}
+
+/// The areas of entries one after the other. `sizes` is how long each one is, and `thick` the other
+/// side of all of them.
+pub fn line_areas(sizes: [f32], thick: f32, gap: f32, down: bool) -> Vec<Area> {
+    let at = 0.0f32
+    let out: Vec<Area> = []
+    for size in sizes {
+        out.push(if down { Area { y: at, w: thick, h: size } } else { Area { x: at, w: size, h: thick } })
+        at += size + gap
+    }
+    out
+}
+
+/// The areas of `n` equal entries in rows of `columns`.
+pub fn grid_areas(n: u64, columns: u64, w: f32, h: f32, gap: f32) -> Vec<Area> {
+    let row = std.num.max(columns, 1)
+    [Area { x: (i % row).to_f32() * (w + gap), y: (i / row).to_f32() * (h + gap), w, h } for i in 0..n]
+}
+
+/// Puts the behavior on the node just closed, which is the list and one stop of `Tab`. `order` is the
+/// order on the screen, and `hands` has, for each of its entries, where a press takes it: its area, or
+/// the one of its handle. Space takes the entry `active`, the arrows, Home and End move it, Space or
+/// Enter drops it, and Escape or a lost focus puts it back. `said` is the text of `Arrange.note`.
+/// `rest` gets the events that this does not use.
+pub fn on_arrange<Msg>(mut v: ui.View<Msg>, s: Arrange, order: [u64], hands: [Area], active: Option<u64>, can: |u64| -> bool, name: str, said: str, send: |ArrangeEvent| -> Msg, rest: |move ui.InputEvent| -> ui.Reply<Msg>) {
+    let (held, keys) = if s.held is .Some(h) { (true, h.keys) } else { (false, false) }
+    v.on_input({ move e =>
+        let at = Spot { x: e.x, y: e.y }
+        match e.kind {
+            .Down { button: .Left, .. } => if area_at(hands, e.x, e.y) is .Some(i) { return .Send(send(.Press { id: order[i], at, fixed: !can(order[i]) })) }
+            .Move => if held && !keys { return .Send(send(.Pull(at))) }
+            .Up { .. } => if held && !keys { return .Send(send(.Drop)) }
+            .Cancel | .Blur => if held { return .Send(send(.Cancel)) }
+            .Key { key, .. } => {
+                if held && !keys { return if key is .Escape { .Send(send(.Cancel)) } else { .Take } }
+                if held && key is .Tab { return .Pass }
+                match sort_key(key, e.mods, held) {
+                    .Some(.Take) => if active is .Some(id) { if can(id) { return .Send(send(.Take(id))) } }
+                    .Some(.Drop) => return .Send(send(.Drop))
+                    .Some(.Cancel) => return .Send(send(.Cancel))
+                    .Some(go) => return .Send(send(.Go(go)))
+                    .None => if held { return .Take }
+                }
+            }
+            _ => {}
+        }
+        rest(move e)
+    })
+    v.describe_label(name)
+    v.describe(0, said)
+}
+
+priv fn Arrange.take(mut s: Arrange, id: u64, order: [u64], group: [u64]) {
+    let ids: Vec<u64> = [i for i in order if i == id || (has_id(group, id) && has_id(group, i))]
+    let h = ArrangeHold { id, to: block_place(order, id, ids), ids: move ids, taken: true }
+    s.say(.Take, h, arranged(order, h.ids, h.to))
+    s.held = .Some(move h)
+}
+
+priv fn Arrange.put(mut s: Arrange, to: u64, order: [u64]) {
+    let .Some(old) = s.held else { return }
+    let place = std.num.min(to, order.len() - old.ids.len())
+    if place == old.to { return }
+    let h = ArrangeHold { to: place, ..old.clone() }
+    s.say(.Move, h, arranged(order, h.ids, place))
+    s.held = .Some(move h)
+}
+
+priv fn Arrange.say(mut s: Arrange, step: SortStep, h: ArrangeHold, order: [u64]) { s.note = .Some(SortNote { step, place: (index_of(order, h.id) ?? 0) + 1, total: order.len(), count: h.ids.len() }) }
+
+/// The place among the others of the block that starts where `id` is.
+priv fn block_place(order: [u64], id: u64, ids: [u64]) -> u64 { count_of(order[0..index_of(order, id) ?? 0]) { i => !has_id(ids, i) } }
+
+/// Where the entry in the hand goes. It passes another one when its first edge is after the middle of
+/// that one, thus where the hand took it does not matter.
+priv fn place_of(h: ArrangeHold, shown: [u64], areas: [Area], rule: ArrangeRule) -> u64 {
+    let others: Vec<Area> = [areas[i] for i in 0..shown.len() if !has_id(h.ids, shown[i])]
+    let a = h.area.moved(h.now.minus(h.at))
+    let middle = a.middle()
+    let down = rule.way is .Down
+    let first = places_before(others, if down { Spot { x: middle.x, y: a.y } } else { Spot { x: a.x, y: middle.y } }, rule)
+    let last = places_before(others, if down { Spot { x: middle.x, y: a.bottom() } } else { Spot { x: a.right(), y: middle.y } }, rule)
+    let (back, ahead) = (std.num.min(first, last), std.num.max(first, last))
+    if ahead > h.to && back < h.to { places_before(others, middle, rule) } else if ahead > h.to { ahead } else if back < h.to { back } else { h.to }
+}
+
+/// How many entries are before a point. In a grid, these are the ones of the rows above, and the ones
+/// of its row that are before it.
+priv fn places_before(others: [Area], p: Spot, rule: ArrangeRule) -> u64 {
+    let n = 0u64
+    for a in others {
+        let middle = a.middle()
+        let side = if rule.rtl { p.x < middle.x } else { p.x > middle.x }
+        let before = match rule.way { .Down => p.y > middle.y, .Across => side, .Grid => p.y > a.bottom() || (p.y >= a.y && side) }
+        if before { n += 1 }
+    }
+    n
+}
+
+/// How many entries the first row has.
+priv fn columns_of(areas: [Area]) -> u64 {
+    let n = 0u64
+    while n < areas.len() && areas[n].y - areas[0].y < 1.0 && areas[0].y - areas[n].y < 1.0 { n += 1 }
+    std.num.max(n, 1)
+}
+
+fn index_of(order: [u64], id: u64) -> Option<u64> {
+    for i in 0..order.len() { if order[i] == id { return .Some(i) } }
+    .None
+}
+
+fn count_of(ids: [u64], good: |u64| -> bool) -> u64 {
+    let n = 0u64
+    for i in ids { if good(i) { n += 1 } }
+    n
+}
+
+fn has_id(ids: [u64], id: u64) -> bool { index_of(ids, id) is .Some(_) }
