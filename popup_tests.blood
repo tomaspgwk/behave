@@ -336,6 +336,16 @@ test "a name that the focus opened comes back when the pointer leaves another co
     assert back is .Moved && s.shows("a") && s.by is .Focus && gone == .Closed { why: .Leave, focus: false }
 }
 
+test "the list of a field keeps the focus in the field, and the one of a select takes it" {
+    // Arrange
+    let (field, select) = (Popup {}, Popup {})
+    // Act
+    let opened = [field.hear(.Press("a"), PopupKind.FieldList.rules(), 0), select.hear(.Press("a"), PopupKind.List.rules(), 0)]
+    let layers = [PopupKind.FieldList.layer("x", ""), PopupKind.List.layer("x", "")]
+    // Assert
+    assert opened == [PopupDone.Opened(false), .Opened(true)] && layers[0].modal is .None && layers[0].blurs && layers[1].modal is .Pointer
+}
+
 test "each kind has its layer" {
     // Act
     let layers = [k.layer("x", "") for k in [PopupKind.Menu, .Popover, .Dialog, .Tooltip]]

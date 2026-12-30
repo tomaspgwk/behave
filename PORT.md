@@ -126,7 +126,7 @@ The paths start at `packages/core/src/foundation`. A row without a file of `beha
 | Original | behave |
 |---|---|
 | `popups/create-popup.ts`, `popups/popup.ts`, `popups/popup-steps.ts` | `popup.blood`: `Popup.hear`. There is no promise and no cancel of a change: the application changes the state, or does not |
-| `popups/popup-behavior.ts`, `popups/popup-presets.ts`, `popups/popup-hover-presets.ts` | `popup.blood`: `PopupKind.rules`, `PopupKind.layer` |
+| `popups/popup-behavior.ts`, `popups/popup-presets.ts`, `popups/popup-hover-presets.ts` | `popup.blood`: `PopupKind.rules`, `PopupKind.layer`. `selectPreset` is `List`, and `comboboxPreset` is `FieldList` |
 | `popups/popup-features.ts` | Placement: `position.blood`. Press, hover, focus and the warm group: `popup.blood`. One `Popup` for many controls gives the change from one to the other |
 | `popups/hover.ts` | `popup.blood`: `PopupRules.hover_ms`, `close_ms`, `on_popup`, `on_popup_body` |
 | `popups/bridge.ts` | `safe_area.blood`: `bridged`, `bridge_gap`. `popup.blood`: `popup_bridge` |

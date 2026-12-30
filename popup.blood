@@ -6,8 +6,10 @@ namespace behave
 @derive(Eq, std.Hash, std.Show, Copy)
 pub enum PopupKind {
     Menu
-    /// The list of a select or of a field.
+    /// The list of a select. It gets the focus, and a press out of it only closes it.
     List
+    /// The list of a field, as a combobox. The field keeps the focus and stays in use.
+    FieldList
     /// Content that a button opens, with the rest of the window in use.
     Popover
     Dialog
@@ -149,6 +151,7 @@ priv const POPUP_HOP_MS: u64 = 16
 pub fn PopupKind.rules(k: PopupKind) -> PopupRules {
     match k {
         .Menu | .List => PopupRules { tab_closes: true }
+        .FieldList => PopupRules { takes_focus: false, focus_out: true }
         .Popover => PopupRules { focus_out: true }
         .Dialog => PopupRules {}
         .Tooltip => PopupRules { press: false, hover_ms: .Some(600), focus_ms: .Some(0), warm: true, takes_focus: false }
@@ -161,6 +164,7 @@ pub fn PopupKind.layer(k: PopupKind, id: str, parent: str) -> Layer {
     let l = Layer { id: id.clone(), parent: parent.clone() }
     match k {
         .Menu | .List => Layer { blurs: true, ..l }
+        .FieldList => Layer { modal: .None, blurs: true, ..l }
         .Popover => Layer { modal: .None, ..l }
         .Dialog => Layer { modal: .Window, shield: true, on_release: true, ..l }
         .Tooltip | .HoverCard => Layer { modal: .None, passive: true, blurs: true, ..l }

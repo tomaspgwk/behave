@@ -37,7 +37,7 @@ pub struct FloatingRules {
 /// The usual rules of a kind.
 pub fn FloatingRules.of(kind: PopupKind, id: str, w: f32, h: f32, view: Area) -> FloatingRules {
     let want = match kind {
-        .Menu | .List => PlaceWant {}
+        .Menu | .List | .FieldList => PlaceWant {}
         .Tooltip => PlaceWant { side: .Top, align: .Center }
         .Popover | .HoverCard | .Dialog => PlaceWant { align: .Center }
     }
