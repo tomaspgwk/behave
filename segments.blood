@@ -1,0 +1,43 @@
+/// A line of options with one of them on, as a control of segments: the arrows move the choice.
+namespace behave
+
+@derive(Eq, std.Show, Copy)
+pub struct Segments { pub roving: Roving = Roving {} }
+
+@derive(Eq, std.Show, Copy)
+pub struct SegmentsRule {
+    pub loops: bool = true
+    /// The user can go through the options, but not change the choice.
+    pub locked: bool = false
+    pub rtl: bool = false
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum SegmentsDone { Nothing, Focus { at: u64 }, Value { at: u64 } }
+
+/// The arrows of the two axes go through the options, without the ones that are off.
+pub fn SegmentsRule.keys(r: SegmentsRule) -> RovingRule { RovingRule { axis: .Both, loops: r.loops, remember: false, rtl: r.rtl } }
+
+/// Applies an event. `value` is the option that is on.
+pub fn Segments.hear(mut s: Segments, event: RovingEvent, entries: [Entry], value: Option<u64>, rule: SegmentsRule) -> SegmentsDone {
+    let done = s.roving.hear(event, entries, value, rule.keys())
+    // A hand that goes down on an option can still leave it.
+    let by_key = event is .Go(_)
+    match done {
+        .Nothing => .Nothing
+        .Focus(at) => if by_key && !rule.locked && value != .Some(at) { .Value(at) } else { .Focus(at) }
+        .Press(at) => if rule.locked || value == .Some(at) { .Nothing } else { .Value(at) }
+    }
+}
+
+/// Puts the control on the node just closed. See `on_roving`.
+pub fn on_segments<Msg>(mut v: ui.View<Msg>, s: Segments, entries: [Entry], value: Option<u64>, rule: SegmentsRule, at: |f32, f32| -> Option<u64>, send: |RovingEvent| -> Msg) {
+    on_roving(mut v, s.roving, entries, value, rule.keys(), at, send)
+}
+
+/// Says to a screen reader what the node just closed is: an option, on or off.
+pub fn describe_segment<Msg>(mut v: ui.View<Msg>, entry: Entry, on: bool) {
+    v.describe_radio(on)
+    if entry.off { v.describe(ui.DISABLED, "") }
+    v.describe_label(entry.text)
+}
