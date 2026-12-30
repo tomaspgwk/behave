@@ -282,11 +282,16 @@ pub fn TriggerMenu.anchor(s: TriggerMenu) -> Option<u64> {
 
 pub fn TriggerMenu.wakes_at(s: TriggerMenu) -> Option<u64> { s.popup.wakes_at() }
 
-/// Follows the entries of a trigger, or of one of its arguments, after they change. `place` says where
-/// an entry is now. Send a `Refresh` after it.
+/// Follows the entries of a trigger, or of one of the arguments of the present entry, after they
+/// change. `place` says where an entry is now. Send a `Refresh` after it.
 pub fn TriggerMenu.relist(mut s: TriggerMenu, list: u64, argument: Option<u64>, place: |u64| -> Option<u64>) {
     let .Some(level) = s.level.clone() else { return }
     if level.list != list { return }
+    if argument is .Some(i) && i < level.values.len() {
+        if level.values[i] is .Some(v) && v.entry is .Some(entry) { level.values[i] = .Some(TriggerValue { text: v.text.clone(), entry: place(entry) }) }
+        s.level = .Some(level)
+        return
+    }
     if s.argument() == argument { s.nav.relist(place) } else if argument is .None && level.entry is .Some(entry) {
         if place(entry) is .Some(n) { s.level = .Some(TriggerLevel { entry: .Some(n), ..level }) } else { s.level = .None }
     }

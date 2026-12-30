@@ -377,6 +377,27 @@ test "the menu follows its entries when their order changes" {
     assert c.s.nav.at == .Some(2) && asks.s.level is .None && !asks.s.popup.open
 }
 
+test "an argument that the user gave follows its entries" {
+    // Arrange
+    let (moved, gone) = (chat(""), chat(""))
+    moved.types("/mo")
+    moved.press(.Enter)
+    moved.types("son")
+    moved.press(.Tab)
+    gone.types("/mo")
+    gone.press(.Enter)
+    gone.types("son")
+    gone.press(.Tab)
+    // Act
+    moved.s.relist(1, .Some(0)) { i => .Some(i + 3) }
+    gone.s.relist(1, .Some(0)) { _i => .None }
+    moved.press(.Enter)
+    gone.press(.Enter)
+    // Assert
+    assert moved.picks[0].arguments == [.Some(TriggerValue { text: "sonnet", entry: .Some(4) }), .None]
+    assert gone.picks[0].arguments == [.Some(TriggerValue { text: "sonnet" }), .None]
+}
+
 test "a new text in the place of an entry that asks for an argument ends the match" {
     // Arrange
     let (app, hand, part) = (chat(""), chat(""), chat(""))
