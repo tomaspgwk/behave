@@ -1,0 +1,112 @@
+namespace behave
+
+/// A list of 200 points at 100 from the top, in a page.
+priv const FEED: ScrollPort = ScrollPort { area: Area { y: 100.0, w: 200.0, h: 200.0 }, scroll: Spot { y: 300.0 }, most: Spot { y: 500.0 } }
+priv const EDGES: AutoScrollRules = AutoScrollRules {}
+
+test "a hand past the edge of a list continues to scroll it at full speed" {
+    // Arrange
+    let s = AutoScroll {}
+    // Act
+    let middle = s.step(Spot { x: 100.0, y: 200.0 }, [FEED], false, EDGES)
+    let past = s.step(Spot { x: 100.0, y: -20.0 }, [FEED], false, EDGES)
+    // Assert
+    assert middle.is_empty() && past == [ScrollBy { port: 0, by: Spot { y: -18.0 } }]
+}
+
+test "a hand over another thing, or at the side of the list, does not scroll it" {
+    // Arrange
+    let s = AutoScroll {}
+    let _ = s.step(Spot { x: 100.0, y: 200.0 }, [FEED], false, EDGES)
+    // Act
+    let side = s.step(Spot { x: 260.0, y: 20.0 }, [FEED], false, EDGES)
+    let trash = s.step(Spot { x: 100.0, y: 60.0 }, [FEED], true, EDGES)
+    let after = s.step(Spot { x: 100.0, y: 20.0 }, [FEED], false, EDGES)
+    // Assert
+    assert side.is_empty() && trash.is_empty() && after.is_empty()
+}
+
+test "a hand that was never over the list does not scroll it" {
+    // Arrange
+    let s = AutoScroll {}
+    // Act
+    let by = s.step(Spot { x: 100.0, y: -20.0 }, [FEED], false, EDGES)
+    // Assert
+    assert by.is_empty()
+}
+
+test "the edge starts after a fixed header, and a nearer hand is faster" {
+    // Arrange
+    let s = AutoScroll {}
+    let covered = ScrollPort { cover: ui.Insets { top: 40.0, right: 0.0, bottom: 0.0, left: 0.0 }, ..FEED }
+    // Act
+    let plain = s.step(Spot { x: 100.0, y: 180.0 }, [FEED], false, EDGES)
+    let below = s.step(Spot { x: 100.0, y: 180.0 }, [covered], false, EDGES)
+    let near_edge = s.step(Spot { x: 100.0, y: 150.0 }, [covered], false, EDGES)
+    // Assert
+    assert plain.is_empty() && below[0].by.y < 0.0 && near_edge[0].by.y < below[0].by.y
+}
+
+test "a list at its end lets its page scroll, and each axis has its part" {
+    // Arrange
+    let s = AutoScroll {}
+    let page = ScrollPort { area: Area { w: 200.0, h: 310.0 }, most: Spot { y: 90.0 } }
+    let full = ScrollPort { scroll: Spot { y: 500.0 }, parent: .Some(1), ..FEED }
+    let short = ScrollPort { scroll: Spot { y: 495.0 }, parent: .Some(1), ..FEED }
+    let wide = ScrollPort { most: Spot { x: 50.0 }, parent: .Some(1), ..FEED }
+    // Act
+    let by_page = s.step(Spot { x: 100.0, y: 298.0 }, [full, page], false, EDGES)
+    let rest = s.step(Spot { x: 100.0, y: 300.0 }, [short, page], false, EDGES)
+    let corner = s.step(Spot { x: 199.0, y: 299.0 }, [wide, page], false, EDGES)
+    // Assert
+    assert by_page.len() == 1 && by_page[0].port == 1 && rest == [ScrollBy { port: 0, by: Spot { y: 5.0 } }]
+    assert corner.len() == 2 && corner[0].by.x > 0.0 && corner[0].by.y == 0.0 && corner[1].by.y > 0.0
+}
+
+// Every way of a hand over a list and a page
+
+@derive(Eq, std.Show)
+priv struct ScrollWorld { auto: AutoScroll, list: f32, page: f32, was: bool, moved: bool }
+
+impl std.Hash for ScrollWorld { fn hash(w: Self) -> u64 { shown_hash(w) } }
+
+priv struct ScrollModel { forget_other: bool = false }
+
+priv const HANDS: [(f32, bool); 6] = [(200.0, false), (100.0, false), (300.0, false), (400.0, false), (20.0, false), (20.0, true)]
+
+impl verify.Named<u64> for ScrollModel { fn action_name(_m: Self, a: u64) -> str { "hand_$a" } }
+
+impl verify.Model<ScrollWorld, u64> for ScrollModel {
+    fn init(_m: Self, mut out: Vec<ScrollWorld>) { out.push(ScrollWorld { auto: AutoScroll {}, list: 40.0, page: 0.0, was: false, moved: false }) }
+
+    fn actions(_m: Self, _w: ScrollWorld, mut out: Vec<u64>) { for i in 0..HANDS.len() { out.push(i) } }
+
+    fn step(m: Self, old: ScrollWorld, i: u64) -> Option<ScrollWorld> {
+        let w = old.clone()
+        let (y, other) = HANDS[i]
+        let ports = [ScrollPort { scroll: Spot { y: w.list }, most: Spot { y: 60.0 }, ..FEED }, ScrollPort { area: Area { x: 900.0, w: 10.0, h: 10.0 }, scroll: Spot { y: w.page }, most: Spot { y: 30.0 } }]
+        w.was = if y >= 100.0 && y <= 300.0 { true } else if other { false } else { w.was }
+        w.moved = false
+        for by in w.auto.step(Spot { x: 100.0, y }, ports, other && !m.forget_other, EDGES) {
+            w.moved = true
+            if by.port == 0 { w.list += by.by.y } else { w.page += by.by.y }
+        }
+        .Some(w)
+    }
+
+    fn check(_m: Self, w: ScrollWorld, mut out: Vec<verify.FailureId>) {
+        must(w.list >= 0.0 && w.list <= 60.0, "the_scroll_is_in_its_limits", mut out)
+        must(w.was || !w.moved, "only_the_list_of_the_hand_scrolls", mut out)
+        must(w.page == 0.0, "a_part_that_does_not_have_the_hand_stays", mut out)
+    }
+}
+
+test "model: no way of the hand scrolls a list past its end, or a list that it left" {
+    let space = verify.spec<ScrollModel, ScrollWorld, u64>(ScrollModel {}).explore(.{ name: "auto_scroll", deadlock: false })
+    assert space.states_len() > 10
+}
+
+test "model: the check finds a list that scrolls when the hand is over another thing" {
+    let proof = verify.spec<ScrollModel, ScrollWorld, u64>(ScrollModel { forget_other: true }).try_explore(.{ name: "auto_scroll", deadlock: false }).verdict
+    verify.breaks("the_other_thing_is_lost", proof, op: .Some("state")).assert_caught()
+}
