@@ -1,0 +1,367 @@
+/// A field with a number: text that can be not complete, steps with the keys, the wheel, buttons that
+/// repeat, and a name that changes the number when the hand pulls it.
+namespace behave
+
+@derive(Eq, std.Show)
+pub struct NumberInputRules {
+    /// For a percentage, use `NumberStyle.unit_step` as its step. Without `small`, it is a tenth of a
+    /// step.
+    pub range: NumberRange = NumberRange {}
+    pub style: NumberStyle = NumberStyle {}
+    pub locale: Locale = ENGLISH_US
+    /// The wheel changes the number while the field has the focus.
+    pub wheel: bool = false
+    pub off: bool = false
+    pub read_only: bool = false
+}
+
+/// A hand that pulls the name of the field.
+@derive(Eq, std.Show, Copy)
+pub struct NumberPull { pub from: Spot, pub last: Spot, pub rest: f32 = 0.0, pub dragged: bool = false }
+
+@derive(Eq, std.Show, Copy)
+pub enum NumberInputBy { Typing, Key, Wheel, Button, Pull }
+
+/// Make it with `NumberInput.of`.
+@derive(Eq, std.Show)
+pub struct NumberInput {
+    pub input: Input = Input {}
+    /// The value that the text shows.
+    pub over: Option<f64> = .None
+    /// A person wrote the text since the last commit. Without it, the text can show less decimals than
+    /// the value has.
+    pub edited: bool = false
+    pub focused: bool = false
+    /// The text has no groups, thus a person can write or delete a digit in each place of it.
+    pub plain: bool = false
+    /// What changed the value since the last commit, and the value before.
+    pub by: Option<NumberInputBy> = .None
+    pub before: Option<f64> = .None
+    /// The button that a person holds, and whether its steps are large.
+    pub up: bool = true
+    pub large: bool = false
+    pub button: Repeat = Repeat {}
+    pub pull: Option<NumberPull> = .None
+    /// The wheel stopped when this time comes.
+    pub wheel_ms: Option<u64> = .None
+}
+
+pub enum NumberInputEvent {
+    Input { event: InputEvent }
+    /// After a press, the groups stay until the first edit, because the hand is selecting in them.
+    Focus { by_pointer: bool }
+    Blur
+    /// Enter also sends the form, after this event.
+    Enter
+    Step { up: bool, size: NumberSize }
+    /// Home and End, when there is a limit.
+    Edge { most: bool }
+    /// A key of a step went up.
+    KeyUp
+    Wheel { up: bool, size: NumberSize }
+    /// A button with an arrow. With `large`, the person has Shift down.
+    Button { up: bool, event: RepeatEvent, large: bool }
+    Grab { at: Spot }
+    Pull { at: Spot, size: NumberSize, upright: bool, per_step: f32 }
+    Drop { cancel: bool }
+    /// Send it at `NumberInput.wakes_at`.
+    Tick
+}
+
+/// What the application must do after an event.
+@derive(Eq, std.Show, Copy)
+pub struct NumberInputDone {
+    /// The value after the event. Nothing: the field is empty.
+    pub value: Option<f64>
+    /// `value` is new.
+    pub changed: bool = false
+    /// The person ended an action that changed the value: the moment to save.
+    pub commit: bool = false
+    /// Give the focus to the field.
+    pub focus: bool = false
+}
+
+/// The wheel has no release, thus a pause is the end of its action.
+const NUMBER_WHEEL_MS: u64 = 300
+
+/// The step of a style: the smallest percentage that it shows, or 1.
+pub fn NumberStyle.unit_step(s: NumberStyle) -> f64 {
+    if !s.percent { return 1.0 }
+    let decimals = 2 + std.num.max(s.most, s.least)
+    round_to(std.f64.pow(10.0, -decimals.to_f64()), decimals)
+}
+
+pub fn NumberInput.of(value: Option<f64>, rules: NumberInputRules) -> NumberInput {
+    let s = NumberInput {}
+    s.follow(value, rules)
+    s
+}
+
+/// Shows a value that comes from another place, or new rules. Call it also when the application
+/// refuses a value. What a person writes stays while it is that value.
+pub fn NumberInput.follow(mut s: NumberInput, value: Option<f64>, rules: NumberInputRules) {
+    if s.over != value {
+        s.over = value
+        if rules.read(s.input.text()) != ReadNumber.of(value) { return s.show(rules, value) }
+    }
+    if !s.edited { s.input.rewrite(rules.show(value, s.plain)) }
+}
+
+pub fn NumberInput.hear(mut s: NumberInput, event: NumberInputEvent, value: Option<f64>, rules: NumberInputRules, repeat: RepeatRules, now_ms: u64) -> NumberInputDone {
+    s.follow(value, rules)
+    let done = NumberInputDone { value }
+    let locked = rules.off || rules.read_only
+    match event {
+        .Input(e) => {
+            let refused = s.input.hear(s.plain_event(e, value, rules), InputRules { off: rules.off, read_only: rules.read_only }, { t => is_partial_number(t, rules.locale, rules.text_style(true), rules.range.min < 0.0) })
+            if refused is .Nothing { return done }
+            s.edited = true
+            match rules.read(s.input.text()) {
+                .Empty => s.put(.None, .Typing, mut done)
+                .Number(n) => if n >= rules.range.min && n <= rules.range.max { s.put(.Some(n), .Typing, mut done) }
+                .Other => {}
+            }
+        }
+        .Focus(by_pointer) => {
+            s.focused = true
+            s.plain = !by_pointer
+            s.follow(value, rules)
+        }
+        .Blur => {
+            s.finish_text(rules, mut done)
+            s.focused = false
+            s.plain = false
+            s.follow(done.value, rules)
+        }
+        .Enter => s.finish_text(rules, mut done)
+        .Step { up, size } => s.step(if up { 1.0 } else { -1.0 }, size, .Key, rules, mut done)
+        .Edge(most) => {
+            let to = if most { rules.range.top() } else { rules.range.min }
+            if locked || !std.f64.is_finite(to) { return done }
+            s.put(.Some(to), .Key, mut done)
+            s.show(rules, done.value)
+        }
+        .KeyUp => if s.by is .Some(.Key) { s.commit(mut done) }
+        .Wheel { up, size } => {
+            if !rules.wheel || !s.focused || locked { return done }
+            s.step(if up { 1.0 } else { -1.0 }, size, .Wheel, rules, mut done)
+            s.wheel_ms = .Some(now_ms + NUMBER_WHEEL_MS)
+        }
+        .Tick => {
+            if s.wheel_ms is .Some(at) && now_ms >= at { s.commit(mut done) }
+            s.press(.Tick, false, rules, repeat, now_ms, mut done)
+        }
+        .Button { up, event: e, large } => {
+            if s.button.press is .None { s.up = up }
+            if s.up != up || (e is .Press(_) | .Tap && !rules.can_step(value, up)) { return done }
+            s.press(e, large, rules, repeat, now_ms, mut done)
+        }
+        .Grab(at) => if !locked { s.pull = .Some(NumberPull { from: at, last: at }) }
+        .Pull { at, size, upright, per_step } => {
+            let .Some(p) = s.pull else { return done }
+            p.dragged = p.dragged || at.minus(p.from).is_drag()
+            p.rest += if upright { p.last.y - at.y } else { at.x - p.last.x }
+            p.last = at
+            let one = if per_step > 0.0 { per_step } else { 2.0 }
+            let steps = std.f32.trunc(p.rest / one)
+            p.rest -= steps * one
+            s.pull = .Some(p)
+            if steps != 0.0 { s.step(steps.to_f64(), size, .Pull, rules, mut done) }
+        }
+        .Drop(cancel) => {
+            let .Some(p) = s.pull else { return done }
+            s.pull = .None
+            s.commit(mut done)
+            if !p.dragged && !cancel {
+                s.input.line.select_all()
+                done.focus = true
+            }
+        }
+    }
+    done
+}
+
+/// When the state needs a `Tick`.
+pub fn NumberInput.wakes_at(s: NumberInput) -> Option<u64> {
+    let .Some(a) = s.wheel_ms else { return s.button.wakes_at() }
+    .Some(if s.button.wakes_at() is .Some(b) { std.num.min(a, b) } else { a })
+}
+
+/// Whether a button can do a step. If not, it is off.
+pub fn NumberInputRules.can_step(r: NumberInputRules, value: Option<f64>, up: bool) -> bool { !r.off && !r.read_only && !r.is_at_limit(value, up) }
+
+/// Whether the value is at the limit where a step goes: a button can look different from one of a
+/// field that is off.
+pub fn NumberInputRules.is_at_limit(r: NumberInputRules, value: Option<f64>, up: bool) -> bool { r.at_limit(value, up, r.whole_range()) }
+
+/// The event of a key. A key without one is for the text.
+pub fn number_input_key(key: ui.KeyIn, mods: ui.Mods, rules: NumberInputRules) -> Option<NumberInputEvent> {
+    if key is .Enter && !has_command(mods) { return .Some(.Enter) }
+    let arrow = key is .Up | .Down
+    match number_key(key, mods, .Upright, false)? {
+        .Step { up, size } => if arrow || !mods.opt { .Some(.Step { up, size }) } else { .None }
+        by => {
+            let to = if by is .Most { rules.range.top() } else { rules.range.min }
+            if mods.opt || rules.off || rules.read_only || !std.f64.is_finite(to) { .None } else { .Some(.Edge(by is .Most)) }
+        }
+    }
+}
+
+/// Draws the text field. `label` is its name for a screen reader.
+pub fn number_field<Msg>(mut v: ui.View<Msg>, key: str, label: str, s: NumberInput, value: Option<f64>, rules: NumberInputRules, spec: ui.FieldSpec, send: |move NumberInputEvent| -> Msg) {
+    v.text_field(key, label, s.input.line, spec) { move change => send(.Input(.Edit(move change))) }
+    let (steps, turns) = (s.by is .Some(.Key), rules.wheel && s.focused)
+    let id = v.last_id()
+    let by_pointer = !s.focused && v.is_hovered(id)
+    v.on_input_masked(ui.InputMask.of(.Key).with(.KeyUp).with(.Focus).with(.Blur).with(.Wheel), { move e =>
+        match e.kind {
+            .Focus => .Send(send(.Focus(by_pointer)))
+            .Blur => .Send(send(.Blur))
+            .Key { key, .. } => if number_input_key(key, e.mods, rules) is .Some(event) { .Send(send(event.clone())) } else { .Pass }
+            .KeyUp { .. } => if steps { .Send(send(.KeyUp)) } else { .Pass }
+            .Wheel { dx, dy, .. } => {
+                if !turns || e.mods.ctrl || e.mods.cmd || dy == 0.0 || std.f32.abs(dx) > std.f32.abs(dy) { return .Pass }
+                .Send(send(.Wheel { up: dy < 0.0, size: number_size_of(e.mods) }))
+            }
+            _ => .Pass
+        }
+    })
+    if value is .Some(n) { if std.f64.is_finite(rules.range.min) && std.f64.is_finite(rules.range.max) { v.describe_range(n.to_f32(), rules.range.min.to_f32(), rules.range.max.to_f32(), true, false) } }
+    if rules.off || rules.read_only { v.describe((if rules.off { ui.DISABLED } else { 0 }) | (if rules.read_only { ui.READ_ONLY } else { 0 }), s.input.line.value) }
+}
+
+/// Puts the behavior on the node just closed, which is the button of one direction. `off` turns only
+/// this button off.
+pub fn on_number_button<Msg>(mut v: ui.View<Msg>, s: NumberInput, up: bool, value: Option<f64>, rules: NumberInputRules, off: bool, name: str, send: |move NumberInputEvent| -> Msg) {
+    let held = if s.up == up { s.button } else { Repeat {} }
+    // A button at its limit is still on while a press lasts, because it must hear the release.
+    if off || (!rules.can_step(value, up) && held.press is .None) { v.describe(ui.DISABLED, "") }
+    if up {
+        on_repeat_with(mut v, held, name) { (event: RepeatEvent, mods: ui.Mods) -> Msg => send(.Button { up: true, event, large: mods.shift }) }
+    } else {
+        on_repeat_with(mut v, held, name) { (event: RepeatEvent, mods: ui.Mods) -> Msg => send(.Button { up: false, event, large: mods.shift }) }
+    }
+}
+
+/// Puts the pull on the node just closed: the name of the field, or a letter in it. A number goes up
+/// to the right, or up when it is `upright`, one step each `per_step` points. A click gives the focus
+/// to the field with all its text selected.
+pub fn on_number_pull<Msg>(mut v: ui.View<Msg>, s: NumberInput, upright: bool, per_step: f32, send: |move NumberInputEvent| -> Msg) {
+    let held = s.pull is .Some(_)
+    v.on_input_masked(ui.InputMask.pointer(), { move e =>
+        match e.kind {
+            .Down { button: .Left, .. } => .Send(send(.Grab(spot_of(e))))
+            .Move => if held { .Send(send(.Pull { at: spot_of(e), size: number_size_of(e.mods), upright, per_step })) } else { .Pass }
+            .Up { .. } => if held { .Send(send(.Drop(false))) } else { .Pass }
+            .Cancel => if held { .Send(send(.Drop(true))) } else { .Pass }
+            _ => .Pass
+        }
+    })
+}
+
+@derive(Eq, std.Show, Copy)
+priv enum ReadNumber { Empty, Number { value: f64 }, Other }
+
+priv fn ReadNumber.of(value: Option<f64>) -> ReadNumber { if value is .Some(n) { .Number(n) } else { .Empty } }
+
+priv fn NumberInputRules.read(r: NumberInputRules, text: str) -> ReadNumber {
+    if text.trim() == "" { return .Empty }
+    if parse_number(text, r.locale, r.text_style(true)) is .Some(n) { .Number(n) } else { .Other }
+}
+
+priv fn NumberInputRules.show(r: NumberInputRules, value: Option<f64>, plain: bool) -> str { if value is .Some(n) { format_number(n, r.locale, r.text_style(plain)) } else { "" } }
+
+/// The style with the decimals of the smallest step.
+priv fn NumberInputRules.text_style(r: NumberInputRules, plain: bool) -> NumberStyle {
+    let small = r.whole_range().small ?? r.range.step
+    let style = r.style.for_step(if decimals_of(small) > decimals_of(r.range.step) { small } else { r.range.step })
+    if plain { NumberStyle { grouped: false, ..style } } else { style }
+}
+
+priv fn NumberInputRules.whole_range(r: NumberInputRules) -> NumberRange {
+    let small = r.range.small ?? round_to(r.range.step / 10.0, decimals_of(r.range.step) + 1)
+    NumberRange { small: .Some(small), ..r.range }
+}
+
+priv fn NumberInputRules.at_limit(_r: NumberInputRules, value: Option<f64>, up: bool, range: NumberRange) -> bool {
+    let .Some(n) = value else { return false }
+    if up { n >= range.top() } else { n <= range.min }
+}
+
+priv fn number_size_of(mods: ui.Mods) -> NumberSize { if mods.shift { .Large } else if mods.opt { .Small } else { .Step } }
+
+/// Gives a value to the application, and keeps the one before for the commit.
+priv fn NumberInput.put(mut s: NumberInput, value: Option<f64>, by: NumberInputBy, mut done: NumberInputDone) {
+    if value == done.value { return }
+    if s.by is .None { s.before = done.value }
+    s.by = .Some(by)
+    s.over = value
+    done.value = value
+    done.changed = true
+}
+
+priv fn NumberInput.show(mut s: NumberInput, rules: NumberInputRules, value: Option<f64>) {
+    s.edited = false
+    s.plain = s.focused
+    s.input.set(rules.show(value, s.plain))
+}
+
+/// The edit of a text with groups, as an edit of the same text without them.
+priv fn NumberInput.plain_event(mut s: NumberInput, event: InputEvent, value: Option<f64>, rules: NumberInputRules) -> InputEvent {
+    let .Edit(change) = event else { return .Clear }
+    if s.plain || s.edited || change.operation is .Select || (change.basis is .Some(rev) && rev != s.input.line.rev) { return .Edit(change.clone()) }
+    s.input.line.select(change.selection.anchor, change.selection.caret)
+    s.plain = true
+    s.follow(value, rules)
+    .Edit(ui.FieldChange { selection: s.input.line.selection, basis: .None, ..change.clone() })
+}
+
+/// Steps from what the person wrote, or from 0. The text follows, also when the value is the same.
+priv fn NumberInput.step(mut s: NumberInput, steps: f64, size: NumberSize, by: NumberInputBy, rules: NumberInputRules, mut done: NumberInputDone) {
+    let whole = rules.whole_range()
+    let range = if size is .Small { NumberRange { step: whole.small ?? whole.step, ..whole } } else { whole }
+    if rules.off || rules.read_only || rules.at_limit(done.value, steps > 0.0, range) { return }
+    let from = if s.edited { match rules.read(s.input.text()) { .Empty => 0.0, .Number(n) => n, .Other => done.value ?? 0.0 } } else { done.value ?? 0.0 }
+    let to = if size is .Large { range.snap(std.f64.max(std.f64.min(from + steps * (range.large ?? range.step * 10.0), range.max), range.min)) } else { range.step_from(from, steps) }
+    s.put(.Some(to), by, mut done)
+    s.show(rules, done.value)
+}
+
+/// Enter, or the focus that leaves: the text becomes a value of the range, or goes back.
+priv fn NumberInput.finish_text(mut s: NumberInput, rules: NumberInputRules, mut done: NumberInputDone) {
+    if rules.off || rules.read_only { return }
+    if s.edited {
+        match rules.read(s.input.text()) {
+            .Empty => s.put(.None, .Typing, mut done)
+            .Number(n) => s.put(.Some(rules.range.snap(std.f64.max(std.f64.min(n, rules.range.max), rules.range.min))), .Typing, mut done)
+            // What the person wrote before can be out of the grid.
+            .Other => if s.by is .Some(.Typing) && done.value is .Some(n) { s.put(.Some(rules.range.snap(n)), .Typing, mut done) }
+        }
+    }
+    s.show(rules, done.value)
+    s.commit(mut done)
+}
+
+priv fn NumberInput.commit(mut s: NumberInput, mut done: NumberInputDone) {
+    s.wheel_ms = .None
+    if s.by is .None { return }
+    s.by = .None
+    done.commit = s.before != done.value
+}
+
+priv fn NumberInput.press(mut s: NumberInput, event: RepeatEvent, large: bool, rules: NumberInputRules, repeat: RepeatRules, now_ms: u64, mut done: NumberInputDone) {
+    let by_key = s.button.press is .Some(p) && p.by_key
+    match s.button.hear(event, repeat, now_ms) {
+        .Nothing => {}
+        .Step(_) => {
+            if event is .Press(_) | .Tap { s.large = large }
+            s.step(if s.up { 1.0 } else { -1.0 }, if s.large { .Large } else { .Step }, .Button, rules, mut done)
+            if !rules.can_step(done.value, s.up) { s.button.rest() }
+            if event is .Tap { s.commit(mut done) }
+        }
+        .End(_) => {
+            s.commit(mut done)
+            done.focus = event is .Release && !by_key
+        }
+    }
+}

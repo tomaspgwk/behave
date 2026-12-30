@@ -1,0 +1,501 @@
+namespace behave
+
+priv const NUMBER_HOLD: RepeatRules = RepeatRules {}
+
+/// A field with its value, as an application has it.
+priv struct Amount { s: NumberInput, value: Option<f64>, rules: NumberInputRules, now: u64 = 0, saved: Vec<Option<f64>> = [], refuses: bool = false }
+
+priv fn amount(value: Option<f64>, rules: NumberInputRules) -> Amount { Amount { s: NumberInput.of(value, rules), value, rules: rules.clone() } }
+
+priv fn Amount.send(mut a: Amount, event: NumberInputEvent) -> bool {
+    let done = a.s.hear(event, a.value, a.rules, NUMBER_HOLD, a.now)
+    if a.refuses {
+        a.s.follow(a.value, a.rules)
+        return done.focus
+    }
+    if done.changed { a.value = done.value }
+    if done.commit { a.saved.push(done.value) }
+    done.focus
+}
+
+/// Writes a text in the place of all that is there.
+priv fn Amount.write(mut a: Amount, text: str) {
+    let field = a.s.input.clone()
+    field.line.select_all()
+    let _ = a.send(.Input(field.edit(if text == "" { .Backspace } else { .Type }, text)))
+}
+
+priv fn Amount.key(mut a: Amount, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) { if number_input_key(key, mods, a.rules) is .Some(e) { let _ = a.send(e) } }
+priv fn Amount.text(a: Amount) -> str { a.s.input.text() }
+
+priv const NUMBER_ALT: ui.Mods = ui.Mods { opt: true }
+
+test "the text has the style of the value, and no groups while it has the focus" {
+    // Arrange
+    let a = amount(.Some(1234567.5), NumberInputRules { style: NumberStyle { before: "$$", least: 2 } })
+    let german = amount(.Some(1234.5), NumberInputRules { locale: SPANISH_AR })
+    // Act
+    let away = (a.text(), german.text())
+    let _ = a.send(.Focus(false))
+    let _ = german.send(.Focus(false))
+    let on = (a.text(), german.text())
+    let _ = a.send(.Blur)
+    // Assert
+    assert away == ("$$1,234,567.50", "1.234,5") && on == ("$$1234567.50", "1234,5") && a.text() == "$$1,234,567.50" && a.saved.is_empty()
+}
+
+test "the value follows the text only while it is a number in the limits, and Enter puts it in them" {
+    // Arrange
+    let a = amount(.Some(5.0), NumberInputRules { range: NumberRange { min: 1.0, max: 10.0 } })
+    let _ = a.send(.Focus(false))
+    // Act
+    a.write("7")
+    a.write("70")
+    let typed = a.value
+    a.key(.Enter)
+    // Assert
+    assert typed == .Some(7.0) && a.value == .Some(10.0) && a.text() == "10" && a.saved == [.Some(10.0)]
+}
+
+test "a letter does not go in, a text that can become a number does, and it goes back at the end" {
+    // Arrange
+    let a = amount(.Some(5.0), NumberInputRules {})
+    let _ = a.send(.Focus(false))
+    // Act
+    a.write("x")
+    let letter = a.text()
+    a.write("-")
+    let open = (a.text(), a.value)
+    let _ = a.send(.Blur)
+    // Assert
+    assert letter == "5" && open == ("-", .Some(5.0)) && a.text() == "5" && a.saved.is_empty()
+}
+
+test "a sign does not go in when no number is below zero, and an empty text is no value" {
+    // Arrange
+    let a = amount(.Some(5.0), NumberInputRules { range: NumberRange { min: 0.0 } })
+    // Act
+    a.write("-")
+    let sign = a.text()
+    a.write("")
+    let empty = a.value
+    let _ = a.send(.Blur)
+    // Assert
+    assert sign == "5" && empty is .None && a.text() == "" && a.saved == [.None]
+}
+
+test "a text that stops to be a number goes back to a value of the grid" {
+    // Arrange
+    let a = amount(.Some(8.0), NumberInputRules { range: NumberRange { min: -4.0, step: 4.0 } })
+    // Act
+    a.write("-1")
+    let typed = a.value
+    a.write("-")
+    a.key(.Enter)
+    // Assert
+    assert typed == .Some(-1.0) && a.value == .Some(0.0) && a.text() == "0" && a.saved == [.Some(0.0)]
+}
+
+test "a comma in a wrong place is not a number" {
+    // Arrange
+    let a = amount(.Some(1000.0), NumberInputRules {})
+    let _ = a.send(.Focus(false))
+    // Act
+    a.write("12,5")
+    let _ = a.send(.Blur)
+    // Assert
+    assert a.value == .Some(1000.0) && a.text() == "1,000"
+}
+
+test "End and the button stop at the last value of the grid, and a small step goes on" {
+    // Arrange
+    let a = amount(.Some(3.0), NumberInputRules { range: NumberRange { min: 0.0, max: 10.0, step: 3.0 } })
+    // Act
+    a.key(.End)
+    let end = a.value
+    let on = (a.rules.can_step(a.value, true), a.rules.is_at_limit(a.value, true), a.rules.can_step(a.value, false))
+    a.key(.Up, NUMBER_ALT)
+    // Assert
+    assert end == .Some(9.0) && on == (false, true, true) && a.value == .Some(9.3)
+}
+
+test "a field that is off is not at its limit, and Home without a limit is for the caret" {
+    // Arrange
+    let off = NumberInputRules { range: NumberRange { max: 10.0 }, off: true }
+    // Act, Assert
+    assert !off.can_step(.Some(5.0), true) && !off.is_at_limit(.Some(5.0), true)
+    assert number_input_key(.Home, ui.Mods {}, NumberInputRules {}) is .None && number_input_key(.Left, ui.Mods {}, NumberInputRules {}) is .None && number_input_key(.PageUp, NUMBER_ALT, NumberInputRules {}) is .None
+}
+
+test "the small steps add up without an error, and show" {
+    // Arrange
+    let a = amount(.Some(1.0), NumberInputRules { range: NumberRange { step: 0.7 } })
+    let percent = amount(.Some(0.12), NumberInputRules { range: NumberRange { step: PERCENT_NUMBER.unit_step() }, style: PERCENT_NUMBER })
+    // Act
+    a.key(.Up, NUMBER_ALT)
+    let whole = percent.text()
+    percent.key(.Up, NUMBER_ALT)
+    let _ = percent.send(.KeyUp)
+    percent.key(.Up, NUMBER_ALT)
+    // Assert
+    assert a.value == .Some(1.05) && whole == "12%" && percent.value == .Some(0.122) && percent.text() == "12.2%"
+}
+
+test "a percentage steps by the smallest one that it shows" {
+    // Arrange
+    let a = amount(.None, NumberInputRules { range: NumberRange { step: PERCENT_NUMBER.unit_step() }, style: PERCENT_NUMBER })
+    // Act
+    a.write("25%")
+    a.key(.Enter)
+    let typed = (a.value, a.text())
+    a.key(.Up)
+    let up = a.value
+    a.key(.PageUp)
+    // Assert
+    assert typed == (.Some(0.25), "25%") && up == .Some(0.26) && a.value == .Some(0.36) && a.text() == "36%"
+    assert NumberStyle { least: 2, ..PERCENT_NUMBER.clone() }.unit_step() == 0.0001 && PLAIN_NUMBER.unit_step() == 1.0
+}
+
+priv fn number_from_empty(key: ui.KeyIn, mods: ui.Mods, min: f64) -> Option<f64> {
+    let a = amount(.None, NumberInputRules { range: NumberRange { min } })
+    a.key(key, mods)
+    a.value
+}
+
+test "a step from an empty field starts at zero and stays in the limits" {
+    // Arrange
+    let low = std.f64.NEG_INFINITY
+    // Act
+    let seen = [number_from_empty(.Up, ui.Mods {}, 5.0), number_from_empty(.Down, ui.Mods {}, low), number_from_empty(.PageUp, ui.Mods {}, low), number_from_empty(.Up, ui.Mods { shift: true }, low), number_from_empty(.Up, NUMBER_ALT, low)]
+    // Assert
+    assert seen == [.Some(5.0), .Some(-1.0), .Some(10.0), .Some(10.0), .Some(0.1)]
+}
+
+test "a step starts from what the person wrote, also when it is not the value" {
+    // Arrange
+    let texts = [("-", 5.0f64), ("", 1.0f64), ("4", 5.0f64)]
+    for (text, want) in texts {
+        let a = amount(.Some(4.0), NumberInputRules {})
+        // Act
+        a.write(text)
+        a.key(.Up)
+        // Assert
+        assert a.value == .Some(want)
+    }
+}
+
+test "a commit says the value at the end of an action, when it is not the one before" {
+    // Arrange
+    let a = amount(.Some(4.0), NumberInputRules {})
+    // Act
+    a.key(.Up)
+    a.key(.Up)
+    let _ = a.send(.KeyUp)
+    a.key(.Up)
+    a.key(.Down)
+    let _ = a.send(.KeyUp)
+    let _ = a.send(.Blur)
+    // Assert
+    assert a.saved == [.Some(6.0)]
+}
+
+test "after a value of the application, the same change of the person is one more commit" {
+    // Arrange
+    let a = amount(.Some(4.0), NumberInputRules {})
+    // Act
+    a.write("6")
+    a.key(.Enter)
+    a.value = .Some(4.0)
+    a.s.follow(a.value, a.rules)
+    let shown = a.text()
+    a.write("6")
+    a.key(.Enter)
+    // Assert
+    assert shown == "4" && a.saved == [.Some(6.0), .Some(6.0)]
+}
+
+test "a value that the application refuses gives back the text, and nothing is saved" {
+    // Arrange
+    let a = amount(.Some(4.0), NumberInputRules {})
+    a.refuses = true
+    // Act
+    a.write("6")
+    let typed = a.text()
+    a.key(.Up)
+    let _ = a.send(.KeyUp)
+    // Assert
+    assert typed == "4" && a.text() == "4" && a.value == .Some(4.0) && a.saved.is_empty()
+}
+
+test "a text that shows less decimals does not change the value" {
+    // Arrange
+    let a = amount(.Some(1.23456), NumberInputRules { style: NumberStyle { most: 2 } })
+    // Act
+    let _ = a.send(.Focus(false))
+    a.key(.Enter)
+    let _ = a.send(.Blur)
+    // Assert
+    assert a.text() == "1.23" && a.value == .Some(1.23456) && a.saved.is_empty()
+}
+
+test "a held button goes on until its limit, and saves one time" {
+    // Arrange
+    let a = amount(.Some(4.0), NumberInputRules { range: NumberRange { max: 6.0 } })
+    // Act
+    let _ = a.send(.Button { up: true, event: .Press(false), large: false })
+    a.now = 400
+    let _ = a.send(.Tick)
+    a.now = 460
+    let _ = a.send(.Tick)
+    let waits = a.s.wakes_at()
+    let focus = a.send(.Button { up: true, event: .Release, large: false })
+    let at_limit = a.send(.Button { up: true, event: .Press(false), large: false })
+    // Assert
+    assert a.value == .Some(6.0) && waits is .None && focus && a.saved == [.Some(6.0)] && !at_limit && a.s.button.press is .None
+}
+
+test "Shift makes the steps of a button large, and a screen reader does one step" {
+    // Arrange
+    let a = amount(.Some(0.0), NumberInputRules {})
+    // Act
+    let _ = a.send(.Button { up: true, event: .Press(false), large: true })
+    a.now = 400
+    let _ = a.send(.Tick)
+    let _ = a.send(.Button { up: true, event: .Release, large: false })
+    let _ = a.send(.Button { up: false, event: .Tap, large: false })
+    // Assert
+    assert a.saved == [.Some(20.0), .Some(19.0)]
+}
+
+test "the wheel changes only a field with the focus, and a pause saves" {
+    // Arrange
+    let a = amount(.Some(5.0), NumberInputRules { wheel: true })
+    // Act
+    let _ = a.send(.Wheel { up: true, size: .Step })
+    let away = a.value
+    let _ = a.send(.Focus(false))
+    let _ = a.send(.Wheel { up: true, size: .Step })
+    a.now = 100
+    let _ = a.send(.Wheel { up: true, size: .Step })
+    a.now = 350
+    let _ = a.send(.Tick)
+    let early = a.saved.len()
+    a.now = a.s.wakes_at() ?? 0
+    let _ = a.send(.Tick)
+    // Assert
+    assert away == .Some(5.0) && early == 0 && a.now == 400 && a.saved == [.Some(7.0)] && a.s.wakes_at() is .None
+}
+
+test "a slow pull goes as far as a fast one, and saves at its end" {
+    // Arrange
+    let a = amount(.Some(0.0), NumberInputRules {})
+    let up = amount(.Some(0.0), NumberInputRules {})
+    // Act
+    let _ = a.send(.Grab(Spot {}))
+    for x in 1..10u64 { let _ = a.send(.Pull { at: Spot { x: x.to_f32() }, size: .Step, upright: false, per_step: 2.0 }) }
+    let during = (a.value, a.saved.len())
+    let focus = a.send(.Drop(false))
+    let _ = up.send(.Grab(Spot { y: 100.0 }))
+    let _ = up.send(.Pull { at: Spot { y: 91.0 }, size: .Large, upright: true, per_step: 4.0 })
+    let _ = up.send(.Drop(true))
+    // Assert
+    assert during == (.Some(4.0), 0) && !focus && a.saved == [.Some(4.0)] && up.saved == [.Some(20.0)]
+}
+
+test "a click on the name selects all the text, and a field that nobody can change does not move" {
+    // Arrange
+    let a = amount(.Some(12.0), NumberInputRules {})
+    let locked = amount(.Some(12.0), NumberInputRules { read_only: true })
+    // Act
+    let _ = a.send(.Grab(Spot {}))
+    let focus = a.send(.Drop(false))
+    let _ = locked.send(.Grab(Spot {}))
+    locked.write("5")
+    locked.key(.Up)
+    let _ = locked.send(.Button { up: true, event: .Tap, large: false })
+    // Assert
+    assert focus && a.s.input.selected() == TextRange { start: 0, end: 2 } && locked.s.pull is .None && locked.value == .Some(12.0) && locked.text() == "12"
+}
+
+// The field in a window, with its name and its buttons
+
+priv enum AmountMsg { Hear { event: NumberInputEvent }, Other }
+
+impl ui.App<AmountMsg> for Amount {
+    fn draw(a: Self, mut v: ui.View<AmountMsg>) {
+        v.col("root", ui.Box { h: .Fill }) { mut v =>
+            v.rect("name", ui.Box { w: .Fixed(100.0), h: .Fixed(20.0) })
+            on_number_pull(mut v, a.s, false, 2.0) { move e => .Hear(move e) }
+            v.row("group", ui.Box { h: .Fixed(40.0) }) { mut v =>
+                v.rect("less", ui.Box { w: .Fixed(30.0), h: .Fixed(30.0) })
+                on_number_button(mut v, a.s, false, a.value, a.rules, false, "Less") { move e => .Hear(move e) }
+                number_field(mut v, "field", "Amount", a.s, a.value, a.rules, ui.FieldSpec { w: .Fixed(200.0) }) { move e => .Hear(move e) }
+                v.rect("more", ui.Box { w: .Fixed(30.0), h: .Fixed(30.0) })
+                on_number_button(mut v, a.s, true, a.value, a.rules, false, "More") { move e => .Hear(move e) }
+            }
+            v.button("other", "Other", .Other)
+        }
+    }
+    fn on(mut a: Self, msg: AmountMsg, mut cmds: ui.Cmds<AmountMsg>) {
+        if msg is .Hear(e) && a.send(e) { cmds.focus(ui.key("root").child("group").child("field")) }
+    }
+}
+
+test "in the scene a person writes a number, steps it with the keys, and leaves" {
+    // Arrange
+    let d = hand_stage<Amount, AmountMsg>(amount(.Some(1000.0), NumberInputRules { range: NumberRange { min: -5000.0, max: 5000.0 } }))
+    let group = ui.key("root").child("group")
+    d.focus(group.child("field"))
+    // Act
+    let focused = d.app.text()
+    d.key(.End)
+    let end = d.app.value
+    d.put(.Commit { text: "x" })
+    d.key(.Backspace)
+    d.key(.Backspace)
+    d.put(.Commit { text: "7" })
+    d.key(.Up)
+    d.host(ui.engine.EV_KEY_UP, 0, 13, 13)
+    let stepped = (d.app.text(), d.app.saved.len())
+    d.focus(ui.key("root").child("other"))
+    // Assert
+    assert focused == "1000" && end == .Some(5000.0) && stepped == ("508", 1) && d.app.text() == "508" && d.app.saved == [.Some(508.0)]
+}
+
+test "in the scene the caret goes where the person presses, in a text that loses its groups" {
+    // Arrange
+    let d = hand_stage<Amount, AmountMsg>(amount(.Some(1234567.0), NumberInputRules {}))
+    let r = area_of(d.scene.rect_of(ui.key("root").child("group").child("field")) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0))
+    // Act
+    d.down(r.x + 1.0, r.y + 15.0)
+    d.up(r.x + 1.0, r.y + 15.0)
+    let pressed = d.app.text()
+    d.put(.Commit { text: "9" })
+    // Assert
+    assert pressed == "1,234,567" && d.app.text() == "91234567" && d.app.value == .Some(91234567.0)
+}
+
+test "in the scene the buttons give the focus to the field after a pointer, and keep it after a key" {
+    // Arrange
+    let d = hand_stage<Amount, AmountMsg>(amount(.Some(4.0), NumberInputRules { range: NumberRange { max: 6.0 } }))
+    let group = ui.key("root").child("group")
+    let more = area_of(d.scene.rect_of(group.child("more")) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)).middle()
+    // Act
+    d.down(more.x, more.y)
+    d.up(more.x, more.y)
+    let by_pointer = (d.app.value, d.scene.focused() == group.child("field"))
+    d.focus(group.child("less"))
+    d.key(.Enter)
+    d.host(ui.engine.EV_KEY_UP, 0, 13, 13)
+    let by_key = (d.app.value, d.scene.focused() == group.child("less"))
+    d.host(ui.engine.EV_DOWN, WITH_SHIFT, (more.x * 16.0).to_i32(), (more.y * 16.0).to_i32())
+    d.host(ui.engine.EV_UP, WITH_SHIFT, (more.x * 16.0).to_i32(), (more.y * 16.0).to_i32())
+    let far = d.app.value
+    d.down(more.x, more.y)
+    d.up(more.x, more.y)
+    // Assert
+    assert by_pointer == (.Some(5.0), true) && by_key == (.Some(4.0), true) && far == .Some(6.0) && d.app.saved == [.Some(5.0), .Some(4.0), .Some(6.0)]
+}
+
+test "in the scene the name changes the number, and a click on it selects the text" {
+    // Arrange
+    let d = hand_stage<Amount, AmountMsg>(amount(.Some(0.0), NumberInputRules {}))
+    // Act
+    d.down(10.0, 10.0)
+    d.pull(20.0, 10.0)
+    d.pull(500.0, 10.0)
+    d.up(500.0, 10.0)
+    let pulled = d.app.value
+    d.down(10.0, 10.0)
+    d.up(10.0, 10.0)
+    d.put(.Commit { text: "8" })
+    // Assert
+    assert pulled == .Some(245.0) && d.scene.focused() == ui.key("root").child("group").child("field") && d.app.value == .Some(8.0)
+}
+
+test "in the scene the wheel is for the field only while it has the focus" {
+    // Arrange
+    let d = hand_stage<Amount, AmountMsg>(amount(.Some(5.0), NumberInputRules { wheel: true }))
+    let at = area_of(d.scene.rect_of(ui.key("root").child("group").child("field")) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)).middle()
+    // Act
+    d.put(.Wheel { x: at.x, y: at.y, dy: -10.0 })
+    let away = d.app.value
+    d.focus(ui.key("root").child("group").child("field"))
+    d.put(.Wheel { x: at.x, y: at.y, dy: -10.0 })
+    d.put(.Wheel { x: at.x, y: at.y, dy: -1.0, dx: 9.0 })
+    // Assert
+    assert away == .Some(5.0) && d.app.value == .Some(6.0)
+}
+
+// Every order of the keys, the text, the wheel and a button
+
+@derive(Eq, std.Show)
+priv struct AmountWorld { s: NumberInput, value: Option<f64>, saved: Option<f64>, now: u64 = 0, moves: u64 }
+
+impl std.Hash for AmountWorld { fn hash(w: Self) -> u64 { shown_hash(w) } }
+
+@derive(Eq, std.Show, Copy)
+priv enum AmountAct { Digit, Minus, Erase, Up, Far, KeyUp, Enter, Focus, Blur, Press, Release, Wait }
+
+/// `silent` loses the commit of the key that goes up.
+priv struct AmountModel { silent: bool = false }
+
+impl verify.Named<AmountAct> for AmountModel { fn action_name(_m: Self, a: AmountAct) -> str { std.text.show(a) } }
+
+priv fn amount_rules() -> NumberInputRules { NumberInputRules { range: NumberRange { min: -4.0, max: 20.0, step: 4.0 } } }
+
+impl verify.Model<AmountWorld, AmountAct> for AmountModel {
+    fn init(_m: Self, mut out: Vec<AmountWorld>) { out.push(AmountWorld { s: NumberInput.of(.Some(8.0), amount_rules()), value: .Some(8.0), saved: .Some(8.0), moves: 5 }) }
+
+    fn actions(_m: Self, w: AmountWorld, mut out: Vec<AmountAct>) {
+        if w.moves == 0 { return }
+        for a in [AmountAct.Digit, .Minus, .Erase, .Up, .Far, .KeyUp, .Enter, .Focus, .Blur, .Release, .Wait] { out.push(a) }
+        if w.s.button.press is .None { out.push(.Press) }
+    }
+
+    fn step(m: Self, old: AmountWorld, act: AmountAct) -> Option<AmountWorld> {
+        let w = old.clone()
+        w.moves -= 1
+        let field = w.s.input
+        let event: NumberInputEvent = match act {
+            .Digit => .Input(field.edit(.Type, "1"))
+            .Minus => .Input(field.edit(.Type, "-"))
+            .Erase => .Input(field.edit(.Backspace, ""))
+            .Up => .Step { up: true, size: .Step }
+            .Far => .Edge(true)
+            .KeyUp => .KeyUp
+            .Enter => .Enter
+            .Focus => .Focus(false)
+            .Blur => .Blur
+            .Press => .Button { up: true, event: .Press(false), large: false }
+            .Release => .Button { up: w.s.up, event: .Release, large: false }
+            .Wait => {
+                w.now += 500
+                NumberInputEvent.Tick
+            }
+        }
+        let done = w.s.hear(event, w.value, amount_rules(), NUMBER_HOLD, w.now)
+        if done.changed { w.value = done.value }
+        if done.commit && !(m.silent && act is .KeyUp) { w.saved = done.value }
+        .Some(w)
+    }
+
+    fn check(_m: Self, w: AmountWorld, mut out: Vec<verify.FailureId>) {
+        let range = amount_rules().range
+        let on_grid = if w.value is .Some(n) { range.snap(n) == n } else { true }
+        must(if w.value is .Some(n) { n >= range.min && n <= range.max } else { true }, "the_value_is_in_the_limits", mut out)
+        must(w.s.edited || on_grid || w.s.by is .Some(_), "a_value_without_an_action_is_on_the_grid", mut out)
+        must(w.s.by is .Some(_) || w.value == w.saved, "a_change_that_ended_is_saved", mut out)
+        must(w.s.edited || w.s.input.text() == NumberInput.of(w.value, amount_rules()).input.text(), "a_text_that_nobody_wrote_is_the_value", mut out)
+    }
+}
+
+test "model: each change of a person is saved at the end of its action" {
+    let space = verify.spec<AmountModel, AmountWorld, AmountAct>(AmountModel {}).explore(.{ name: "number_input", deadlock: false })
+    assert space.states_len() > 500
+}
+
+test "model: the check finds a key that does not save" {
+    let proof = verify.spec<AmountModel, AmountWorld, AmountAct>(AmountModel { silent: true }).try_explore(.{ name: "number_input", deadlock: false }).verdict
+    verify.breaks("the_key_does_not_save", proof, op: .Some("state")).assert_caught()
+}
