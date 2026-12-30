@@ -39,9 +39,9 @@ test "the application stops the steps at a limit, and the press has its end" {
     assert after is .Nothing && s.wakes_at() is .None && s.hear(.Release, STEPS, 5001) is .End(1)
 }
 
-priv struct Stepper { arrow: Repeat = Repeat {}, now: u64 = 0, steps: u64 = 0, ends: u64 = 0 }
+priv struct RepeatDesk { arrow: Repeat = Repeat {}, now: u64 = 0, steps: u64 = 0, ends: u64 = 0 }
 
-impl ui.App<RepeatEvent> for Stepper {
+impl ui.App<RepeatEvent> for RepeatDesk {
     fn draw(a: Self, mut v: ui.View<RepeatEvent>) {
         v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             v.col("more", ui.Box { w: .Fixed(40.0), h: .Fixed(40.0) }) { _ => {} }
@@ -60,7 +60,7 @@ impl ui.App<RepeatEvent> for Stepper {
 
 test "a click is one step, and the button knows when the pointer leaves it" {
     // Arrange
-    let d = hand_stage<Stepper, RepeatEvent>(Stepper {})
+    let d = hand_stage<RepeatDesk, RepeatEvent>(RepeatDesk {})
     // Act
     d.down(20.0, 20.0)
     d.up(20.0, 20.0)
@@ -75,7 +75,7 @@ test "a click is one step, and the button knows when the pointer leaves it" {
 
 test "a key does one step for each press, however frequently it repeats, and a screen reader does one" {
     // Arrange
-    let d = hand_stage<Stepper, RepeatEvent>(Stepper {})
+    let d = hand_stage<RepeatDesk, RepeatEvent>(RepeatDesk {})
     d.focus(ui.key("root").child("more"))
     // Act
     d.key(.Enter)
