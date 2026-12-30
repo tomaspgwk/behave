@@ -1,0 +1,224 @@
+/// A day or a range that a person writes in a field, or selects in a calendar that a button opens.
+namespace behave
+
+@derive(Eq, std.Show)
+pub struct DatePickerRules {
+    pub calendar: CalendarRules = CalendarRules {}
+    /// The window stays open after a choice.
+    pub stays: bool = false
+}
+
+/// The value is a `CalendarValue.One` or a `CalendarValue.Range`. A range has two fields, and `end`
+/// is the second one.
+@derive(Eq, std.Show)
+pub struct DatePicker {
+    pub calendar: Calendar
+    pub popup: Popup = Popup {}
+    /// The value over which a person wrote. After a different one, the texts do not count.
+    pub over: Option<CalendarValue> = .None
+    pub texts: [Option<str>; 2] = [.None, .None]
+    /// The text is not a day that a person can select.
+    pub bad: [bool; 2] = [false, false]
+}
+
+@derive(Eq, std.Show)
+pub enum DatePickerEvent {
+    Calendar { event: CalendarEvent }
+    Popup { event: PopupEvent }
+    Write { end: bool, text: str }
+    /// Enter, or the focus left the field. Enter also sends the form, after this event.
+    Commit { end: bool }
+    /// A button with a ready value, as "Last 7 days".
+    Preset { value: CalendarValue }
+    /// The button that takes the value away.
+    Clear
+}
+
+/// What the application must do after an event.
+@derive(Eq, std.Show)
+pub struct DatePickerDone {
+    /// The new value.
+    pub value: Option<CalendarValue> = .None
+    /// What happened to the window. When it opens, give the focus to the calendar.
+    pub popup: PopupDone = .Nothing
+    /// Give the focus to the first field.
+    pub focus: bool = false
+}
+
+pub fn DatePicker.of(value: CalendarValue, rules: DatePickerRules, today: Date) -> DatePicker { DatePicker { calendar: Calendar.open(value, rules.calendar, today) } }
+
+pub fn DatePicker.hear(mut s: DatePicker, event: DatePickerEvent, value: CalendarValue, rules: DatePickerRules, locale: Locale, today: Date, now_ms: u64) -> DatePickerDone {
+    let done = DatePickerDone {}
+    match event {
+        .Popup(e) => s.turn_window(e, value, rules, today, now_ms, mut done)
+        .Calendar(e) => {
+            let start = s.calendar.pick.start
+            match s.calendar.hear(e, value, rules.calendar, today) {
+                .Change(new) => s.take(new, value, mut done)
+                .Chosen(new) => {
+                    s.take(new, value, mut done)
+                    s.close(rules, value, today, now_ms, mut done)
+                }
+                .Nothing => if s.calendar.pick.start != start { s.forget() }
+            }
+        }
+        .Write { end, text } => {
+            if rules.calendar.off || rules.calendar.read_only { return done }
+            if !s.knows(value) {
+                s.forget()
+                s.over = .Some(value.clone())
+            }
+            s.texts[date_end(end)] = .Some(text.clone())
+        }
+        .Commit(end) => if s.knows(value) { s.commit(end, value, rules.calendar, locale, today, mut done) }
+        .Preset(new) => {
+            if !rules.calendar.takes(new) { return done }
+            s.take(new, value, mut done)
+            s.follow(new, rules)
+            s.close(rules, value, today, now_ms, mut done)
+        }
+        .Clear => {
+            if rules.calendar.off || rules.calendar.read_only { return done }
+            s.take(value.emptied(), value, mut done)
+            done.focus = true
+        }
+    }
+    done
+}
+
+/// Turns the calendar to a value that comes from another place.
+pub fn DatePicker.follow(mut s: DatePicker, value: CalendarValue, rules: DatePickerRules) { if value.first() is .Some(date) { s.calendar.show(date, rules.calendar) } }
+
+/// The text of a field: what the person wrote, or the day of the value. While a person makes a
+/// range in the calendar, the first field has its start.
+pub fn DatePicker.text(s: DatePicker, end: bool, value: CalendarValue, locale: Locale) -> str {
+    if s.knows(value) && s.texts[date_end(end)] is .Some(text) { return text.clone() }
+    if s.shown_date(end, value) is .Some(date) { format_date(date, locale, locale.numeric) } else { "" }
+}
+
+/// Whether a field shows as invalid: its text is not a day that a person can select, or the value
+/// has a day that the rules do not permit.
+pub fn DatePicker.is_bad(s: DatePicker, end: bool, value: CalendarValue, rules: DatePickerRules) -> bool {
+    if s.knows(value) && s.bad[date_end(end)] { return true }
+    if held_date(end, value) is .Some(date) { !rules.calendar.is_on(date) } else { false }
+}
+
+pub fn DatePicker.problem(s: DatePicker, value: CalendarValue, rules: DatePickerRules, required: bool) -> Option<FormProblem> {
+    if s.is_bad(false, value, rules) || s.is_bad(true, value, rules) { return .Some(.NotAValue) }
+    if required && value.first() is .None { .Some(.Missing) } else { .None }
+}
+
+/// Whether there is nothing for the button of `Clear`.
+pub fn DatePicker.is_empty(s: DatePicker, value: CalendarValue) -> bool { value.first() is .None && s.calendar.pick.start is .None }
+
+/// Draws the text field of a day. `key` is also the name of the control for the window that Alt
+/// with Down opens. The error of the field shows with `DatePicker.is_bad`.
+pub fn date_picker_field<Msg>(mut v: ui.View<Msg>, key: str, label: str, s: DatePicker, end: bool, value: CalendarValue, rules: DatePickerRules, locale: Locale, spec: ui.FieldSpec, send: |move DatePickerEvent| -> Msg) {
+    let text = s.text(end, value, locale)
+    let written = s.knows(value) && s.texts[date_end(end)] is .Some(_)
+    let opens = !s.popup.open && !rules.calendar.off
+    v.field(key, label, text, spec) { move t => send(date_written(end, t)) }
+    v.on_input_masked(ui.InputMask.of(.Key).with(.Blur), { move e =>
+        match e.kind {
+            .Key { key: .Enter, .. } if !has_command(e.mods) => .Send(send(date_commit(end)))
+            .Key { key: .Down, .. } if e.mods.opt && opens => .Send(send(.Popup(.Open { from: key.clone(), area: area_of(e.rect) })))
+            .Blur => if written { .Send(send(date_commit(end))) } else { .Pass }
+            _ => .Pass
+        }
+    })
+    if rules.calendar.off || rules.calendar.read_only { v.describe((if rules.calendar.off { ui.DISABLED } else { 0 }) | (if rules.calendar.read_only { ui.READ_ONLY } else { 0 }), text) }
+}
+
+@derive(Eq, std.Show, Copy)
+priv enum WrittenDate { Empty, Bad, Day { date: Date } }
+
+priv fn WrittenDate.of(date: Option<Date>) -> WrittenDate { if date is .Some(d) { .Day(d) } else { .Empty } }
+
+priv fn WrittenDate.day(w: WrittenDate) -> Option<Date> { if w is .Day(d) { .Some(d) } else { .None } }
+
+priv fn date_end(end: bool) -> u64 { if end { 1 } else { 0 } }
+priv fn date_written(end: bool, text: str) -> DatePickerEvent { .Write { end, text: text.clone() } }
+priv fn date_commit(end: bool) -> DatePickerEvent { .Commit(end) }
+
+/// The day of the value that a field has.
+priv fn held_date(end: bool, value: CalendarValue) -> Option<Date> {
+    match value {
+        .One(date) => if end { .None } else { date }
+        .Range(.Some(span)) => .Some(if end { span.end } else { span.start })
+        _ => .None
+    }
+}
+
+priv fn DatePicker.shown_date(s: DatePicker, end: bool, value: CalendarValue) -> Option<Date> {
+    if value is .Range(_) && s.calendar.pick.start is .Some(start) { return if end { .None } else { .Some(start) } }
+    held_date(end, value)
+}
+
+/// Whether the texts are over this value.
+priv fn DatePicker.knows(s: DatePicker, value: CalendarValue) -> bool { s.over is .Some(over) && over == value }
+
+priv fn DatePicker.forget(mut s: DatePicker) {
+    s.over = .None
+    s.texts = [.None, .None]
+    s.bad = [false, false]
+}
+
+/// Gives a new value to the application. What was not complete goes away.
+priv fn DatePicker.take(mut s: DatePicker, new: CalendarValue, old: CalendarValue, mut done: DatePickerDone) {
+    s.forget()
+    s.calendar.cancel()
+    if new != old { done.value = .Some(new.clone()) }
+}
+
+/// Each time that the window opens, it shows the value, or today, and not the last month.
+priv fn DatePicker.turn_window(mut s: DatePicker, event: PopupEvent, value: CalendarValue, rules: DatePickerRules, today: Date, now_ms: u64, mut done: DatePickerDone) {
+    done.popup = s.popup.hear(event, PopupRules { off: rules.calendar.off, ..PopupKind.Popover.rules() }, now_ms)
+    if !(done.popup is .Opened(_)) { return }
+    s.calendar.focused = .None
+    if value.first() is .Some(date) { s.calendar.show(date.clamp(rules.calendar.min, rules.calendar.max), rules.calendar) } else { s.calendar.month = Calendar.open(value, rules.calendar, today).month }
+}
+
+priv fn DatePicker.close(mut s: DatePicker, rules: DatePickerRules, value: CalendarValue, today: Date, now_ms: u64, mut done: DatePickerDone) { if !rules.stays && s.popup.open { s.turn_window(.Close(.Button), value, rules, today, now_ms, mut done) } }
+
+/// The text of a field becomes a day of the value, or the field is bad.
+priv fn DatePicker.commit(mut s: DatePicker, end: bool, value: CalendarValue, rules: CalendarRules, locale: Locale, today: Date, mut done: DatePickerDone) {
+    let at = date_end(end)
+    let .Some(text) = s.texts[at] else { return }
+    let mine = read_date(text, locale, today)
+    if mine is .Bad || (mine is .Day(d) && !rules.is_on(d)) {
+        s.bad[at] = true
+        return
+    }
+    if !(value is .Range(_)) {
+        s.take(.One(mine.day()), value, mut done)
+        if mine is .Day(d) { s.calendar.show(d, rules) }
+        return
+    }
+    let other = if s.texts[1 - at] is .Some(t) { read_date(t, locale, today) } else { WrittenDate.of(s.shown_date(!end, value)) }
+    let (first, last) = if end { (other, mine) } else { (mine, other) }
+    if first is .Day(a) && last is .Day(b) {
+        let span = DateSpan { start: a, end: b }
+        if a > b || !rules.range.takes(span, { d => is_date_in(d, rules.unavailable) }) {
+            s.bad[at] = true
+            return
+        }
+        s.take(.Range(.Some(span)), value, mut done)
+    } else if first is .Empty && last is .Empty { s.take(.Range(.None), value, mut done) } else {
+        // One end alone is not a value: it waits in its field, and a start waits in the calendar too.
+        let kept = s.texts[1 - at].clone()
+        let other_bad = s.bad[1 - at]
+        s.take(.Range(.None), value, mut done)
+        s.over = .Some(.Range(.None))
+        s.texts[at] = .Some(if mine is .Day(d) { format_date(d, locale, locale.numeric) } else { "" })
+        s.texts[1 - at] = match other { .Day(d) => .Some(format_date(d, locale, locale.numeric)), .Empty => .Some(""), .Bad => kept }
+        s.bad[1 - at] = other_bad
+        s.calendar.pick.start = first.day()
+        s.calendar.hover = first.day()
+    }
+    if mine is .Day(d) { s.calendar.show(d, rules) }
+}
+
+priv fn read_date(text: str, locale: Locale, today: Date) -> WrittenDate {
+    if text.trim() == "" { return .Empty }
+    if parse_date(text, locale, today) is .Some(d) { .Day(d) } else { .Bad }
+}

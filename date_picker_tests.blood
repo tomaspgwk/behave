@@ -1,0 +1,333 @@
+namespace behave
+
+priv const TRIP_TODAY: Date = Date { year: 2026, month: 10, day: 16 }
+
+priv fn trip_day(month: u64, day: u64) -> Date { Date { year: 2026, month, day } }
+priv fn trip_span(first: u64, last: u64) -> CalendarValue { .Range(.Some(DateSpan { start: trip_day(10, first), end: trip_day(10, last) })) }
+
+/// A date picker with its value, as an application has it.
+priv struct Trip { s: DatePicker, value: CalendarValue, rules: DatePickerRules, locale: Locale = ENGLISH_US, last: DatePickerDone = DatePickerDone {}, changes: u64 = 0, now: u64 = 0 }
+
+priv fn trip(value: CalendarValue, rules: DatePickerRules) -> Trip { Trip { s: DatePicker.of(value, rules, TRIP_TODAY), value: value.clone(), rules: rules.clone() } }
+
+priv fn Trip.send(mut b: Trip, event: DatePickerEvent) {
+    b.last = b.s.hear(event, b.value, b.rules, b.locale, TRIP_TODAY, b.now)
+    if b.last.value is .Some(value) {
+        b.value = value.clone()
+        b.changes += 1
+    }
+}
+
+/// Writes in a field, and leaves it.
+priv fn Trip.write(mut b: Trip, end: bool, text: str) {
+    b.send(.Write { end, text: text.clone() })
+    b.send(.Commit(end))
+}
+
+priv fn Trip.open(mut b: Trip) { b.send(.Popup(.Open { from: "button", area: Area {} })) }
+priv fn Trip.press(mut b: Trip, date: Date) { b.send(.Calendar(.Press { date, outside: false })) }
+priv fn Trip.text(b: Trip, end: bool) -> str { b.s.text(end, b.value, b.locale) }
+priv fn Trip.is_bad(b: Trip, end: bool) -> bool { b.s.is_bad(end, b.value, b.rules) }
+
+test "a written day is the value when the person leaves the field, and the calendar turns to it" {
+    // Arrange
+    let b = trip(.One(.None), DatePickerRules {})
+    let c = trip(.One(.None), DatePickerRules {})
+    c.locale = SPANISH_AR
+    // Act
+    b.write(false, "Dec 3")
+    c.write(false, "3.12.2026")
+    // Assert
+    assert b.value == .One(.Some(trip_day(12, 3))) && b.text(false) == "12/03/2026" && b.s.calendar.month == trip_day(12, 1)
+    assert c.value == b.value && c.text(false) == "03/12/2026"
+}
+
+test "a text that is not a good day stays, and shows as bad until it is one" {
+    // Arrange
+    let rules = DatePickerRules { calendar: CalendarRules { max: .Some(trip_day(10, 31)), unavailable: [.On(trip_day(10, 24))] } }
+    let b = trip(.One(.Some(TRIP_TODAY)), rules)
+    // Act
+    for text in ["32/45/2026", "11/02/2026", "10/24/2026"] {
+        b.write(false, text)
+        assert b.text(false) == text && b.is_bad(false) && b.value == .One(.Some(TRIP_TODAY)) && b.s.problem(b.value, rules, false) == .Some(.NotAValue)
+    }
+    b.write(false, "10/23/2026")
+    // Assert
+    assert !b.is_bad(false) && b.value == .One(.Some(trip_day(10, 23))) && b.changes == 1
+}
+
+test "a value that the rules do not permit is bad, only at its end" {
+    // Arrange
+    let b = trip(trip_span(14, 20), DatePickerRules { calendar: CalendarRules { max: .Some(trip_day(10, 18)) } })
+    // Act, Assert
+    assert !b.is_bad(false) && b.is_bad(true) && b.s.problem(.One(.None), DatePickerRules {}, true) == .Some(.Missing)
+}
+
+test "a value from another place takes the place of the text" {
+    // Arrange
+    let b = trip(.One(.None), DatePickerRules {})
+    b.write(false, "nope")
+    let before = (b.text(false), b.is_bad(false))
+    // Act
+    b.value = .One(.Some(trip_day(11, 5)))
+    b.s.follow(b.value, b.rules)
+    // Assert
+    assert before == ("nope", true) && b.text(false) == "11/05/2026" && !b.is_bad(false) && b.s.calendar.month == trip_day(11, 1)
+}
+
+test "an empty text takes the value away" {
+    // Arrange
+    let b = trip(.One(.Some(TRIP_TODAY)), DatePickerRules {})
+    // Act
+    b.write(false, "")
+    // Assert
+    assert b.value == .One(.None) && b.s.is_empty(b.value)
+}
+
+test "a day of the calendar closes the window, but not when the rules say that it stays" {
+    // Arrange
+    let b = trip(.One(.None), DatePickerRules {})
+    let stays = trip(.One(.None), DatePickerRules { stays: true })
+    b.open()
+    stays.open()
+    b.send(.Write { end: false, text: "nope" })
+    // Act
+    b.press(trip_day(10, 20))
+    let closed = b.last.popup
+    stays.press(trip_day(10, 20))
+    b.open()
+    b.press(trip_day(10, 20))
+    // Assert
+    assert closed == .Closed { why: .Button, focus: true } && b.text(false) == "10/20/2026" && stays.s.popup.open && stays.value == b.value && !b.s.popup.open && b.changes == 1
+}
+
+test "each time that it opens, the window shows the value, or today in the limits" {
+    // Arrange
+    let b = trip(.One(.Some(trip_day(12, 3))), DatePickerRules {})
+    let far = trip(.One(.None), DatePickerRules {})
+    b.send(.Calendar(.Turn(true)))
+    // Act
+    b.open()
+    far.rules.calendar.min = .Some(Date { year: 2027, month: 3, day: 15 })
+    far.open()
+    let limited = far.s.calendar.month
+    far.send(.Popup(.Close(.Escape)))
+    far.rules.calendar.min = .None
+    far.open()
+    // Assert
+    assert b.s.calendar.month == trip_day(12, 1) && limited == Date { year: 2027, month: 3, day: 1 } && far.s.calendar.month == trip_day(10, 1)
+}
+
+test "a range waits for its two fields, and its start shows in the calendar" {
+    // Arrange
+    let b = trip(.Range(.None), DatePickerRules {})
+    // Act
+    b.write(false, "10/20/2026")
+    let one = (b.value.clone(), b.text(false), b.s.calendar.pick.start)
+    b.write(true, "10/23/2026")
+    // Assert
+    assert one == (.Range(.None), "10/20/2026", .Some(trip_day(10, 20))) && b.value == trip_span(20, 23) && b.changes == 1 && b.s.calendar.pick.start is .None
+}
+
+test "the end alone waits in its field, and the value of before goes away" {
+    // Arrange
+    let b = trip(trip_span(20, 23), DatePickerRules {})
+    // Act
+    b.write(false, "")
+    let end = (b.value.clone(), b.text(false), b.text(true), b.s.calendar.pick.start)
+    b.write(false, "10/21/2026")
+    b.write(false, "")
+    b.write(true, "")
+    // Assert
+    assert end == (.Range(.None), "", "10/23/2026", .None) && b.value == .Range(.None) && b.text(true) == "" && b.changes == 3
+}
+
+test "an end before its start or against the rules is bad, and the value stays" {
+    // Arrange
+    let b = trip(trip_span(20, 23), DatePickerRules { calendar: CalendarRules { range: DateRangeRules { max_days: .Some(5) } } })
+    // Act
+    b.write(true, "10/10/2026")
+    let before = b.is_bad(true)
+    b.write(true, "10/30/2026")
+    let long = b.is_bad(true)
+    let kept = b.value.clone()
+    b.write(true, "10/22/2026")
+    // Assert
+    assert before && long && kept == trip_span(20, 23) && b.value == trip_span(20, 22) && !b.is_bad(true)
+}
+
+test "a range of the calendar shows its start in the field, and closes with its end" {
+    // Arrange
+    let b = trip(.Range(.None), DatePickerRules {})
+    b.open()
+    // Act
+    b.press(trip_day(10, 12))
+    let start = (b.text(false), b.text(true), b.s.popup.open)
+    b.press(trip_day(10, 14))
+    // Assert
+    assert start == ("10/12/2026", "", true) && b.value == trip_span(12, 14) && b.text(true) == "10/14/2026" && !b.s.popup.open
+}
+
+test "a ready value turns the calendar and closes, and the button of Clear takes it away" {
+    // Arrange
+    let b = trip(.One(.None), DatePickerRules {})
+    b.open()
+    // Act
+    b.send(.Preset(.One(.Some(trip_day(12, 25)))))
+    let ready = (b.value.clone(), b.s.popup.open, b.s.calendar.month)
+    b.send(.Clear)
+    // Assert
+    assert ready == (.One(.Some(trip_day(12, 25))), false, trip_day(12, 1)) && b.value == .One(.None) && b.last.focus
+}
+
+test "a ready value against the rules does nothing" {
+    // Arrange
+    let b = trip(.Range(.None), DatePickerRules { calendar: CalendarRules { range: DateRangeRules { max_days: .Some(3) } } })
+    b.open()
+    // Act
+    b.send(.Preset(trip_span(9, 16)))
+    // Assert
+    assert b.value == .Range(.None) && b.s.popup.open && b.changes == 0
+}
+
+test "a picker that is off or read only does not change" {
+    // Arrange
+    for calendar in [CalendarRules { off: true }, CalendarRules { read_only: true }] {
+        let b = trip(.One(.Some(TRIP_TODAY)), DatePickerRules { calendar: calendar.clone() })
+        // Act
+        b.write(false, "10/20/2026")
+        b.press(trip_day(10, 20))
+        b.send(.Clear)
+        b.send(.Preset(.One(.Some(trip_day(10, 20)))))
+        // Assert
+        assert b.changes == 0 && b.text(false) == "10/16/2026"
+    }
+}
+
+// The picker in a window: the days are cells of 20 by 20
+
+priv enum TripMsg { Hear { event: DatePickerEvent } }
+
+impl ui.App<TripMsg> for Trip {
+    fn draw(b: Self, mut v: ui.View<TripMsg>) {
+        v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.row("line", ui.Box { h: .Fixed(40.0) }) { mut v =>
+                date_picker_field(mut v, "from", "From", b.s, false, b.value, b.rules, b.locale, ui.FieldSpec { w: .Fixed(120.0) }) { move e => .Hear(move e) }
+                date_picker_field(mut v, "to", "To", b.s, true, b.value, b.rules, b.locale, ui.FieldSpec { w: .Fixed(120.0) }) { move e => .Hear(move e) }
+                v.rect("button", ui.Box { w: .Fixed(30.0), h: .Fixed(30.0) })
+                on_popup(mut v, b.s.popup, "button", PopupKind.Popover.rules(), Area {}) { move e => .Hear(.Popup(move e)) }
+            }
+            if b.s.popup.open {
+                float_at(mut v, "window", Area { x: 0.0, y: 60.0, w: 140.0, h: 140.0 }) { mut v =>
+                    v.rect("days", ui.Box { w: .Fixed(140.0), h: .Fixed(120.0) })
+                    on_calendar(mut v, b.s.calendar, b.value, b.rules.calendar, TRIP_TODAY, [Area { w: 140.0, h: 120.0 }], "October 2026", "") { e => .Hear(.Calendar(e)) }
+                }
+            }
+        }
+    }
+    fn on(mut b: Self, msg: TripMsg, mut cmds: ui.Cmds<TripMsg>) {
+        let .Hear(e) = msg
+        b.send(e)
+        let root = ui.key("root")
+        match b.last.popup {
+            .Opened(_) => cmds.focus(root.child("window").child("at").child("days"))
+            .Closed { focus: true, .. } => cmds.focus(root.child("line").child(b.s.popup.from))
+            _ => {}
+        }
+    }
+}
+
+test "in the scene a person writes the start, opens the calendar with Alt and Down, and selects the end" {
+    // Arrange
+    let t = stage_of<Trip, TripMsg>(trip(.Range(.None), DatePickerRules {}))
+    let line = ui.key("root").child("line")
+    let days = ui.key("root").child("window").child("at").child("days")
+    t.put(.Focus { id: line.child("from") })
+    // Act
+    t.put(.Commit { text: "10/14/2026" })
+    t.keys([.Enter])
+    t.put(.Key { key: .Down, mods: ui.Mods { opt: true } })
+    let open = (t.app.s.popup.open, t.scene.focused() == days, t.app.text(false))
+    t.click(days, 110.0, 50.0)
+    // Assert
+    assert open == (true, true, "10/14/2026") && t.app.value == trip_span(14, 16) && !t.app.s.popup.open && t.scene.focused() == line.child("from") && t.app.text(true) == "10/16/2026"
+}
+
+test "in the scene a text is a value when the focus leaves, and the button opens and closes the window" {
+    // Arrange
+    let t = stage_of<Trip, TripMsg>(trip(.One(.None), DatePickerRules {}))
+    let line = ui.key("root").child("line")
+    t.put(.Focus { id: line.child("from") })
+    // Act
+    t.put(.Commit { text: "Dec 3" })
+    t.click(line.child("button"), 5.0, 5.0)
+    let open = (t.app.value.clone(), t.app.s.popup.open, t.app.s.calendar.month)
+    t.click(line.child("button"), 5.0, 5.0)
+    // Assert
+    assert open == (.One(.Some(trip_day(12, 3))), true, trip_day(12, 1)) && !t.app.s.popup.open && t.app.text(false) == "12/03/2026"
+}
+
+// Every order of the fields, the calendar and the window
+
+@derive(Eq, std.Show)
+priv struct TripWorld { s: DatePicker, value: CalendarValue, moves: u64 }
+
+impl std.Hash for TripWorld { fn hash(w: Self) -> u64 { shown_hash(w) } }
+
+@derive(Eq, std.Show, Copy)
+priv enum TripAct { Write { end: bool, text: u64 }, Commit { end: bool }, Press { day: u64 }, Open, Escape, Clear }
+
+/// `eager` gives a range without a look at its rules.
+priv struct TripModel { eager: bool = false }
+
+priv const TRIP_TEXTS: [str; 4] = ["10/14/2026", "10/19/2026", "", "x"]
+
+priv fn trip_rules(eager: bool) -> DatePickerRules { DatePickerRules { calendar: CalendarRules { range: DateRangeRules { max_days: if eager { .None } else { .Some(4) } } } } }
+
+impl verify.Named<TripAct> for TripModel { fn action_name(_m: Self, a: TripAct) -> str { std.text.show(a) } }
+
+impl verify.Model<TripWorld, TripAct> for TripModel {
+    fn init(m: Self, mut out: Vec<TripWorld>) { out.push(TripWorld { s: DatePicker.of(.Range(.None), trip_rules(m.eager), TRIP_TODAY), value: .Range(.None), moves: 5 }) }
+
+    fn actions(_m: Self, w: TripWorld, mut out: Vec<TripAct>) {
+        if w.moves == 0 { return }
+        for end in [false, true] {
+            for text in 0..4u64 { out.push(.Write { end, text }) }
+            out.push(.Commit(end))
+        }
+        for day in [14u64, 16u64] { out.push(.Press(day)) }
+        for a in [TripAct.Open, .Escape, .Clear] { out.push(a) }
+    }
+
+    fn step(m: Self, old: TripWorld, act: TripAct) -> Option<TripWorld> {
+        let w = old.clone()
+        w.moves -= 1
+        let event: DatePickerEvent = match act {
+            .Write { end, text } => .Write { end, text: TRIP_TEXTS[text].clone() }
+            .Commit(end) => .Commit(end)
+            .Press(day) => .Calendar(.Press { date: trip_day(10, day), outside: false })
+            .Open => .Popup(.Open { from: "button", area: Area {} })
+            .Escape => .Popup(.Close(.Escape))
+            .Clear => .Clear
+        }
+        if w.s.hear(event, w.value, trip_rules(m.eager), ENGLISH_US, TRIP_TODAY, 0).value is .Some(value) { w.value = value.clone() }
+        .Some(w)
+    }
+
+    fn check(_m: Self, w: TripWorld, mut out: Vec<verify.FailureId>) {
+        let rules = trip_rules(false)
+        must(rules.calendar.takes(w.value), "the_value_follows_the_rules", mut out)
+        must(w.s.calendar.pick.start is .None || w.value.first() is .None || w.s.text(true, w.value, ENGLISH_US) == "" || w.s.over is .Some(_), "a_new_start_has_no_end", mut out)
+        must(w.s.over is .None || w.s.over == .Some(w.value.clone()) || w.s.text(false, w.value, ENGLISH_US) != "x", "an_old_text_does_not_show", mut out)
+    }
+}
+
+test "model: the value is a good range after any order of texts and presses" {
+    let space = verify.spec<TripModel, TripWorld, TripAct>(TripModel {}).explore(.{ name: "date_picker", deadlock: false })
+    assert space.states_len() > 1000
+}
+
+test "model: the check finds a picker that does not look at the rules" {
+    let proof = verify.spec<TripModel, TripWorld, TripAct>(TripModel { eager: true }).try_explore(.{ name: "date_picker", deadlock: false }).verdict
+    verify.breaks("the_rules_do_not_count", proof, op: .Some("state")).assert_caught()
+}
