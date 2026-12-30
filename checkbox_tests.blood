@@ -1,0 +1,108 @@
+namespace behave
+
+priv fn toppings(off: Option<u64>) -> Vec<Entry> { [Entry { text: "$i", off: off == .Some(i) } for i in 0..3u64] }
+
+test "the box of all is on with all, off with none, and in part between them" {
+    // Arrange
+    let all = toppings(.None)
+    // Act
+    let marks = [checkbox_group([], all), checkbox_group([1], all), checkbox_group([2, 0, 1], all), checkbox_group([9], all)]
+    // Assert
+    assert marks == [Checked.Off, .Part, .On, .Off]
+}
+
+test "a press changes one box, in the order of the entries, and not one that is off" {
+    // Arrange
+    let all = toppings(.Some(1))
+    // Act
+    let added = checkbox_group_press([2], all, 0)
+    let removed = checkbox_group_press([0, 2], all, 2)
+    let refused = checkbox_group_press([2], all, 1)
+    // Assert
+    assert added == [0u64, 2] && removed == [0u64] && refused == [2u64]
+}
+
+test "the box of all leaves the entries that are off as they are" {
+    // Arrange
+    let all = toppings(.Some(1))
+    // Act
+    let locked_off = checkbox_group_press_all([0], all)
+    let back = checkbox_group_press_all(locked_off, all)
+    let locked_on = checkbox_group_press_all([1], all)
+    let kept = checkbox_group_press_all(locked_on, all)
+    // Assert
+    assert locked_off == [0u64, 2] && back.is_empty() && locked_on == [0u64, 1, 2] && kept == [1u64]
+}
+
+test "a group that must have a value does not count the entries that are off" {
+    // Arrange
+    let all = toppings(.Some(1))
+    // Act
+    let seen = [checkbox_group_problem([1], all, true), checkbox_group_problem([1, 2], all, true), checkbox_group_problem([], all, false)]
+    // Assert
+    assert seen == [.Some(FormProblem.Missing), .None, .None]
+}
+
+@derive(Copy)
+priv enum BoxesMsg { All { key: CheckKey }, One { at: u64, key: CheckKey }, Switch { key: CheckKey } }
+
+priv struct BoxesApp { value: Vec<u64> = [], entries: Vec<Entry>, access: ControlUse = .Change, on: bool = false, sent: u64 = 0 }
+
+impl ui.App<BoxesMsg> for BoxesApp {
+    fn draw(a: Self, mut v: ui.View<BoxesMsg>) {
+        let size = ui.Box { w: .Fixed(100.0), h: .Fixed(20.0) }
+        v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.rect("all", size)
+            on_checkbox(mut v, checkbox_group(a.value, a.entries), a.access, "All", "some") { key => .All(key) }
+            for i in 0..a.entries.len() {
+                v.row_ix(i, size) { _ => {} }
+                on_checkbox(mut v, if a.value.contains(i) { .On } else { .Off }, if a.entries[i].off { .Off } else { a.access }, a.entries[i].text, "") { key => .One { at: i, key } }
+            }
+            v.rect("night", size)
+            on_switch(mut v, a.on, a.access, "Night") { key => .Switch(key) }
+        }
+    }
+
+    fn on(mut a: Self, e: BoxesMsg, mut _cmds: ui.Cmds<BoxesMsg>) {
+        match e {
+            .All(.Press) => a.value = checkbox_group_press_all(a.value, a.entries)
+            .One { at, key: .Press } => a.value = checkbox_group_press(a.value, a.entries, at)
+            .Switch(.Press) => a.on = !a.on
+            _ => a.sent += 1
+        }
+    }
+}
+
+test "in the scene, the pointer and Space check a box, Enter sends the form, and a box that is off has no focus" {
+    // Arrange
+    let d = hand_stage<BoxesApp, BoxesMsg>(BoxesApp { entries: toppings(.Some(1)) })
+    // Act
+    d.down(10.0, 30.0)
+    d.up(10.0, 30.0)
+    d.down(10.0, 50.0)
+    d.up(10.0, 50.0)
+    let pressed = d.app.value.clone()
+    let says = d.scene.a11y.speak(ui.key("root").child("all"))
+    d.focus(ui.key("root").child("all"))
+    d.key(.Space)
+    let all = d.app.value.clone()
+    d.key(.Enter)
+    let sent = d.app.sent
+    for _ in 0..3u64 { d.key(.Tab) }
+    d.key(.Space)
+    // Assert
+    assert pressed == [0u64] && says.contains("some") && all == [0u64, 2] && sent == 1 && d.app.on
+}
+
+test "in the scene, a box that a person can only read gets the focus and stays" {
+    // Arrange
+    let d = hand_stage<BoxesApp, BoxesMsg>(BoxesApp { entries: toppings(.None), access: .Read })
+    // Act
+    d.down(10.0, 30.0)
+    d.up(10.0, 30.0)
+    d.key(.Tab)
+    d.key(.Space)
+    d.key(.Enter)
+    // Assert
+    assert d.app.value.is_empty() && d.app.sent == 1
+}

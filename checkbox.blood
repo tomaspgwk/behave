@@ -1,0 +1,49 @@
+/// A box that a person checks, and a group of boxes with one that checks them all. For groups in
+/// groups, use `TreeData.check`.
+namespace behave
+
+/// Makes the node just closed a box. `said` is the text of `Part`, for a screen reader.
+pub fn on_checkbox<Msg>(mut v: ui.View<Msg>, checked: Checked, access: ControlUse, label: str, said: str, send: |CheckKey| -> Msg) {
+    if access is .Change { v.on_click(send(.Press)) }
+    if !(access is .Off) {
+        v.on_input_masked(ui.InputMask.keys(), { move e =>
+            let .Key { key, repeat } = e.kind else { return .Pass }
+            if !is_press_key(key) || has_command(e.mods) { return .Pass }
+            let .Some(does) = check_key(key, repeat) else { return .Take }
+            if does is .Press && !(access is .Change) { .Take } else { .Send(send(does)) }
+        })
+    }
+    v.describe_switch(checked is .On)
+    v.describe_label(label)
+    v.describe(match access { .Change => 0, .Read => ui.READ_ONLY, .Off => ui.DISABLED }, if checked is .Part { said } else { "" })
+}
+
+/// The box that is for all the group. `value` has the places of the entries that are checked.
+pub fn checkbox_group(value: [u64], entries: [Entry]) -> Checked {
+    let (has, on) = (selection_set(value), 0u64)
+    for i in 0..entries.len() { if has.contains(i) { on += 1 } }
+    Checked.of_group(on, entries.len())
+}
+
+/// The value after a press on the box `at`, in the order of the entries.
+pub fn checkbox_group_press(value: [u64], entries: [Entry], at: u64) -> Vec<u64> {
+    if at >= entries.len() || entries[at].off { return value.to_vec() }
+    let has = selection_set(value)
+    [i for i in 0..entries.len() if has.contains(i) != (i == at)]
+}
+
+/// The value after a press on the box that is for all. An entry that is off keeps its state, thus
+/// the press takes the others out when all of them are in.
+pub fn checkbox_group_press_all(value: [u64], entries: [Entry]) -> Vec<u64> {
+    let (has, full) = (selection_set(value), true)
+    for i in 0..entries.len() { full = full && (entries[i].off || has.contains(i)) }
+    [i for i in 0..entries.len() if if entries[i].off { has.contains(i) } else { !full }]
+}
+
+/// A group that must have a value has none while only entries that are off are checked.
+pub fn checkbox_group_problem(value: [u64], entries: [Entry], required: bool) -> Option<FormProblem> {
+    if !required { return .None }
+    let has = selection_set(value)
+    for i in 0..entries.len() { if !entries[i].off && has.contains(i) { return .None } }
+    .Some(.Missing)
+}
