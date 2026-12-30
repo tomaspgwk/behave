@@ -13,7 +13,7 @@ pub struct SelectionRule {
 
 /// The value is not here: it is a list of places that the application has. This is only where the
 /// next range starts.
-@derive(Eq, std.Show)
+@derive(Eq, std.Hash, std.Show)
 pub struct Selection {
     /// The last entry that the user selected without Shift.
     pub anchor: Option<u64> = .None

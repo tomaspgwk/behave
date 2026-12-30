@@ -1,0 +1,314 @@
+namespace behave
+
+priv const LIST_NONE: ui.Mods = ui.Mods {}
+priv const LIST_SHIFT: ui.Mods = ui.Mods { shift: true }
+priv const LIST_CTRL: ui.Mods = ui.Mods { cmd: true }
+/// A list box whose selection goes with the highlight, and one whose selection waits for a key.
+priv const LIST_FOLLOWS: ListRule = ListRule { follows: true, select: SelectionRule { kind: .Many } }
+priv const LIST_WAITS: ListRule = ListRule { select: SelectionRule { kind: .Many } }
+
+/// A list with its selection. The second entry is off.
+priv struct ListBox { nav: ListNav = ListNav {}, entries: Vec<Entry>, shown: Vec<u64>, value: Vec<u64> = [], used: Vec<u64> = [], last: ListDone = ListDone {} }
+
+priv fn list_fruit() -> ListBox {
+    ListBox { entries: [Entry { text: "Apple" }, Entry { text: "Avocado", off: true }, Entry { text: "Banana" }, Entry { text: "Blue berry" }, Entry { text: "Cherry" }], shown: [0, 1, 2, 3, 4] }
+}
+
+fn ListBox.does(mut b: ListBox, event: ListEvent, rule: ListRule) {
+    let done = b.nav.hear(event, b.entries, b.shown, b.value, rule, 0)
+    if done.value is .Some(v) { b.value = v.clone() }
+    if done.used is .Some(i) { b.used.push(i) }
+    b.last = move done
+}
+
+test "the keys go over an entry that is off, and wrap, but a page stops at the end" {
+    // Arrange
+    let b = list_fruit()
+    let seen: Vec<Option<u64>> = []
+    // Act
+    for step in [RovingStep.Next, .Next, .Back, .Back, .Next, .PageNext, .PageNext] {
+        b.does(.Go { step, mods: LIST_NONE }, ListRule {})
+        seen.push(b.nav.at)
+    }
+    // Assert
+    assert seen == [.Some(0u64), .Some(2u64), .Some(0u64), .Some(4u64), .Some(0u64), .Some(4u64), .Some(4u64)] && b.last.last && b.value.is_empty()
+}
+
+test "the selection goes with the highlight, and Control moves without a change" {
+    // Arrange
+    let b = list_fruit()
+    // Act
+    b.does(.Go { step: .First, mods: LIST_NONE }, LIST_FOLLOWS)
+    b.does(.Go { step: .Next, mods: LIST_NONE }, LIST_FOLLOWS)
+    let follows = b.value.clone()
+    b.does(.Go { step: .Next, mods: LIST_CTRL }, LIST_FOLLOWS)
+    b.does(.Go { step: .Next, mods: LIST_CTRL }, LIST_FOLLOWS)
+    b.does(.Space(LIST_CTRL), LIST_FOLLOWS)
+    // Assert
+    assert follows == [2u64] && b.nav.at == .Some(4) && b.value == [2u64, 4u64]
+}
+
+test "Shift with a key grows a range that never wraps" {
+    // Arrange
+    let b = list_fruit()
+    b.does(.Press { at: 2, mods: LIST_NONE }, LIST_FOLLOWS)
+    // Act
+    for _ in 0..4 { b.does(.Go { step: .Next, mods: LIST_SHIFT }, LIST_FOLLOWS) }
+    let down = b.value.clone()
+    b.does(.Go { step: .First, mods: LIST_SHIFT }, LIST_FOLLOWS)
+    // Assert
+    assert down == [2u64, 3u64, 4u64] && b.nav.at == .Some(0) && b.value == [0u64, 2u64]
+}
+
+test "a press replaces, adds or grows, as the rule and the keys say" {
+    // Arrange
+    let (b, w) = (list_fruit(), list_fruit())
+    // Act
+    for e in [ListEvent.Press { at: 0, mods: LIST_NONE }, .Press { at: 2, mods: LIST_NONE }, .Press { at: 4, mods: LIST_SHIFT }, .Press { at: 3, mods: LIST_CTRL }] { b.does(e, LIST_FOLLOWS) }
+    for e in [ListEvent.Press { at: 0, mods: LIST_NONE }, .Press { at: 2, mods: LIST_NONE }, .Press { at: 0, mods: LIST_NONE }, .Press { at: 1, mods: LIST_NONE }] { w.does(e, LIST_WAITS) }
+    // Assert
+    assert b.value == [2u64, 4u64] && w.value == [2u64] && w.used == [0u64, 2u64, 0u64]
+}
+
+test "a menu has no value, and Enter, Space and a press use an entry" {
+    // Arrange
+    let b = list_fruit()
+    let menu = ListRule { select: SelectionRule { kind: .None } }
+    // Act
+    b.does(.Enter(LIST_NONE), menu)
+    b.does(.Go { step: .Next, mods: LIST_NONE }, menu)
+    b.does(.Enter(LIST_NONE), menu)
+    b.does(.Space(LIST_NONE), menu)
+    b.does(.Press { at: 3, mods: LIST_NONE }, menu)
+    // Assert
+    assert b.used == [0u64, 0u64, 3u64] && b.value.is_empty()
+}
+
+test "the letters give the highlight, and a space goes on with a search before it uses an entry" {
+    // Arrange
+    let b = list_fruit()
+    // Act
+    for l in ["b", "l", "u", "e"] { b.does(.Type(l.clone()), ListRule {}) }
+    b.does(.Space(LIST_NONE), ListRule {})
+    let search = b.used.clone()
+    b.does(.Space(LIST_NONE), ListRule {})
+    // Assert
+    assert b.nav.at == .Some(3) && search.is_empty() && b.used == [3u64] && b.value == [3u64] && !b.nav.typeahead.active(0)
+}
+
+test "the pointer gives the highlight without a scroll, and never to an entry that is off" {
+    // Arrange
+    let b = list_fruit()
+    // Act
+    b.does(.Point(.Some(2)), ListRule {})
+    let over = (b.nav.at, b.last.show)
+    b.does(.Point(.Some(1)), ListRule {})
+    let off = b.nav.at
+    b.does(.Point(.None), ListRule {})
+    // Assert
+    assert over == (.Some(2u64), .None) && off == .Some(2) && b.nav.at is .None
+}
+
+test "a query gives the highlight to its first entry, and to none when nothing matches" {
+    // Arrange
+    let b = list_fruit()
+    b.shown = [1, 3, 2]
+    // Act
+    let top = b.nav.top(b.entries, b.shown)
+    b.does(.Go { step: .Next, mods: LIST_NONE }, ListRule {})
+    let next = b.nav.at
+    b.nav.keep([0, 4])
+    let gone = b.nav.at
+    let _ = b.nav.top(b.entries, [])
+    b.shown = []
+    b.does(.Enter(LIST_NONE), ListRule {})
+    // Assert
+    assert top.show == .Some(3) && next == .Some(2) && gone is .None && b.used.is_empty()
+}
+
+test "all the entries that show are selected, and a limit refuses them" {
+    // Arrange
+    let (b, w) = (list_fruit(), list_fruit())
+    b.shown = [1, 2, 3]
+    // Act
+    b.does(.All, LIST_WAITS)
+    w.does(.All, ListRule { select: SelectionRule { kind: .Many, most: 3 } })
+    // Assert
+    assert b.value == [2u64, 3u64] && w.value.is_empty()
+}
+
+test "the highlight and the range follow the entries after the list changes" {
+    // Arrange
+    let b = list_fruit()
+    b.does(.Press { at: 2, mods: LIST_NONE }, LIST_WAITS)
+    // Act
+    b.nav.relist { i => .Some(i + 1) }
+    // Assert
+    assert b.nav.at == .Some(3) && b.nav.selection.anchor == .Some(3)
+}
+
+test "a text field keeps its keys, and a Mac has its own arrows" {
+    // Arrange
+    let field = ListRule { field: true }
+    let mac = ListRule { mac: true }
+    // Act
+    let seen = [
+        list_key(.Home, LIST_NONE, field), list_key(.Space, LIST_NONE, field), list_key(.Down, LIST_NONE, field), list_key(.Enter, LIST_NONE, field), list_key(.PageDown, LIST_NONE, field), list_key(.Left, LIST_NONE, field),
+        list_key(.Down, LIST_CTRL, mac), list_key(.Char('n'), ui.Mods { ctrl: true }, mac), list_key(.Char('n'), ui.Mods { ctrl: true }, field), list_key(.Down, LIST_CTRL, ListRule {}), list_key(.Down, ui.Mods { opt: true }, field),
+    ]
+    // Assert
+    assert seen == [
+        .None, .None, .Some(ListEvent.Go { step: .Next, mods: LIST_NONE }), .Some(ListEvent.Enter(LIST_NONE)), .Some(ListEvent.Go { step: .PageNext, mods: LIST_NONE }), .None,
+        .Some(ListEvent.Go { step: .Last, mods: LIST_CTRL }), .Some(ListEvent.Go { step: .Next, mods: LIST_NONE }), .None, .Some(ListEvent.Go { step: .Next, mods: LIST_CTRL }), .None,
+    ]
+}
+
+// Every order of the events of a list
+
+@derive(Eq, std.Hash, std.Show)
+priv struct Pantry { nav: ListNav = ListNav {}, value: Vec<u64> = [], short: bool = false, now: u64 = 0, moves: u64, used: Option<u64> = .None }
+
+@derive(Eq, std.Show, Copy)
+priv enum PantryAct { Next { shift: bool }, Back, Letter, Space, Enter, Over { at: u64 }, Press { at: u64, shift: bool }, All, Query, Wait }
+
+/// `forget_keep` leaves the highlight on an entry that the query hides.
+priv struct PantryModel { rule: ListRule = LIST_WAITS, forget_keep: bool = false }
+
+impl verify.Named<PantryAct> for PantryModel {
+    fn action_name(_m: Self, a: PantryAct) -> str { match a { .Next(_) => "next", .Back => "back", .Letter => "letter", .Space => "space", .Enter => "enter", .Over(_) => "over", .Press { .. } => "press", .All => "all", .Query => "query", .Wait => "wait" } }
+}
+
+priv fn pantry_shown(short: bool) -> Vec<u64> { if short { [3, 1] } else { [0, 1, 2, 3] } }
+
+impl verify.Model<Pantry, PantryAct> for PantryModel {
+    fn init(_m: Self, mut out: Vec<Pantry>) { out.push(Pantry { moves: 5 }) }
+
+    fn actions(_m: Self, s: Pantry, mut out: Vec<PantryAct>) {
+        if s.moves == 0 { return }
+        for a in [PantryAct.Next(false), .Next(true), .Back, .Letter, .Space, .Enter, .All, .Query, .Wait] { out.push(a) }
+        for at in pantry_shown(s.short) {
+            out.push(.Over(at))
+            out.push(.Press { at, shift: false })
+            out.push(.Press { at, shift: true })
+        }
+    }
+
+    fn step(m: Self, old: Pantry, act: PantryAct) -> Option<Pantry> {
+        let s = old.clone()
+        s.moves -= 1
+        s.used = .None
+        let entries = [Entry { text: "aa" }, Entry { text: "ab", off: true }, Entry { text: "a" }, Entry { text: "b a" }]
+        let event: ListEvent = match act {
+            .Next(shift) => .Go { step: .Next, mods: ui.Mods { shift } }
+            .Back => .Go { step: .Back, mods: LIST_NONE }
+            .Letter => .Type("a")
+            .Space => .Space(LIST_NONE)
+            .Enter => .Enter(LIST_NONE)
+            .Over(at) => .Point(.Some(at))
+            .Press { at, shift } => .Press { at, mods: ui.Mods { shift } }
+            .All => .All
+            .Query => {
+                s.short = !s.short
+                if !m.forget_keep { s.nav.keep(pantry_shown(s.short)) }
+                return .Some(s)
+            }
+            .Wait => {
+                s.now = 1000
+                return .Some(s)
+            }
+        }
+        let done = s.nav.hear(event, entries, pantry_shown(s.short), s.value, m.rule, s.now)
+        if done.value is .Some(v) { s.value = v.clone() }
+        s.used = done.used
+        .Some(s)
+    }
+
+    fn check(m: Self, s: Pantry, mut out: Vec<verify.FailureId>) {
+        let shown = pantry_shown(s.short)
+        if s.nav.at is .Some(at) {
+            if !shown.contains(at) { out.push(verify.FailureId.invariant("state", .Custom("the_highlight_shows"))) }
+            if at == 1 { out.push(verify.FailureId.invariant("state", .Custom("the_highlight_is_on"))) }
+        }
+        if s.used is .Some(at) { if !shown.contains(at) || at == 1 || s.nav.at != .Some(at) { out.push(verify.FailureId.invariant("state", .Custom("only_the_entry_with_the_highlight_is_used"))) } }
+        if s.value.contains(1) || selection_set(s.value).len() != s.value.len() || (m.rule.select.kind is .One && s.value.len() > 1) { out.push(verify.FailureId.invariant("state", .Custom("the_value_is_good"))) }
+    }
+}
+
+test "model: the highlight is always on an entry that shows, and only it is used" {
+    let spec = verify.spec<PantryModel, Pantry, PantryAct>(PantryModel {})
+    let space = spec.explore(.{ name: "list", deadlock: false })
+    assert space.states_len() > 1000
+}
+
+test "model: a list with one value never has two" {
+    let spec = verify.spec<PantryModel, Pantry, PantryAct>(PantryModel { rule: ListRule { follows: true } })
+    let space = spec.explore(.{ name: "list", deadlock: false })
+    assert space.states_len() > 300
+}
+
+test "model: the check finds a highlight that a query hides" {
+    let broken = verify.spec<PantryModel, Pantry, PantryAct>(PantryModel { forget_keep: true })
+    let proof = broken.try_explore(.{ name: "list", deadlock: false }).verdict
+    verify.breaks("the_highlight_is_hidden", proof, op: .Some("state")).assert_caught()
+}
+
+// The list in a window
+
+@derive(Eq)
+priv enum ListBoxMsg { Hear(ListEvent), Write(str) }
+priv struct ListBoxApp { b: ListBox, rule: ListRule, text: str = "" }
+
+impl ui.App<ListBoxMsg> for ListBoxApp {
+    fn draw(a: Self, mut v: ui.View<ListBoxMsg>) {
+        v.col("root", ui.Box { h: .Fill }) { mut v =>
+            if a.rule.field {
+                v.field("field", "Search", a.text, ui.FieldSpec {}) { move t => .Write(move t) }
+                on_list_field(mut v, a.rule) { move e => .Hear(move e) }
+            }
+            v.col("list", ui.Box { w: .Fixed(100.0) }) { mut v =>
+                for i in a.b.shown {
+                    v.row_ix(i, ui.Box { h: .Fixed(20.0) }) { mut v => v.rect("mark", ui.Box { w: .Fixed(5.0), h: .Fixed(5.0) }) }
+                    describe_entry(mut v, a.b.entries[i], a.b.value.contains(i))
+                }
+            }
+            on_list(mut v, a.b.nav, a.rule, { (_x: f32, y: f32) -> Option<u64> => if y < 0.0 || y >= 100.0 { .None } else { .Some((y / 20.0).to_u64()) } }) { move e => .Hear(move e) }
+        }
+    }
+    fn on(mut a: Self, msg: ListBoxMsg, mut _cmds: ui.Cmds<ListBoxMsg>) {
+        match msg {
+            .Hear(e) => a.b.does(e.clone(), a.rule)
+            .Write(t) => a.text = t.clone()
+        }
+    }
+}
+
+test "the keys, the letters and the pointer use a list that has the focus" {
+    // Arrange
+    let t = lists_stage_of<ListBoxApp, ListBoxMsg>(ListBoxApp { b: list_fruit(), rule: ListRule {} })
+    let list = ui.key("root").child("list")
+    // Act
+    t.keys([.Tab, .Down, .Down, .Enter])
+    let keys = t.app.b.value.clone()
+    t.put(.Commit { text: "c" })
+    let letter = t.app.b.nav.at
+    t.put(.Move { x: 10.0, y: 70.0 })
+    let over = t.app.b.nav.at
+    t.click(list, 10.0, 10.0)
+    t.click(list, 10.0, 30.0)
+    // Assert
+    assert keys == [2u64] && letter == .Some(4) && over == .Some(3) && t.app.b.value == [0u64] && t.app.b.used == [2u64, 0u64]
+}
+
+test "a text field keeps the focus and its letters while the arrows move the highlight" {
+    // Arrange
+    let t = lists_stage_of<ListBoxApp, ListBoxMsg>(ListBoxApp { b: list_fruit(), rule: ListRule { field: true } })
+    let field = ui.key("root").child("field")
+    // Act
+    t.click(field, 10.0, 10.0)
+    t.put(.Commit { text: "be" })
+    t.keys([.Down, .Down, .Home])
+    t.put(.Commit { text: "a " })
+    t.keys([.Enter])
+    // Assert
+    assert t.app.text == "a be" && t.scene.focused() == field && t.app.b.used == [2u64]
+}

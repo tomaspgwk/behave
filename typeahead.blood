@@ -1,7 +1,7 @@
 /// The search of an entry by the start of its text, in a list without a text field.
 namespace behave
 
-@derive(Eq, std.Show)
+@derive(Eq, std.Hash, std.Show)
 pub struct Typeahead {
     /// The letters that the user wrote, without their case and their accents.
     pub query: str = ""
