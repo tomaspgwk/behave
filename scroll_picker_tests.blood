@@ -1,0 +1,218 @@
+namespace behave
+
+/// Five options of 40 points. Their centers are 20, 60, 100, 140 and 180. `off` is off.
+priv const PICKER_CENTERS: [f32; 5] = [20.0, 60.0, 100.0, 140.0, 180.0]
+priv fn picker_hours(off: u64) -> Vec<Entry> { [Entry { text: "$i", off: i == off } for i in 0..5u64] }
+
+fn ScrollPicker.does(mut s: ScrollPicker, event: ScrollPickerEvent, off: u64, now_ms: u64) -> ScrollPickerDone { s.hear(event, picker_hours(off), PICKER_CENTERS, 120.0, now_ms) }
+
+priv fn picker_at(at: u64) -> ScrollPicker {
+    let s = ScrollPicker {}
+    s.show(at, PICKER_CENTERS)
+    s
+}
+
+test "a position is the number of an option, with its part, and goes on after the ends" {
+    // Arrange, Act
+    let seen = [picker_position(PICKER_CENTERS, at) for at in [20.0f32, 100.0, 80.0, 70.0, 0.0, 200.0]]
+    let other = [picker_position([10.0, 40.0, 120.0], 80.0), picker_position([], 50.0), picker_position([25.0], 50.0)]
+    // Assert
+    assert seen == [0.0, 2.0, 1.5, 1.25, -0.5, 4.5] && other == [1.5, 0.0, 0.0]
+}
+
+test "the nearest option is one that is on, at the side of the position" {
+    // Arrange
+    let on = picker_hours(9)
+    let end = [Entry {}, Entry {}, Entry { off: true }, Entry { off: true }, Entry { off: true }]
+    // Act
+    let seen = [picker_nearest(1.4, on), picker_nearest(1.6, on), picker_nearest(-0.8, on), picker_nearest(7.0, on), picker_nearest(2.2, picker_hours(2)), picker_nearest(1.8, picker_hours(2)), picker_nearest(4.0, end), picker_nearest(1.0, [Entry { off: true }])]
+    // Assert
+    assert seen == [.Some(1u64), .Some(2u64), .Some(0u64), .Some(4u64), .Some(3u64), .Some(1u64), .Some(1u64), .None]
+}
+
+test "the wheel selects what goes through the center, and then stops on an option" {
+    // Arrange
+    let s = picker_at(0)
+    // Act
+    let first = s.does(.Wheel(25.0), 9, 0)
+    let same = s.does(.Wheel(5.0), 9, 50)
+    let early = s.does(.Tick, 9, 169)
+    let moved = s.middle
+    let rest = s.does(.Tick, 9, 170)
+    // Assert
+    assert first == .Select(1) && same is .Nothing && early is .Nothing && moved == 50.0 && rest is .Nothing && s.middle == 60.0 && s.wakes_at() is .None
+}
+
+test "a list that stops on an option that is off goes to the nearest one" {
+    // Arrange
+    let s = picker_at(0)
+    // Act
+    let over = s.does(.Wheel(45.0), 1, 0)
+    let rest = s.does(.Tick, 1, 120)
+    // Assert
+    assert over is .Nothing && rest == .Select(2) && s.middle == 100.0
+}
+
+test "a flick goes on after the hand, and a hand that stopped does not throw" {
+    // Arrange
+    let (slow, fast) = (picker_at(0), picker_at(0))
+    // Act
+    for s in 0..4u64 {
+        let at = -10.0 * s.to_f32()
+        let _ = slow.does(if s == 0 { .Grab(at) } else { .Pull(at) }, 9, s * 10)
+        let _ = fast.does(if s == 0 { .Grab(at) } else { .Pull(at) }, 9, s * 10)
+    }
+    let _ = slow.does(.Drop, 9, 200)
+    let _ = fast.does(.Drop, 9, 31)
+    // Assert
+    assert slow.middle == 60.0 && slow.at == .Some(1) && fast.middle == 180.0 && fast.at == .Some(4)
+}
+
+test "a press selects the option below the hand, but not one that is off" {
+    // Arrange
+    let (on, off) = (picker_at(1), picker_at(1))
+    // Act
+    let _ = on.does(.Grab(38.0), 9, 0)
+    let pressed = on.does(.Drop, 9, 20)
+    let _ = off.does(.Grab(38.0), 2, 0)
+    let refused = off.does(.Drop, 2, 20)
+    // Assert
+    assert pressed == .Select(2) && on.middle == 100.0 && refused is .Nothing && off.middle == 60.0
+}
+
+test "the keys go to the next option, to the ends, and by the options in view" {
+    // Arrange
+    let s = picker_at(0)
+    // Act
+    let seen = [s.does(.Go(.Next), 1, 0), s.does(.Go(.PageBack), 9, 0), s.does(.Go(.PageNext), 9, 0), s.does(.Go(.Last), 9, 0), s.does(.Go(.Next), 9, 0)]
+    // Assert
+    assert seen == [ScrollPickerDone.Select(2), .Select(0), .Select(2), .Select(4), .Nothing]
+}
+
+test "a value of the application does not take the list from the hand" {
+    // Arrange
+    let s = picker_at(0)
+    let _ = s.does(.Grab(0.0), 9, 0)
+    let _ = s.does(.Pull(-30.0), 9, 10)
+    // Act
+    s.show(4, PICKER_CENTERS)
+    let held = s.middle
+    let _ = s.does(.Cancel, 9, 20)
+    s.show(4, PICKER_CENTERS)
+    // Assert
+    assert held == 50.0 && s.middle == 180.0 && s.at == .Some(4)
+}
+
+// Every order of the events of a picker
+
+@derive(Eq, std.Hash, std.Show)
+priv struct PickerState { middle: u64, at: Option<u64>, held: Option<(u64, u64, bool)>, rest: Option<u64>, down: bool, now: u64, moves: u64 }
+
+@derive(Eq, std.Show, Copy)
+priv enum PickerAct { Wheel { up: bool }, Down { at: u64 }, Pull { to: u64 }, Up, Cancel, Next, Page, Wait, Show { at: u64 } }
+
+/// The option 2 is off. `no_rest` does not hear the end of a turn.
+priv struct PickerModel { no_rest: bool = false }
+
+impl verify.Named<PickerAct> for PickerModel {
+    fn action_name(_m: Self, a: PickerAct) -> str { match a { .Wheel(_) => "wheel", .Down(_) => "down", .Pull(_) => "pull", .Up => "up", .Cancel => "cancel", .Next => "next", .Page => "page", .Wait => "wait", .Show(_) => "show" } }
+}
+
+impl verify.Model<PickerState, PickerAct> for PickerModel {
+    fn init(_m: Self, mut out: Vec<PickerState>) { out.push(PickerState { middle: 20, at: .Some(0), held: .None, rest: .None, down: false, now: 0, moves: 6 }) }
+
+    fn actions(_m: Self, s: PickerState, mut out: Vec<PickerAct>) {
+        if s.moves == 0 { return }
+        for a in [PickerAct.Wheel(true), .Wheel(false), .Next, .Page, .Wait, .Show(3)] { out.push(a) }
+        // The places of the hand are from 100, because the state has no number below zero.
+        if s.down {
+            for to in [60u64, 101, 130] { out.push(.Pull(to)) }
+            out.push(.Up)
+            out.push(.Cancel)
+        } else {
+            for at in [100u64, 140] { out.push(.Down(at)) }
+        }
+    }
+
+    fn step(m: Self, old: PickerState, act: PickerAct) -> Option<PickerState> {
+        let s = old.clone()
+        s.moves -= 1
+        let p = ScrollPicker { middle: s.middle.to_f32(), at: s.at, rest: s.rest, held: if s.held is .Some(h) { .Some(ScrollPickerGrab { at: h.0.to_f32() - 100.0, middle: h.1.to_f32(), moved: h.2 }) } else { .None } }
+        match act {
+            .Wheel(up) => { let _ = p.does(.Wheel(if up { -30.0 } else { 30.0 }), 2, s.now) }
+            .Down(at) => { let _ = p.does(.Grab(at.to_f32() - 100.0), 2, s.now) }
+            .Pull(to) => { let _ = p.does(.Pull(to.to_f32() - 100.0), 2, s.now) }
+            .Up => { let _ = p.does(.Drop, 2, s.now) }
+            .Cancel => { let _ = p.does(.Cancel, 2, s.now) }
+            .Next => { let _ = p.does(.Go(.Next), 2, s.now) }
+            .Page => { let _ = p.does(.Go(.PageNext), 2, s.now) }
+            .Show(at) => p.show(at, PICKER_CENTERS)
+            .Wait => {
+                s.now += 200
+                if m.no_rest { p.rest = .None } else { let _ = p.does(.Tick, 2, s.now) }
+            }
+        }
+        if act is .Down(_) { s.down = true }
+        if act is .Up | .Cancel { s.down = false }
+        s.middle = p.middle.to_u64()
+        s.at = p.at
+        s.rest = p.wakes_at()
+        s.held = if p.held is .Some(h) { .Some(((h.at + 100.0).to_u64(), h.middle.to_u64(), h.moved)) } else { .None }
+        .Some(s)
+    }
+
+    fn check(_m: Self, s: PickerState, mut out: Vec<verify.FailureId>) {
+        if s.at == .Some(2) { out.push(verify.FailureId.invariant("state", .Custom("the_value_is_on"))) }
+        if s.middle < 20 || s.middle > 180 { out.push(verify.FailureId.invariant("state", .Custom("the_center_is_in_the_list"))) }
+        if !s.down && s.held is .Some(_) { out.push(verify.FailureId.invariant("state", .Custom("a_hand_that_left_holds_nothing"))) }
+        let still = s.rest is .None && s.held is .None
+        if still && s.at is .Some(at) { if s.middle != 20 + at * 40 { out.push(verify.FailureId.invariant("state", .Custom("a_list_that_stopped_shows_its_value"))) } }
+    }
+}
+
+test "model: a list that stops is always on its value, which is on" {
+    let spec = verify.spec<PickerModel, PickerState, PickerAct>(PickerModel {})
+    let space = spec.explore(.{ name: "picker", deadlock: false })
+    assert space.states_len() > 500
+}
+
+test "model: the check finds a wheel that never stops" {
+    let broken = verify.spec<PickerModel, PickerState, PickerAct>(PickerModel { no_rest: true })
+    let proof = broken.try_explore(.{ name: "picker", deadlock: false }).verdict
+    verify.breaks("the_turn_does_not_end", proof, op: .Some("state")).assert_caught()
+}
+
+// The picker in a window
+
+@derive(Eq, Copy)
+priv enum PickerMsg { Hear(ScrollPickerEvent) }
+priv struct PickerApp { s: ScrollPicker, values: Vec<u64> = [] }
+
+impl ui.App<PickerMsg> for PickerApp {
+    fn draw(a: Self, mut v: ui.View<PickerMsg>) {
+        v.col("root", ui.Box { h: .Fill }) { mut v =>
+            v.rect("wheel", ui.Box { w: .Fixed(80.0), h: .Fixed(120.0) })
+            on_scroll_picker(mut v, a.s, false, false) { e => .Hear(e) }
+            let middle = a.s.glide(mut v, "middle")
+            v.rect("middle", ui.Box { w: .Fixed(5.0), h: .Fixed(middle) })
+        }
+    }
+    fn on(mut a: Self, msg: PickerMsg, mut _cmds: ui.Cmds<PickerMsg>) {
+        let .Hear(e) = msg
+        if a.s.does(e, 9, 0) is .Select(i) { a.values.push(i) }
+    }
+}
+
+test "the wheel, a drag, a press and the keys turn the list" {
+    // Arrange
+    let t = stage_of<PickerApp, PickerMsg>(PickerApp { s: picker_at(0) })
+    let wheel = ui.key("root").child("wheel")
+    // Act
+    t.put(.Wheel { x: 40.0, y: 60.0, dy: 40.0 })
+    let _ = t.app.s.does(.Tick, 9, 500)
+    t.pull(wheel, 40.0, 100.0, 40.0, 60.0)
+    t.click(wheel, 40.0, 100.0)
+    t.keys([.Up, .End])
+    // Assert
+    assert t.app.values == [1u64, 2u64, 3u64, 2u64, 4u64] && t.rect(ui.key("root").child("middle")).h == 180.0
+}
