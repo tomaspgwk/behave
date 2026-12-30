@@ -1,0 +1,124 @@
+/// How a language and a country write dates, times and numbers.
+namespace behave
+
+/// A pattern has the letters of CLDR: `y` year, `M` month, `d` day, `E` weekday, `h` and `H` hour,
+/// `m` minute, `s` second and `a` for the half of the day. Text with letters goes between quotes.
+@derive(Eq, std.Show)
+pub struct Locale {
+    /// The language and the country, as in "es-AR".
+    pub tag: str
+    pub months: [str; 12]
+    pub months_short: [str; 12]
+    /// From Sunday.
+    pub weekdays: [str; 7]
+    pub weekdays_short: [str; 7]
+    /// The first day of the week, where Sunday is 0.
+    pub week_start: u64
+    /// "Friday, October 16, 2026".
+    pub full: str
+    pub long: str
+    pub medium: str
+    /// Only numbers, with all their digits: "10/16/2026".
+    pub numeric: str
+    /// The name of a month and its year.
+    pub month_year: str
+    /// Between a date and its time.
+    pub date_time: str
+    /// Between the ends of a range.
+    pub range: str
+    /// What an empty numeric date shows.
+    pub placeholder: str
+    /// A clock of 12 hours.
+    pub half_days: bool
+    pub am: str
+    pub pm: str
+    /// The names of the parts of a date, for a screen reader.
+    pub parts: DatePartNames
+    pub decimal: str
+    pub group: str
+    /// Between two numbers without a sign or a unit before them.
+    pub number_range: str
+    /// The digits of the last group, and the ones of each group before it.
+    pub group_last: u64 = 3
+    pub group_rest: u64 = 3
+    /// The word for one byte, and for a different count.
+    pub byte: str
+    pub bytes: str
+}
+
+@derive(Eq, std.Show)
+pub struct DatePartNames { pub year: str, pub month: str, pub day: str, pub hour: str, pub minute: str, pub second: str, pub half: str }
+
+pub const ENGLISH_US: Locale = Locale {
+    tag: "en-US"
+    months: ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+    months_short: ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    weekdays: ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+    weekdays_short: ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+    week_start: 0
+    full: "EEEE, MMMM d, y"
+    long: "MMMM d, y"
+    medium: "MMM d, y"
+    numeric: "MM/dd/yyyy"
+    month_year: "MMMM y"
+    date_time: ", "
+    range: " \u{2013} "
+    placeholder: "MM/DD/YYYY"
+    half_days: true
+    am: "AM"
+    pm: "PM"
+    parts: DatePartNames { year: "year", month: "month", day: "day", hour: "hour", minute: "minute", second: "second", half: "AM/PM" }
+    decimal: "."
+    group: ","
+    number_range: "\u{2013}"
+    byte: "byte"
+    bytes: "bytes"
+}
+
+pub const ENGLISH_GB: Locale = Locale {
+    tag: "en-GB"
+    months_short: ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sept", "Oct", "Nov", "Dec"]
+    week_start: 1
+    full: "EEEE, d MMMM y"
+    long: "d MMMM y"
+    medium: "d MMM y"
+    numeric: "dd/MM/yyyy"
+    placeholder: "DD/MM/YYYY"
+    half_days: false
+    am: "am"
+    pm: "pm"
+    parts: DatePartNames { half: "am/pm", ..ENGLISH_US.parts }
+    ..ENGLISH_US
+}
+
+pub const SPANISH_AR: Locale = Locale {
+    tag: "es-AR"
+    months: ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"]
+    months_short: ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sept", "oct", "nov", "dic"]
+    weekdays: ["domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado"]
+    weekdays_short: ["dom", "lun", "mar", "mié", "jue", "vie", "sáb"]
+    week_start: 1
+    full: "EEEE, d 'de' MMMM 'de' y"
+    long: "d 'de' MMMM 'de' y"
+    medium: "d MMM y"
+    numeric: "dd/MM/yyyy"
+    month_year: "MMMM 'de' y"
+    placeholder: "DD/MM/AAAA"
+    half_days: true
+    am: "a. m."
+    pm: "p. m."
+    parts: DatePartNames { year: "año", month: "mes", day: "día", hour: "hora", minute: "minuto", second: "segundo", half: "a. m./p. m." }
+    decimal: ","
+    group: "."
+    number_range: "-"
+    ..ENGLISH_US
+}
+
+/// The ready value for the tag of a system, as "es-AR" or "es_AR.UTF-8".
+pub fn locale_of(tag: str) -> Option<Locale> {
+    let name = tag.split(".")[0].split("@")[0].replace("_", "-")
+    if std.text.eq_ignore_ascii_case(name, "en-US") { return .Some(ENGLISH_US) }
+    if std.text.eq_ignore_ascii_case(name, "en-GB") { return .Some(ENGLISH_GB) }
+    if std.text.eq_ignore_ascii_case(name, "es-AR") { return .Some(SPANISH_AR) }
+    .None
+}
