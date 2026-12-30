@@ -1,0 +1,108 @@
+namespace behave
+
+/// The speed at `end` of a hand that goes along `at`, with the error of a real screen.
+priv fn sampled(rate: f32, end: f32, at: |f32| -> f32) -> f32 {
+    let s = Velocity {}
+    let step = 1000.0 / rate
+    for i in 0..(std.f32.round(end / step).to_u64() + 1) {
+        let ms = i.to_f32() * step
+        let noise = (((i * 7919) % 11).to_f32() / 10.0 - 0.5) * 0.5
+        s.add(at(ms) + noise, std.f32.round(ms).to_u64())
+    }
+    s.now(end.to_u64())
+}
+
+test "a throw reads its real speed at each rate of the screen" {
+    // Arrange
+    let seen: Vec<f32> = []
+    // Act
+    for rate in [60.0f32, 120.0, 240.0] { seen.push(sampled(rate, 150.0) { t => 200.0 * (t / 150.0) * (t / 150.0) * (t / 150.0) }) }
+    // Assert
+    for speed in seen { assert speed > 3.6 && speed < 4.4 }
+}
+
+test "a slow drag that ends in a throw is a throw" {
+    // Act
+    let speed = sampled(120.0, 650.0) { t => if t <= 600.0 { 0.1 * t } else { 60.0 + 0.1 * (t - 600.0) + 0.019 * (t - 600.0) * (t - 600.0) } }
+    // Assert
+    assert speed >= 1.8
+}
+
+test "a hand that stops before it lets go has no speed" {
+    // Arrange
+    let s = Velocity {}
+    for i in 0..13u64 { s.add(i.to_f32() * 16.0, i * 8) }
+    // Act
+    let (soon, late) = (s.now(100), s.now(146))
+    // Assert
+    assert soon > 1.9 && late == 0.0
+}
+
+test "two places at one moment count as one" {
+    // Arrange
+    let s = Velocity {}
+    for p in [(0.0f32, 0u64), (8.0, 8), (500.0, 8), (16.0, 16)] { s.add(p.0, p.1) }
+    // Act
+    let speed = s.now(16)
+    // Assert
+    assert std.f32.abs(speed - 1.0) < 0.0001
+}
+
+test "the speed has a limit, and one place has none" {
+    // Arrange
+    let s = Velocity {}
+    s.add(0.0, 0)
+    let one = s.now(0)
+    for i in 1..6u64 { s.add(i.to_f32() * 160.0, i * 8) }
+    // Act
+    let most = s.now(40)
+    s.clear()
+    // Assert
+    assert one == 0.0 && most == 8.0 && s.now(40) == 0.0
+}
+
+test "a hard stop keeps the direction of the hand" {
+    // Arrange
+    let s = Velocity {}
+    for p in [(430.0f32, 0u64), (315.0, 1), (200.0, 9)] { s.add(p.0, p.1) }
+    // Act
+    let speed = s.now(9)
+    // Assert
+    assert speed < 0.0
+}
+
+test "old places do not count" {
+    // Arrange
+    let s = Velocity {}
+    for i in 0..51u64 { s.add(if i < 25 { i.to_f32() * 24.0 } else { 600.0 + i.to_f32() * 8.0 - 200.0 }, i * 8) }
+    // Act
+    let speed = s.now(400)
+    // Assert
+    assert std.f32.abs(speed - 1.0) < 0.001 && s.seen.len() == 20
+}
+
+test "a throw of one point goes 499 or 99 points" {
+    // Act
+    let (list, fast) = (thrown(1.0, 0.998), thrown(1.0, 0.99))
+    // Assert
+    assert std.f32.abs(list - 499.0) < 0.1 && std.f32.abs(fast - 99.0) < 0.1
+}
+
+test "an edge resists more when the hand goes farther" {
+    // Act
+    let shown = [band(-5.0, 800.0, 0.55), band(100.0, 800.0, 0.55), band(200.0, 800.0, 0.55), band(400.0, 800.0, 0.55), band(1000000.0, 800.0, 0.55)]
+    // Assert
+    assert shown[0] == 0.0 && std.f32.abs(shown[1] - 51.5) < 0.1 && std.f32.abs(shown[2] - 96.7) < 0.1 && std.f32.abs(shown[3] - 172.5) < 0.1 && shown[4] < 800.0
+}
+
+test "the pull of the hand comes back from what the edge shows, and the slope is its speed" {
+    verify.property(seed: 9, trials: 300) { mut t =>
+        // Arrange
+        let pull = t.uint_span(1, 2000).to_f32()
+        // Act
+        let back = band_pull(band(pull, 800.0, 0.55), 800.0, 0.55)
+        let slope = (band(pull + 1.0, 800.0, 0.55) - band(pull - 1.0, 800.0, 0.55)) / 2.0
+        // Assert
+        std.f32.abs(back - pull) < 0.5 && std.f32.abs(band_slope(pull, 800.0, 0.55) - slope) < 0.001
+    }
+}
