@@ -1,0 +1,165 @@
+namespace behave
+
+priv const HALVES: RatingRule = RatingRule { parts: 2 }
+
+test "the stars fill up to the score, with a part of a star for a fraction" {
+    // Act
+    let seen = [rating_fill(2.5, star) for star in 0..4u64]
+    // Assert
+    assert seen == [1.0, 1.0, 0.5, 0.0]
+}
+
+test "a score that no star has is refused" {
+    // Arrange
+    let thirds = RatingRule { parts: 3 }
+    // Act
+    let seen = [RatingRule {}.snap(4.5), RatingRule {}.snap(-1.0), HALVES.snap(4.3), RatingRule {}.snap(6.0), RatingRule {}.snap(std.f64.NAN)]
+    let good = [HALVES.snap(4.5), thirds.snap(0.3333), thirds.snap(2.0 / 3.0)]
+    // Assert
+    assert seen == [.None, .None, .None, .None, .None] && good == [.Some(4.5), .Some(0.3333), .Some(0.6667)]
+}
+
+test "a press on the present score clears it only when the rule says so" {
+    // Arrange
+    let s = Rating {}
+    // Act
+    let kept = s.hear(.Pick(.Press(2)), .Some(3.0), RatingRule {})
+    let cleared = s.hear(.Pick(.Press(2)), .Some(3.0), RatingRule { clears: true })
+    let set = s.hear(.Pick(.Press(8)), .Some(3.0), HALVES)
+    // Assert
+    assert kept is .Nothing && cleared == .Set(.None) && set == .Set(.Some(4.5))
+}
+
+test "the arrows stop at the last star" {
+    // Arrange
+    let s = Rating {}
+    // Act
+    let last = s.hear(.Pick(.Step(true)), .Some(5.0), RatingRule {})
+    let back = s.hear(.Pick(.Step(false)), .Some(5.0), RatingRule {})
+    // Assert
+    assert last is .Nothing && back == .Set(.Some(4.0))
+}
+
+test "the pointer shows a score, unless the rule or the use of the control says no" {
+    // Arrange
+    let (s, quiet, read) = (Rating {}, Rating {}, Rating {})
+    // Act
+    let _ = s.hear(.Over(.Some(3)), .Some(1.0), RatingRule {})
+    let _ = quiet.hear(.Over(.Some(3)), .Some(1.0), RatingRule { preview: false })
+    let _ = read.hear(.Over(.Some(3)), .Some(1.0), RatingRule { access: .Read })
+    let shown = [s.shown(.Some(1.0), RatingRule {}), quiet.shown(.Some(1.0), RatingRule {}), read.shown(.Some(1.0), RatingRule {}), s.shown(.Some(1.0), RatingRule { access: .Off })]
+    // Assert
+    assert shown == [4.0, 1.0, 1.0, 1.0]
+}
+
+priv struct RatingApp { rating: Rating = Rating {}, value: Option<f64> = .None, rule: RatingRule = RatingRule {}, sent: u64 = 0 }
+
+impl ui.App<RatingEvent> for RatingApp {
+    fn draw(a: Self, mut v: ui.View<RatingEvent>) {
+        v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.row("stars", ui.Box { w: .Fixed(100.0), h: .Fixed(20.0) }) { _ => {} }
+            on_rating(mut v, a.rating, a.value, a.rule, "Taste", "4.2 stars", { x, _y => .Some(x / 20.0) }) { e => e }
+            v.button("after", "After", .Pick(.Submit))
+        }
+    }
+
+    fn on(mut a: Self, e: RatingEvent, mut _cmds: ui.Cmds<RatingEvent>) {
+        match a.rating.hear(e, a.value, a.rule) {
+            .Nothing => {}
+            .Set(value) => a.value = value
+            .Submit => a.sent += 1
+        }
+    }
+}
+
+test "in the scene, the pointer shows a half star and a press takes it" {
+    // Arrange
+    let d = hand_stage<RatingApp, RatingEvent>(RatingApp { rule: HALVES })
+    // Act
+    d.pull(45.0, 10.0)
+    let shown = d.app.rating.shown(d.app.value, HALVES)
+    d.down(45.0, 10.0)
+    d.up(45.0, 10.0)
+    let value = d.app.value
+    d.pull(45.0, 300.0)
+    // Assert
+    assert shown == 2.5 && value == .Some(2.5) && d.app.rating.over is .None
+}
+
+test "in the scene, the keys change the score, and Space on it clears it" {
+    // Arrange
+    let d = hand_stage<RatingApp, RatingEvent>(RatingApp { value: .Some(3.0), rule: RatingRule { clears: true } })
+    // Act
+    d.key(.Tab)
+    d.key(.Right)
+    let next = d.app.value
+    d.key(.Space)
+    // Assert
+    assert next == .Some(4.0) && d.app.value is .None
+}
+
+test "in the scene, a rating to read is an image without a focus" {
+    // Arrange
+    let d = hand_stage<RatingApp, RatingEvent>(RatingApp { value: .Some(4.2), rule: RatingRule { access: .Read } })
+    // Act
+    let says = d.scene.a11y.speak(ui.key("root").child("stars"))
+    d.key(.Tab)
+    d.key(.Enter)
+    // Assert
+    assert says.contains("4.2 stars") && d.app.sent == 1
+}
+
+// Every order of the events of a rating of three stars
+
+@derive(Eq, std.Show)
+priv struct RatingWorld { rating: Rating, value: Option<f64>, over: Option<u64>, before: Option<f64>, turns: u64 }
+
+impl std.Hash for RatingWorld { fn hash(w: Self) -> u64 { shown_hash(w) } }
+
+priv struct RatingModel { clears: bool = false, lose_leave: bool = false }
+
+priv fn RatingModel.rule(m: RatingModel) -> RatingRule { RatingRule { stars: 3, parts: 2, clears: m.clears } }
+
+impl verify.Named<RatingEvent> for RatingModel { fn action_name(_m: Self, e: RatingEvent) -> str { std.text.show(e) } }
+
+impl verify.Model<RatingWorld, RatingEvent> for RatingModel {
+    fn init(_m: Self, mut out: Vec<RatingWorld>) { out.push(RatingWorld { rating: Rating {}, value: .None, over: .None, before: .None, turns: 5 }) }
+
+    fn actions(_m: Self, w: RatingWorld, mut out: Vec<RatingEvent>) {
+        if w.turns == 0 { return }
+        for i in [0u64, 3, 5] {
+            out.push(.Over(.Some(i)))
+            out.push(.Pick(.Press(i)))
+        }
+        for e in [RatingEvent.Over(.None), .Pick(.Step(true)), .Pick(.Step(false)), .Pick(.Leave)] { out.push(e) }
+    }
+
+    fn step(m: Self, old: RatingWorld, e: RatingEvent) -> Option<RatingWorld> {
+        let w = old.clone()
+        w.turns -= 1
+        w.before = w.value
+        if e is .Over(at) { w.over = at }
+        if e is .Over(.None) && m.lose_leave { return .Some(w) }
+        if w.rating.hear(e, w.value, m.rule()) is .Set(value) { w.value = value }
+        .Some(w)
+    }
+
+    fn check(m: Self, w: RatingWorld, mut out: Vec<verify.FailureId>) {
+        let rule = m.rule()
+        if w.value is .Some(value) { must(value >= 0.5 && rule.snap(value) == w.value, "the_value_is_a_score_of_the_stars", mut out) }
+        must(m.clears || w.before is .None || w.value is .Some(_), "a_score_goes_away_only_when_the_rule_says_so", mut out)
+        must(w.rating.shown(w.value, rule) == (if w.over is .Some(i) { (i + 1).to_f64() / 2.0 } else { w.value ?? 0.0 }), "the_stars_show_the_pointer_or_the_value", mut out)
+    }
+}
+
+test "model: the stars show the score below the pointer, or the value" {
+    for clears in [false, true] {
+        let space = verify.spec<RatingModel, RatingWorld, RatingEvent>(RatingModel { clears }).explore(.{ name: "rating", deadlock: false })
+        assert space.states_len() > 60
+    }
+}
+
+test "model: the check finds a rating that does not hear the pointer leave" {
+    let proof = verify.spec<RatingModel, RatingWorld, RatingEvent>(RatingModel { lose_leave: true }).try_explore(.{ name: "rating", deadlock: false }).verdict
+    verify.breaks("leave_is_lost", proof, op: .Some("state")).assert_caught()
+}
