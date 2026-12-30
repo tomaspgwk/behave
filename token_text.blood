@@ -1,0 +1,253 @@
+/// A text that has tokens in it, as a mention or a file: each one is one letter that the caret does
+/// not go into.
+namespace behave
+
+@derive(Eq, std.Hash, std.Show, Copy)
+pub enum TokenStatus {
+    Ready
+    /// The application still loads it.
+    Pending
+    /// What it names does not exist.
+    Unresolved
+}
+
+@derive(Eq, std.Hash, std.Show)
+pub struct Token {
+    /// The name of this token in its text. `TokenInput` gives one to a token that has zero.
+    pub id: u64 = 0
+    /// Its kind, as "mention". The written form needs letters, digits, `_` and `-`.
+    pub kind: str
+    pub value: str
+    /// What a person reads.
+    pub label: str
+    pub status: TokenStatus = .Ready
+    /// The text that opened the menu that made it. A token that becomes text again gets it back.
+    pub trigger: str = ""
+}
+
+/// The text has one `TOKEN_MARK` for each token, and `tokens` are in the same order. A place in the
+/// text is in bytes.
+@derive(Eq, std.Hash, std.Show)
+pub struct TokenText {
+    pub text: str = ""
+    pub tokens: Vec<Token> = []
+}
+
+/// A part of the text to draw: letters, or the token with this place in `TokenText.tokens`.
+@derive(Eq, std.Show)
+pub struct TokenPiece { pub range: TextRange, pub token: Option<u64> = .None }
+
+/// The letter that stands for a token. A text of the user never has it.
+pub const TOKEN_MARK: str = "\u{FFFC}"
+
+pub fn token_text(text: str) -> TokenText {
+    TokenText { text: text.replace(TOKEN_MARK, "").replace("\r\n", "\n").replace("\r", "\n") }
+}
+
+pub fn Token.alone(move t: Token) -> TokenText { TokenText { text: TOKEN_MARK.clone(), tokens: [move t] } }
+
+pub fn TokenText.is_empty(t: TokenText) -> bool { t.text.is_empty() }
+
+/// The two texts, one after the other.
+pub fn TokenText.plus(a: TokenText, b: TokenText) -> TokenText { a.replace(TextRange { start: a.text.len(), end: a.text.len() }, b) }
+
+/// A part of the text, with its tokens.
+pub fn TokenText.slice(t: TokenText, range: TextRange) -> TokenText {
+    let from = token_marks_before(t.text, range.start)
+    TokenText { text: t.text[range.start..range.end].clone(), tokens: t.tokens.slice(from, from + token_marks_before(t.text[range.start..range.end], range.end - range.start)) }
+}
+
+/// The text with a part replaced. A token goes away with its letter.
+pub fn TokenText.replace(t: TokenText, range: TextRange, with: TokenText) -> TokenText {
+    let (text, _) = replace_text(t.text, range, with.text)
+    let tokens = t.slice(TextRange { start: 0, end: range.start }).tokens
+    for k in with.tokens { tokens.push(k.clone()) }
+    for k in t.slice(TextRange { start: range.end, end: t.text.len() }).tokens { tokens.push(k.clone()) }
+    TokenText { text, tokens }
+}
+
+/// The token that starts at a place, as its place in `tokens`.
+pub fn TokenText.token_at(t: TokenText, at: u64) -> Option<u64> { if token_mark_at(t.text, at) { .Some(token_marks_before(t.text, at)) } else { .None } }
+
+/// Where the letter of a token is.
+pub fn TokenText.range_of(t: TokenText, id: u64) -> Option<TextRange> {
+    for p in t.pieces() { if p.token is .Some(i) && t.tokens[i].id == id { return .Some(p.range) } }
+    .None
+}
+
+/// The parts to draw, in their order. The text between two tokens is one part.
+pub fn TokenText.pieces(t: TokenText) -> Vec<TokenPiece> {
+    let out: Vec<TokenPiece> = []
+    let (from, n) = (0u64, 0u64)
+    while from < t.text.len() {
+        let at = std.text.find_from(t.text, TOKEN_MARK, from) ?? t.text.len()
+        if at > from { out.push(TokenPiece { range: TextRange { start: from, end: at } }) }
+        if at == t.text.len() { break }
+        from = at + TOKEN_MARK.len()
+        out.push(TokenPiece { range: TextRange { start: at, end: from }, token: .Some(n) })
+        n += 1
+    }
+    out
+}
+
+/// The text as a person reads it.
+pub fn TokenText.label(t: TokenText) -> str {
+    let out = ""
+    for p in t.pieces() { if p.token is .Some(i) { out.push(t.tokens[i].label) } else { out.push(t.text[p.range.start..p.range.end]) } }
+    out
+}
+
+/// The text for the clipboard or a file, with each token as `[@label](kind:value)`. `read_tokens`
+/// gives it back. For another form, use `TokenText.pieces`.
+pub fn TokenText.write(t: TokenText) -> str {
+    let out = ""
+    let pieces = t.pieces()
+    for n in 0..pieces.len() {
+        let p = pieces[n]
+        if p.token is .Some(i) {
+            let k = t.tokens[i]
+            out.push("[@${token_escape(k.label, "\\[]")}](${k.kind}:${token_escape(k.value, "\\()")})")
+            continue
+        }
+        let text = t.text[p.range.start..p.range.end]
+        let from = 0u64
+        while text[from..].contains("[@") {
+            let at = std.text.find_from(text, "[@", from) ?? break
+            out.push(text[from..at])
+            for _ in 0..token_slashes(text, at, from) { out.push("\\") }
+            out.push("\\[@")
+            from = at + 2
+        }
+        out.push(text[from..])
+        if n + 1 < pieces.len() { for _ in 0..token_slashes(text, text.len(), from) { out.push("\\") } }
+    }
+    out
+}
+
+/// The text that `TokenText.write` made. What is not a good token stays as text.
+pub fn read_tokens(text: str) -> TokenText {
+    let text = token_text(text).text
+    let out = TokenText {}
+    let from = 0u64
+    while from < text.len() {
+        let at = std.text.find_from(text, "[@", from) ?? text.len()
+        if at == text.len() { break }
+        let slashes = token_slashes(text, at, from)
+        out.text.push(text[from..at - slashes])
+        for _ in 0..slashes / 2 { out.text.push("\\") }
+        if slashes % 2 == 0 && token_link(text, at) is .Some(found) {
+            out.text.push(TOKEN_MARK)
+            out.tokens.push(found.0.clone())
+            from = found.1
+            continue
+        }
+        out.text.push("[@")
+        from = at + 2
+    }
+    out.text.push(text[from..])
+    out
+}
+
+/// Where the caret goes in one step. A token is one step, and a word of its own: a step over a word
+/// stops at it.
+pub fn token_step(text: str, at: u64, right: bool, unit: ui.CaretUnit) -> u64 {
+    match unit {
+        .Grapheme => token_one_step(text, at, right)
+        .Word => {
+            let to = at
+            if token_near(text, to, right) == TOKEN_MARK { return token_one_step(text, to, right) }
+            while token_gap(token_near(text, to, right)) { to = token_one_step(text, to, right) }
+            if token_near(text, to, right) == TOKEN_MARK && to != at { return to }
+            while !token_blank(token_near(text, to, right)) && token_near(text, to, right) != TOKEN_MARK { to = token_one_step(text, to, right) }
+            if to == at { token_one_step(text, at, right) } else { to }
+        }
+        .Line => {
+            if !right { return if text[0..at].contains("\n") { (std.text.rfind(text[0..at], "\n") ?? 0) + 1 } else { 0 } }
+            std.text.find_from(text, "\n", at) ?? text.len()
+        }
+    }
+}
+
+priv fn token_marks_before(text: str, end: u64) -> u64 {
+    let (n, from) = (0u64, 0u64)
+    while true {
+        let at = std.text.find_from(text, TOKEN_MARK, from) ?? return n
+        if at >= end { return n }
+        n += 1
+        from = at + TOKEN_MARK.len()
+    }
+    n
+}
+
+priv fn token_mark_at(text: str, at: u64) -> bool { at < text.len() && text.is_char_boundary(at) && text[at..].starts_with(TOKEN_MARK) }
+
+/// A mark that comes after a token does not join with it, as an accent does with a letter.
+priv fn token_one_step(text: str, at: u64, right: bool) -> u64 {
+    if right {
+        if at >= text.len() { return text.len() }
+        return if token_mark_at(text, at) { at + TOKEN_MARK.len() } else { std.text.next_grapheme(text, at) }
+    }
+    if at == 0 { return 0 }
+    if text[0..at].ends_with(TOKEN_MARK) { at - TOKEN_MARK.len() } else { std.text.prev_grapheme(text, at) }
+}
+
+/// The letter that the next step goes over, or nothing at the end.
+priv fn token_near(text: str, at: u64, right: bool) -> str {
+    let to = token_one_step(text, at, right)
+    if right { text[at..to].clone() } else { text[to..at].clone() }
+}
+
+/// The end of the text also stops a word.
+priv fn token_blank(letter: str) -> bool { letter.is_empty() || std.text.is_whitespace(std.text.decode_char(letter, 0).c) }
+
+priv fn token_gap(letter: str) -> bool { !letter.is_empty() && letter != "\n" && token_blank(letter) }
+
+priv fn token_escape(text: str, special: str) -> str {
+    let out = ""
+    for c in text.chars() {
+        let letter = std.text.from_scalar(c)
+        if special.contains(letter) { out.push("\\") }
+        out.push(letter)
+    }
+    out
+}
+
+/// How many backslashes there are just before `end`, not before `least`.
+priv fn token_slashes(text: str, end: u64, least: u64) -> u64 {
+    let n = 0u64
+    while end - n > least && text.byte(end - n - 1) == '\\' { n += 1 }
+    n
+}
+
+/// A token in its written form at a place, and where it ends.
+priv fn token_link(text: str, at: u64) -> Option<(Token, u64)> {
+    let .Some((label, middle)) = token_until(text, at + 2, ']', '\0') else { return .None }
+    if middle >= text.len() || text.byte(middle) != '(' { return .None }
+    let start = middle + 1
+    let to = start
+    while to < text.len() && token_kind_letter(text.byte(to)) { to += 1 }
+    if to == start || to >= text.len() || text.byte(to) != ':' { return .None }
+    let .Some((value, end)) = token_until(text, to + 1, ')', '(') else { return .None }
+    .Some((Token { kind: text[start..to].clone(), value, label }, end))
+}
+
+/// The text until `end`, without its backslashes, and the place after it. `bad` cannot be in it.
+priv fn token_until(text: str, from: u64, end: u8, bad: u8) -> Option<(str, u64)> {
+    let out = ""
+    let (at, kept) = (from, from)
+    while at < text.len() {
+        let b = text.byte(at)
+        if b == '\\' && at + 1 < text.len() {
+            out.push(text[kept..at])
+            kept = at + 1
+            at = std.text.next_grapheme(text, at + 1)
+            continue
+        }
+        if b == end { return .Some(("$out${text[kept..at]}", at + 1)) }
+        if b == bad || b == '\\' { return .None }
+        at += 1
+    }
+    .None
+}
+
+priv fn token_kind_letter(b: u8) -> bool { std.text.is_ascii_alpha(b) || std.text.is_ascii_digit(b) || b == '_' || b == '-' }
