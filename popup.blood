@@ -1,0 +1,427 @@
+/// A window that opens from a control, for one control or for many: what opens it, how long it
+/// waits, what closes it, and where the focus goes.
+namespace behave
+
+/// The usual kinds. `PopupKind.rules` and `PopupKind.layer` give the behavior of each one.
+@derive(Eq, std.Hash, std.Show, Copy)
+pub enum PopupKind {
+    Menu
+    /// The list of a select or of a field.
+    List
+    /// Content that a button opens, with the rest of the window in use.
+    Popover
+    Dialog
+    Tooltip
+    /// What a link points to.
+    HoverCard
+}
+
+/// What opened the window.
+@derive(Eq, std.Hash, std.Show, Copy)
+pub enum PopupBy { Press, Key, Hover, Focus, Code }
+
+/// Why the window closes.
+@derive(Eq, std.Hash, std.Show, Copy)
+pub enum PopupWhy {
+    /// A press on its control.
+    Control
+    /// A button in the window, as "Close" or "Save".
+    Button
+    PressOut
+    Escape
+    /// The pointer left it.
+    Leave
+    /// The focus went to another part of the window of the application.
+    FocusOut
+    /// The window of the application lost the focus.
+    Blur
+    /// The hand pulled the sheet to its edge.
+    Swipe
+    /// Its control is not on the screen.
+    AnchorGone
+    Code
+}
+
+@derive(Eq, std.Show, Copy)
+pub struct PopupRules {
+    /// A press on a control opens and closes the window.
+    pub press: bool = true
+    /// How long the pointer rests on a control before the window opens. `None`: it does not open.
+    pub hover_ms: Option<u64> = .None
+    /// The same for the focus of the keyboard.
+    pub focus_ms: Option<u64> = .None
+    /// How long the window stays when the pointer leaves it.
+    pub close_ms: u64 = 0
+    /// After a window closes, the next one does not wait for `POPUP_WARM_MS`.
+    pub warm: bool = false
+    /// The focus goes in the window when a press, a key or the application opens it.
+    pub takes_focus: bool = true
+    pub tab_closes: bool = false
+    /// The window closes when the focus goes from it to the rest.
+    pub focus_out: bool = false
+    /// Without it, only the controls, the buttons of the window and the application close it.
+    pub closable: bool = true
+    /// The user cannot open it.
+    pub off: bool = false
+}
+
+/// A control below the pointer. `area` says which one is inside another.
+@derive(Eq, std.Show)
+pub struct PopupSpot { pub from: str, pub area: Area }
+
+@derive(Eq, std.Show)
+pub enum PopupWait {
+    Open { at_ms: u64, spot: PopupSpot, by: PopupBy }
+    Close { at_ms: u64, why: PopupWhy }
+}
+
+@derive(Eq, std.Show)
+pub struct Popup {
+    pub open: bool = false
+    /// The control that opened it last, and where it is. They stay after the close, thus the window
+    /// keeps its content while it goes away.
+    pub from: str = ""
+    pub control: Area = Area {}
+    pub by: PopupBy = .Code
+    /// The focus is in the window.
+    pub held: bool = false
+    pub wait: Option<PopupWait> = .None
+    /// The controls below the pointer, the inner one last.
+    pub over: Vec<PopupSpot> = []
+    pub over_body: bool = false
+    /// The control with the focus, and the one to which the focus goes back.
+    pub focus: Option<PopupSpot> = .None
+    pub returns: str = ""
+    /// The control that the focus opened, while the pointer shows another.
+    pub covered: Option<PopupSpot> = .None
+    /// The user closed it with the pointer on its control: it opens again only after the pointer
+    /// comes back.
+    pub quiet: bool = false
+    pub closed_ms: Option<u64> = .None
+}
+
+@derive(Eq, std.Show)
+pub enum PopupEvent {
+    /// The pointer is on a control that opens the window.
+    Enter { from: str, area: Area }
+    /// `crosses`: the pointer is on its way to the window or to the control. See `bridged`.
+    Leave { from: str, crosses: bool }
+    /// The pointer is on the window, or it left it.
+    EnterBody
+    LeaveBody { crosses: bool }
+    /// The pointer is between the control and the window, on the way or out of it.
+    Cross { on: bool }
+    Focus { from: str, area: Area }
+    Unfocus { from: str }
+    /// The focus went in the window, or out of it.
+    Hold { on: bool }
+    /// A click or the Enter on a control. When the control has another message, as below a tooltip,
+    /// send this one too.
+    Press { from: str }
+    /// The application opens it. A window that is open moves to this control.
+    Open { from: str, area: Area }
+    Close { why: PopupWhy }
+    /// The key Tab in the window.
+    Tab
+    /// It is time to do what waits: see `Popup.wakes_at`.
+    Tick
+}
+
+/// What the application must do after an event.
+@derive(Eq, std.Hash, std.Show, Copy)
+pub enum PopupDone {
+    Nothing
+    /// Put the layer on top. With `focus`, move the focus to its first control.
+    Opened { focus: bool }
+    /// Another control has the open window: change its content and its place.
+    Moved
+    /// Close the layer. With `focus`, give the focus back.
+    Closed { why: PopupWhy, focus: bool }
+    /// The rules do not let the user close it. A window with changes can ask now.
+    Refused { why: PopupWhy }
+}
+
+/// How long a window that closed lets the next one open without a wait.
+pub const POPUP_WARM_MS: u64 = 400
+/// The pointer and the focus leave one thing before they get to the next one.
+priv const POPUP_HOP_MS: u64 = 16
+
+pub fn PopupKind.rules(k: PopupKind) -> PopupRules {
+    match k {
+        .Menu | .List => PopupRules { tab_closes: true }
+        .Popover => PopupRules { focus_out: true }
+        .Dialog => PopupRules {}
+        .Tooltip => PopupRules { press: false, hover_ms: .Some(600), focus_ms: .Some(0), warm: true, takes_focus: false }
+        .HoverCard => PopupRules { press: false, hover_ms: .Some(600), focus_ms: .Some(600), close_ms: 300, takes_focus: false, focus_out: true }
+    }
+}
+
+/// The layer of a window of this kind. `parent` is the layer that has its control.
+pub fn PopupKind.layer(k: PopupKind, id: str, parent: str) -> Layer {
+    let l = Layer { id: id.clone(), parent: parent.clone() }
+    match k {
+        .Menu | .List => Layer { blurs: true, ..l }
+        .Popover => Layer { modal: .None, ..l }
+        .Dialog => Layer { modal: .Window, shield: true, on_release: true, ..l }
+        .Tooltip | .HoverCard => Layer { modal: .None, passive: true, blurs: true, ..l }
+    }
+}
+
+/// Whether the user tried to close the window, or closed it. The controls, the buttons and the
+/// application always close it.
+pub fn PopupWhy.dismisses(w: PopupWhy) -> bool { w is .PressOut | .Escape | .FocusOut | .Blur | .Swipe }
+
+pub fn Popup.hear(mut s: Popup, event: PopupEvent, rules: PopupRules, now_ms: u64) -> PopupDone {
+    match event {
+        .Enter { from, area } => {
+            s.keep()
+            if s.is_over(from) { return .Nothing }
+            s.quiet = false
+            s.over.push(PopupSpot { from: from.clone(), area })
+            // The pointer gets to the inner control first, and the outer one goes below it.
+            let i = s.over.len() - 1
+            while i > 0 && s.over[i].area.has(s.over[i - 1].area) && s.over[i].area != s.over[i - 1].area {
+                s.over.swap(i, i - 1)
+                i -= 1
+            }
+            if i + 1 < s.over.len() { return .Nothing }
+            s.rest_on(rules, now_ms)
+        }
+        .Leave { from, crosses } => {
+            s.over.retain({ (o: PopupSpot) -> bool => o.from != from })
+            if s.wait is .Some(.Open { spot, by, .. }) && spot.from == from && by is .Hover { s.wait = .None }
+            if s.over.len() > 0 { return if s.quiet { .Nothing } else { s.rest_on(rules, now_ms) } }
+            s.quiet = false
+            if !crosses { s.leave(rules, now_ms) }
+            .Nothing
+        }
+        .EnterBody => {
+            s.over_body = true
+            s.keep()
+            .Nothing
+        }
+        .LeaveBody(crosses) => {
+            s.over_body = false
+            if !crosses { s.leave(rules, now_ms) }
+            .Nothing
+        }
+        .Cross(on) => {
+            if on { s.keep() } else { s.leave(rules, now_ms) }
+            .Nothing
+        }
+        .Focus { from, area } => {
+            let spot = PopupSpot { from: from.clone(), area }
+            s.focus = .Some(spot.clone())
+            let back = s.returns == from
+            s.returns = ""
+            // With the pointer on it, a press gave it the focus.
+            let over = s.is_over(from)
+            // The focus did not leave. A window of the pointer needs one that opens it.
+            if s.wait is .Some(.Close { why, .. }) && why is .FocusOut && (s.from == from || rules.focus_ms is .Some(_)) && (over || !(s.by is .Hover)) { s.wait = .None }
+            if back || over || rules.off { return .Nothing }
+            let .Some(ms) = rules.focus_ms else { return .Nothing }
+            if s.open || ms == 0 { return s.show(move spot, .Focus) }
+            s.wait = .Some(.Open { at_ms: now_ms + ms, spot, by: .Focus })
+            .Nothing
+        }
+        .Unfocus(from) => {
+            if s.focus is .Some(f) && f.from == from { s.focus = .None }
+            s.returns = ""
+            if s.covered is .Some(c) && c.from == from { s.covered = .None }
+            if s.wait is .Some(.Open { spot, by, .. }) && spot.from == from && by is .Focus { s.wait = .None }
+            if rules.focus_ms is .Some(_) && s.open && !(s.by is .Hover) && s.from == from { s.wait = .Some(.Close { at_ms: now_ms + POPUP_HOP_MS, why: .FocusOut }) }
+            .Nothing
+        }
+        .Hold(on) => {
+            s.held = on && s.open
+            if on { s.keep() } else if s.open && rules.focus_out { s.wait = .Some(.Close { at_ms: now_ms + POPUP_HOP_MS, why: .FocusOut }) }
+            .Nothing
+        }
+        .Press(from) => {
+            let by: PopupBy = if s.is_over(from) { .Press } else { .Key }
+            if !rules.press {
+                s.wait = .None
+                s.quiet = true
+                return if s.open { s.shut(.Control, now_ms) } else { .Nothing }
+            }
+            if rules.off { return .Nothing }
+            if s.open && s.from == from {
+                s.wait = .None
+                // The pointer opened it a moment ago, and the press keeps it.
+                if s.by is .Hover {
+                    s.by = by
+                    return .Nothing
+                }
+                s.quiet = true
+                return s.shut(.Control, now_ms)
+            }
+            let area = s.place_of(from)
+            let done = s.show(PopupSpot { from: from.clone(), area }, by)
+            if !(done is .Opened(_)) { return done }
+            s.held = rules.takes_focus
+            .Opened(rules.takes_focus)
+        }
+        .Open { from, area } => {
+            let done = s.show(PopupSpot { from: from.clone(), area }, .Code)
+            if !(done is .Opened(_)) { return done }
+            s.held = rules.takes_focus
+            .Opened(rules.takes_focus)
+        }
+        .Close(why) => {
+            if !s.open {
+                s.wait = .None
+                return .Nothing
+            }
+            if why.dismisses() && !rules.closable { return if why is .FocusOut | .Blur { .Nothing } else { .Refused(why) } }
+            s.quiet = s.over.len() > 0
+            s.covered = .None
+            s.shut(why, now_ms)
+        }
+        .Tab => {
+            if !s.open || !rules.tab_closes || !rules.closable { return .Nothing }
+            s.shut(.FocusOut, now_ms)
+        }
+        .Tick => s.wake(rules, now_ms)
+    }
+}
+
+/// When the state needs a `Tick`.
+pub fn Popup.wakes_at(s: Popup) -> Option<u64> {
+    match s.wait { .Some(.Open { at_ms, .. }) => .Some(at_ms), .Some(.Close { at_ms, .. }) => .Some(at_ms), .None => .None }
+}
+
+/// Whether this control has the open window.
+pub fn Popup.shows(s: Popup, from: str) -> bool { s.open && s.from == from }
+
+/// Whether the pointer is on this control.
+pub fn Popup.is_over(s: Popup, from: str) -> bool {
+    for o in s.over { if o.from == from { return true } }
+    false
+}
+
+/// Puts the behavior on the control just closed, which is a button without a message of its own
+/// when a press opens the window. `window` is where the window is, when it is open.
+pub fn on_popup<Msg: std.Storable>(mut v: ui.View<Msg>, s: Popup, from: str, rules: PopupRules, window: Area, send: |move PopupEvent| -> Msg) {
+    let over = s.is_over(from)
+    if rules.press {
+        v.on_click(send(.Press(from.clone())))
+        v.describe(if s.shows(from) { ui.EXPANDED } else { 0 }, "")
+    }
+    v.on_input_masked(ui.InputMask.of(.Move).with(.Leave).with(.Focus).with(.Blur), { move e =>
+        let area = area_of(e.rect)
+        match e.kind {
+            .Move => if over { .Pass } else { .Send(send(.Enter { from: from.clone(), area })) }
+            .Leave => .Send(send(.Leave { from: from.clone(), crosses: s.shows(from) && bridged(area, window, area.x + e.x, area.y + e.y) }))
+            .Focus => .Send(send(.Focus { from: from.clone(), area }))
+            .Blur => .Send(send(.Unfocus(from.clone())))
+            _ => .Pass
+        }
+    })
+}
+
+/// Puts the behavior on the panel of the window, which is the node just closed. The controls in it
+/// also keep the window open.
+pub fn on_popup_body<Msg: std.Storable>(mut v: ui.View<Msg>, s: Popup, send: |move PopupEvent| -> Msg) {
+    let (over, control) = (s.over_body, s.control)
+    v.on_input({ move e =>
+        let area = area_of(e.rect)
+        match e.kind {
+            .Move => if over { .Take } else { .Send(send(.EnterBody)) }
+            .Leave => .Send(send(.LeaveBody(bridged(control, area, area.x + e.x, area.y + e.y))))
+            .Down { .. } | .Wheel { .. } => .Take
+            _ => .Pass
+        }
+    })
+}
+
+/// Draws nothing between the control and the window, but hears the pointer that goes from one to the
+/// other. Draw it below the window, in a layer that does not block the page, when the pointer opens
+/// the window.
+pub fn popup_bridge<Msg: std.Storable>(mut v: ui.View<Msg>, s: Popup, window: Area, send: |move PopupEvent| -> Msg) {
+    let gap = bridge_gap(s.control, window)
+    if !s.open || gap.w <= 0.0 || gap.h <= 0.0 { return }
+    let control = s.control
+    float_at(mut v, "bridge", gap) { mut v => v.rect("gap", ui.Box { w: .Fill, h: .Fill }) }
+    v.on_input_masked(ui.InputMask.of(.Move).with(.Leave), { move e =>
+        let on = bridged(control, window, e.rect.x + e.x, e.rect.y + e.y)
+        match e.kind {
+            .Move => .Send(send(.Cross(on)))
+            .Leave => if on { .Pass } else { .Send(send(.Cross(false))) }
+            _ => .Pass
+        }
+    })
+}
+
+/// The pointer rests on the last control of `over`.
+priv fn Popup.rest_on(mut s: Popup, rules: PopupRules, now_ms: u64) -> PopupDone {
+    let .Some(ms) = rules.hover_ms else { return .Nothing }
+    if rules.off || s.over.is_empty() { return .Nothing }
+    let spot = s.over[s.over.len() - 1].clone()
+    let warm = rules.warm && s.closed_ms is .Some(at) && now_ms < at + POPUP_WARM_MS
+    if s.open && s.from == spot.from { return .Nothing }
+    if s.open || warm || ms == 0 { return s.show(move spot, .Hover) }
+    s.wait = .Some(.Open { at_ms: now_ms + ms, spot, by: .Hover })
+    .Nothing
+}
+
+/// Nothing closes the window now, because the pointer or the focus is on a part of it.
+priv fn Popup.keep(mut s: Popup) { if s.wait is .Some(.Close { .. }) { s.wait = .None } }
+
+priv fn Popup.leave(mut s: Popup, rules: PopupRules, now_ms: u64) {
+    if !s.open || !(s.by is .Hover) || s.over_body || s.is_over(s.from) { return }
+    s.wait = .Some(.Close { at_ms: now_ms + std.num.max(rules.close_ms, POPUP_HOP_MS), why: .Leave })
+}
+
+priv fn Popup.show(mut s: Popup, move spot: PopupSpot, by: PopupBy) -> PopupDone {
+    s.wait = .None
+    if s.open {
+        let same = s.from == spot.from
+        if by is .Hover && s.by is .Focus && !same { s.covered = .Some(PopupSpot { from: s.from.clone(), area: s.control }) }
+        if !(by is .Hover) { s.covered = .None }
+        s.by = by
+        s.control = spot.area
+        s.from = spot.from.clone()
+        return if same { .Nothing } else { .Moved }
+    }
+    s.open = true
+    s.held = false
+    s.covered = .None
+    s.by = by
+    s.control = spot.area
+    s.from = spot.from.clone()
+    .Opened(false)
+}
+
+priv fn Popup.shut(mut s: Popup, why: PopupWhy, now_ms: u64) -> PopupDone {
+    let focus = s.held && !(why is .Leave | .Blur | .AnchorGone)
+    s.returns = if focus { s.from.clone() } else { "" }
+    s.open = false
+    s.held = false
+    s.over_body = false
+    s.wait = .None
+    s.closed_ms = .Some(now_ms)
+    .Closed { why, focus }
+}
+
+priv fn Popup.wake(mut s: Popup, rules: PopupRules, now_ms: u64) -> PopupDone {
+    if s.wakes_at() is .Some(at) && now_ms < at { return .Nothing }
+    let wait = std.mem.replace(mut s.wait, .None)
+    match move wait {
+        .None => .Nothing
+        .Some(.Open { spot, by, .. }) => if rules.off { .Nothing } else { s.show(move spot, by) }
+        .Some(.Close { why, .. }) => {
+            // Someone who works in the window keeps it.
+            if s.held || (why.dismisses() && !rules.closable) { return .Nothing }
+            if why is .Leave && std.mem.replace(mut s.covered, .None) is .Some(spot) { return s.show(spot.clone(), .Focus) }
+            s.shut(why, now_ms)
+        }
+    }
+}
+
+/// Where a control is, from the last thing that it said.
+priv fn Popup.place_of(s: Popup, from: str) -> Area {
+    for o in s.over { if o.from == from { return o.area } }
+    if s.focus is .Some(f) && f.from == from { f.area } else { s.control }
+}
+
+priv fn Area.has(a: Area, b: Area) -> bool { a.x <= b.x && a.y <= b.y && a.x + a.w >= b.x + b.w && a.y + a.h >= b.y + b.h }

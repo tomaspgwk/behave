@@ -1,0 +1,567 @@
+namespace behave
+
+priv const A_AT: Area = Area { x: 0.0, y: 0.0, w: 100.0, h: 30.0 }
+priv const B_AT: Area = Area { x: 200.0, y: 0.0, w: 100.0, h: 30.0 }
+/// Inside A.
+priv const IN_A: Area = Area { x: 10.0, y: 5.0, w: 20.0, h: 20.0 }
+
+priv fn entered(from: str, area: Area) -> PopupEvent { .Enter { from: from.clone(), area } }
+priv fn left(from: str) -> PopupEvent { .Leave { from: from.clone(), crosses: false } }
+priv fn focused(from: str, area: Area) -> PopupEvent { .Focus { from: from.clone(), area } }
+
+priv fn tip_on(from: str, area: Area) -> Popup {
+    let s = Popup {}
+    let _ = s.hear(entered(from, area), PopupKind.Tooltip.rules(), 0)
+    let _ = s.hear(.Tick, PopupKind.Tooltip.rules(), 600)
+    s
+}
+
+test "a press opens a window and gives it the focus, and the next press closes it" {
+    // Arrange
+    let s = Popup {}
+    let rules = PopupKind.Popover.rules()
+    let _ = s.hear(entered("a", A_AT), rules, 0)
+    // Act
+    let opened = s.hear(.Press("a"), rules, 10)
+    let (control, by) = (s.control, s.by)
+    let closed = s.hear(.Press("a"), rules, 20)
+    // Assert
+    assert opened == .Opened(true) && control == A_AT && by is .Press && closed == .Closed { why: .Control, focus: true } && s.from == "a"
+}
+
+test "a key opens a window where its control is" {
+    // Arrange
+    let s = Popup {}
+    let rules = PopupKind.Menu.rules()
+    let _ = s.hear(focused("b", B_AT), rules, 0)
+    // Act
+    let opened = s.hear(.Press("b"), rules, 10)
+    // Assert
+    assert opened == .Opened(true) && s.by is .Key && s.control == B_AT
+}
+
+test "another control takes the open window" {
+    // Arrange
+    let s = Popup {}
+    let rules = PopupKind.Popover.rules()
+    let _ = s.hear(.Press("a"), rules, 0)
+    let _ = s.hear(entered("b", B_AT), rules, 5)
+    // Act
+    let done = s.hear(.Press("b"), rules, 10)
+    // Assert
+    assert done is .Moved && s.shows("b") && !s.shows("a") && s.control == B_AT
+}
+
+test "a tooltip waits until the pointer rests, and goes away with it" {
+    // Arrange
+    let s = Popup {}
+    let rules = PopupKind.Tooltip.rules()
+    let _ = s.hear(entered("a", A_AT), rules, 0)
+    // Act
+    let wakes = s.wakes_at()
+    let early = s.hear(.Tick, rules, 599)
+    let shown = s.hear(.Tick, rules, 600)
+    let _ = s.hear(left("a"), rules, 700)
+    let gone = s.hear(.Tick, rules, s.wakes_at() ?? 0)
+    // Assert
+    assert wakes == .Some(600) && early is .Nothing && shown == .Opened(false) && gone == .Closed { why: .Leave, focus: false }
+}
+
+test "a pointer that leaves before the wait opens nothing" {
+    // Arrange
+    let s = Popup {}
+    let rules = PopupKind.Tooltip.rules()
+    let _ = s.hear(entered("a", A_AT), rules, 0)
+    // Act
+    let _ = s.hear(left("a"), rules, 300)
+    // Assert
+    assert s.wakes_at() is .None && s.hear(.Tick, rules, 900) is .Nothing && !s.open
+}
+
+test "the next tooltip does not wait, while one is open and for a moment after it" {
+    // Arrange
+    let rules = PopupKind.Tooltip.rules()
+    let next = tip_on("a", A_AT)
+    let _ = next.hear(left("a"), rules, 700)
+    let soon = next.clone()
+    // Act
+    let moved = next.hear(entered("b", B_AT), rules, 701)
+    let _ = soon.hear(.Tick, rules, 716)
+    let late = soon.clone()
+    let warm = soon.hear(entered("b", B_AT), rules, 1000)
+    let cold = late.hear(entered("b", B_AT), rules, 1200)
+    // Assert
+    assert moved is .Moved && next.wakes_at() is .None && warm == .Opened(false) && cold is .Nothing && late.wakes_at() == .Some(1800)
+}
+
+test "the focus of the keyboard opens a tooltip, and a press on the control does not" {
+    // Arrange
+    let rules = PopupKind.Tooltip.rules()
+    let (key, press) = (Popup {}, Popup {})
+    let _ = press.hear(entered("a", A_AT), rules, 0)
+    // Act
+    let by_key = key.hear(focused("a", A_AT), rules, 10)
+    let by_press = press.hear(focused("a", A_AT), rules, 10)
+    let _ = key.hear(.Unfocus("a"), rules, 20)
+    let gone = key.hear(.Tick, rules, 100)
+    // Assert
+    assert by_key == .Opened(false) && by_press is .Nothing && gone == .Closed { why: .FocusOut, focus: false }
+}
+
+test "the focus that goes from one control to the next moves the tooltip" {
+    // Arrange
+    let s = Popup {}
+    let rules = PopupKind.Tooltip.rules()
+    let _ = s.hear(focused("a", A_AT), rules, 0)
+    // Act
+    let _ = s.hear(.Unfocus("a"), rules, 10)
+    let done = s.hear(focused("b", B_AT), rules, 10)
+    // Assert
+    assert done is .Moved && s.wakes_at() is .None && s.shows("b")
+}
+
+test "a press closes a tooltip, and it stays closed until the pointer comes back" {
+    // Arrange
+    let s = tip_on("a", A_AT)
+    let rules = PopupKind.Tooltip.rules()
+    // Act
+    let pressed = s.hear(.Press("a"), rules, 700)
+    let _ = s.hear(entered("a", A_AT), rules, 701)
+    let waits = s.wakes_at()
+    let _ = s.hear(left("a"), rules, 2000)
+    let _ = s.hear(entered("a", A_AT), rules, 2100)
+    // Assert
+    assert pressed == .Closed { why: .Control, focus: false } && waits is .None && s.wakes_at() == .Some(2700)
+}
+
+test "a preview stays open while the pointer goes to it and is in it" {
+    // Arrange
+    let s = Popup {}
+    let rules = PopupKind.HoverCard.rules()
+    let _ = s.hear(entered("a", A_AT), rules, 0)
+    let _ = s.hear(.Tick, rules, 600)
+    // Act
+    let _ = s.hear(.Leave { from: "a", crosses: true }, rules, 700)
+    let on_the_way = s.wakes_at()
+    let _ = s.hear(.Cross(false), rules, 710)
+    let out = s.wakes_at()
+    let _ = s.hear(.EnterBody, rules, 720)
+    let inside = s.wakes_at()
+    let _ = s.hear(.LeaveBody(false), rules, 1000)
+    let closed = s.hear(.Tick, rules, 1300)
+    // Assert
+    assert on_the_way is .None && out == .Some(1010) && inside is .None && closed == .Closed { why: .Leave, focus: false }
+}
+
+test "a preview that someone works in does not close when the pointer leaves" {
+    // Arrange
+    let s = tip_on("a", A_AT)
+    let rules = PopupKind.HoverCard.rules()
+    let _ = s.hear(.Hold(true), rules, 610)
+    // Act
+    let _ = s.hear(left("a"), rules, 620)
+    let kept = s.hear(.Tick, rules, 2000)
+    let _ = s.hear(.Hold(false), rules, 2100)
+    let closed = s.hear(.Tick, rules, 2200)
+    // Assert
+    assert kept is .Nothing && closed == .Closed { why: .FocusOut, focus: false }
+}
+
+test "the focus that goes back to the control keeps a window open" {
+    // Arrange
+    let s = Popup {}
+    let rules = PopupKind.Popover.rules()
+    let _ = s.hear(.Press("a"), rules, 0)
+    // Act
+    let _ = s.hear(.Hold(false), rules, 100)
+    let _ = s.hear(focused("a", A_AT), rules, 100)
+    let back = s.wakes_at()
+    let _ = s.hear(.Hold(true), rules, 200)
+    let _ = s.hear(.Hold(false), rules, 300)
+    let _ = s.hear(focused("b", B_AT), rules, 300)
+    let away = s.hear(.Tick, rules, 400)
+    // Assert
+    assert back is .None && away == .Closed { why: .FocusOut, focus: false }
+}
+
+test "a press on a control that the pointer opened keeps the window open" {
+    // Arrange
+    let s = Popup {}
+    let rules = PopupRules { hover_ms: .Some(300), ..PopupKind.Popover.rules() }
+    let _ = s.hear(entered("a", A_AT), rules, 0)
+    let _ = s.hear(.Tick, rules, 300)
+    // Act
+    let done = s.hear(.Press("a"), rules, 310)
+    let _ = s.hear(left("a"), rules, 400)
+    // Assert
+    assert done is .Nothing && s.open && s.by is .Press && s.wakes_at() is .None
+}
+
+test "a press before the end of the wait opens one time, and the Escape stops the wait" {
+    // Arrange
+    let s = Popup {}
+    let rules = PopupRules { hover_ms: .Some(300), ..PopupKind.Menu.rules() }
+    let _ = s.hear(entered("a", A_AT), rules, 0)
+    let _ = s.hear(.Press("a"), rules, 100)
+    // Act
+    let _ = s.hear(.Close(.Escape), rules, 200)
+    // Assert
+    assert s.hear(.Tick, rules, 300) is .Nothing && !s.open
+}
+
+test "the focus goes back only when it was in the window" {
+    // Arrange
+    let s = tip_on("a", A_AT)
+    let rules = PopupKind.HoverCard.rules()
+    let held = s.clone()
+    let _ = held.hear(.Hold(true), rules, 610)
+    // Act
+    let (free, back) = (s.hear(.Close(.Escape), rules, 700), held.hear(.Close(.Escape), rules, 700))
+    // Assert
+    assert free == .Closed { why: .Escape, focus: false } && back == .Closed { why: .Escape, focus: true }
+}
+
+test "the focus that comes back to a control does not open its window again" {
+    // Arrange
+    let s = tip_on("a", A_AT)
+    let rules = PopupKind.HoverCard.rules()
+    let _ = s.hear(left("a"), rules, 605)
+    let _ = s.hear(.Hold(true), rules, 610)
+    let _ = s.hear(.Close(.Escape), rules, 700)
+    // Act
+    let back = s.hear(focused("a", A_AT), rules, 710)
+    let first = s.wakes_at()
+    let _ = s.hear(.Unfocus("a"), rules, 800)
+    let _ = s.hear(focused("a", A_AT), rules, 900)
+    // Assert
+    assert back is .Nothing && first is .None && s.wakes_at() == .Some(1500)
+}
+
+test "a window that the user cannot close says so, and its buttons close it" {
+    // Arrange
+    let s = Popup {}
+    let rules = PopupRules { closable: false, ..PopupKind.Dialog.rules() }
+    let _ = s.hear(.Open { from: "ask", area: Area {} }, rules, 0)
+    // Act
+    let tries = [s.hear(.Close(w), rules, 10) for w in [PopupWhy.Escape, .PressOut, .Swipe, .Blur, .FocusOut]]
+    let closed = s.hear(.Close(.Button), rules, 20)
+    // Assert
+    assert tries == [PopupDone.Refused(.Escape), .Refused(.PressOut), .Refused(.Swipe), .Nothing, .Nothing] && closed == .Closed { why: .Button, focus: true }
+}
+
+test "the Tab closes a menu, and not a dialog" {
+    // Arrange
+    let (menu, dialog) = (Popup {}, Popup {})
+    let _ = menu.hear(.Press("a"), PopupKind.Menu.rules(), 0)
+    let _ = dialog.hear(.Press("a"), PopupKind.Dialog.rules(), 0)
+    // Act
+    let done = [menu.hear(.Tab, PopupKind.Menu.rules(), 10), dialog.hear(.Tab, PopupKind.Dialog.rules(), 10)]
+    // Assert
+    assert done == [PopupDone.Closed { why: .FocusOut, focus: true }, .Nothing]
+}
+
+test "a control that is off opens nothing, also when it goes off during the wait" {
+    // Arrange
+    let s = Popup {}
+    let on = PopupKind.Tooltip.rules()
+    let off = PopupRules { off: true, ..on }
+    let _ = s.hear(entered("a", A_AT), on, 0)
+    // Act
+    let waited = s.hear(.Tick, off, 600)
+    let focus = s.hear(focused("b", B_AT), off, 700)
+    let code = s.hear(.Open { from: "a", area: A_AT }, off, 800)
+    // Assert
+    assert waited is .Nothing && focus is .Nothing && code == .Opened(false)
+}
+
+test "a window that goes off while the pointer shows it closes when the pointer leaves" {
+    // Arrange
+    let s = tip_on("a", A_AT)
+    let off = PopupRules { off: true, ..PopupKind.Tooltip.rules() }
+    // Act
+    let _ = s.hear(left("a"), off, 700)
+    // Assert
+    assert s.hear(.Tick, off, 800) == .Closed { why: .Leave, focus: false }
+}
+
+test "the name of an inner control covers the one around it, which comes back" {
+    // Arrange
+    let s = tip_on("a", A_AT)
+    let rules = PopupKind.Tooltip.rules()
+    // Act
+    let inner = s.hear(entered("in", IN_A), rules, 700)
+    let outer = s.hear(left("in"), rules, 800)
+    // Assert
+    assert inner is .Moved && outer is .Moved && s.shows("a")
+}
+
+test "the inner control wins when the pointer gets to the two together" {
+    // Arrange
+    let s = Popup {}
+    let rules = PopupKind.Tooltip.rules()
+    // Act
+    let _ = s.hear(entered("in", IN_A), rules, 0)
+    let _ = s.hear(entered("a", A_AT), rules, 0)
+    let _ = s.hear(.Tick, rules, 600)
+    // Assert
+    assert s.shows("in")
+}
+
+test "after the Escape the name of the control around does not come back" {
+    // Arrange
+    let s = tip_on("a", A_AT)
+    let rules = PopupKind.Tooltip.rules()
+    let _ = s.hear(entered("in", IN_A), rules, 700)
+    // Act
+    let _ = s.hear(.Close(.Escape), rules, 750)
+    let _ = s.hear(left("in"), rules, 800)
+    // Assert
+    assert !s.open && s.wakes_at() is .None
+}
+
+test "a name that the focus opened comes back when the pointer leaves another control" {
+    // Arrange
+    let s = Popup {}
+    let rules = PopupKind.Tooltip.rules()
+    let _ = s.hear(focused("a", A_AT), rules, 0)
+    let _ = s.hear(entered("b", B_AT), rules, 100)
+    let lost = s.clone()
+    // Act
+    let _ = s.hear(left("b"), rules, 200)
+    let back = s.hear(.Tick, rules, 300)
+    let _ = lost.hear(.Unfocus("a"), rules, 150)
+    let _ = lost.hear(left("b"), rules, 200)
+    let gone = lost.hear(.Tick, rules, 300)
+    // Assert
+    assert back is .Moved && s.shows("a") && s.by is .Focus && gone == .Closed { why: .Leave, focus: false }
+}
+
+test "each kind has its layer" {
+    // Act
+    let layers = [k.layer("x", "") for k in [PopupKind.Menu, .Popover, .Dialog, .Tooltip]]
+    // Assert
+    assert layers[0].modal is .Pointer && layers[0].blurs && layers[1].modal is .None && !layers[1].blurs
+    assert layers[2].modal is .Window && layers[2].shield && layers[2].on_release && layers[3].passive && layers[3].blurs
+}
+
+// Every order of the pointer, the focus and the time
+
+@derive(Eq, std.Show, Copy)
+priv enum PopAct { Enter { inner: bool }, Leave { inner: bool }, Body { on: bool }, Focus { on: bool }, Hold { on: bool }, Press, Escape, Wait }
+
+@derive(Eq, std.Show)
+priv struct PopSeen { s: Popup, left: u64, wrong: str }
+
+impl std.Hash for PopSeen { fn hash(v: Self) -> u64 { "$v".hash() } }
+
+priv struct PopModel { turns: u64 = 8, rules: PopupRules = PopupRules { hover_ms: .Some(600), focus_ms: .Some(600), close_ms: 300, focus_out: true }, forget_leave: bool = false }
+
+impl verify.Named<PopAct> for PopModel {
+    fn action_name(_m: Self, a: PopAct) -> str { match a { .Enter(_) => "enter", .Leave(_) => "leave", .Body(_) => "body", .Focus(_) => "focus", .Hold(_) => "hold", .Press => "press", .Escape => "escape", .Wait => "wait" } }
+}
+
+impl verify.Model<PopSeen, PopAct> for PopModel {
+    fn init(m: Self, mut out: Vec<PopSeen>) { out.push(PopSeen { s: Popup {}, left: m.turns, wrong: "" }) }
+
+    fn actions(_m: Self, s: PopSeen, mut out: Vec<PopAct>) {
+        if s.left == 0 { return }
+        let (a, inner) = (s.s.is_over("a"), s.s.is_over("in"))
+        if !s.s.over_body {
+            if !a { out.push(.Enter(false)) }
+            if a && !inner { out.push(.Enter(true)) }
+            if inner { out.push(.Leave(true)) }
+            if a && !inner { out.push(.Leave(false)) }
+            if a { out.push(.Press) }
+        }
+        if s.s.open && !a { out.push(.Body(!s.s.over_body)) }
+        let on_a = s.s.focus is .Some(_)
+        if on_a { out.push(.Focus(false)) } else if !s.s.held { out.push(.Focus(true)) }
+        if s.s.open { out.push(.Hold(!s.s.held)) }
+        out.push(.Escape)
+        if s.s.wait is .Some(_) { out.push(.Wait) }
+    }
+
+    fn step(m: Self, old: PopSeen, act: PopAct) -> Option<PopSeen> {
+        // Each step is at the time zero, and `Wait` goes to the end of what waits.
+        let now = PopSeen { s: old.s.clone(), left: old.left - 1, wrong: "" }
+        let at = old.s.wakes_at() ?? 0
+        let (from, area) = if act is .Enter(true) | .Leave(true) { ("in", IN_A) } else { ("a", A_AT) }
+        let event: PopupEvent = match act {
+            .Enter(_) => entered(from, area)
+            .Leave(_) => left(from)
+            .Body(on) => if on { .EnterBody } else { .LeaveBody(false) }
+            .Focus(on) => if on { focused("a", A_AT) } else { .Unfocus("a") }
+            .Hold(on) => .Hold(on)
+            .Press => .Press(if old.s.is_over("in") { "in" } else { "a" })
+            .Escape => .Close(.Escape)
+            .Wait => .Tick
+        }
+        let done = now.s.hear(event, m.rules, if act is .Wait { at } else { 0 })
+        if m.forget_leave && act is .Leave(_) { now.s.wait = .None }
+        now.s.closed_ms = .None
+        if act is .Escape && now.s.open { now.wrong = "the_escape_closes_the_window" }
+        if (done is .Closed { .. }) != (old.s.open && !now.s.open) || (done is .Opened(_)) != (!old.s.open && now.s.open) { now.wrong = "the_answer_says_each_change" }
+        if done is .Closed { focus, .. } && focus && !old.s.held { now.wrong = "the_focus_comes_back_only_from_the_window" }
+        if old.s.held && now.s.open && !now.s.held && !(act is .Hold(_)) { now.wrong = "the_window_keeps_the_focus" }
+        .Some(now)
+    }
+
+    fn check(m: Self, s: PopSeen, mut out: Vec<verify.FailureId>) {
+        if !s.wrong.is_empty() { out.push(verify.FailureId.invariant("state", .Custom(s.wrong.clone()))) }
+        let p = s.s
+        let alone = p.over.is_empty() && !p.over_body && !p.held
+        if p.open && p.by is .Hover && alone && !(p.wait is .Some(.Close { .. })) { out.push(verify.FailureId.invariant("state", .Custom("a_window_without_the_pointer_closes"))) }
+        if p.open && p.wait is .Some(.Open { .. }) { out.push(verify.FailureId.invariant("state", .Custom("an_open_window_does_not_wait_to_open"))) }
+        if !p.open && (p.held || p.over_body || p.wait is .Some(.Close { .. })) { out.push(verify.FailureId.invariant("state", .Custom("a_closed_window_has_nothing"))) }
+        if m.rules.press && p.wait is .Some(.Open { by, .. }) && by is .Hover && p.over.is_empty() { out.push(verify.FailureId.invariant("state", .Custom("nothing_opens_without_the_pointer"))) }
+    }
+}
+
+test "model: no order of the pointer and of the focus leaves a window open alone" {
+    let spec = verify.spec<PopModel, PopSeen, PopAct>(PopModel {})
+    let space = spec.explore(.{ name: "popup", deadlock: false })
+    assert space.states_len() > 500
+}
+
+test "model: the check finds a window that forgets the pointer" {
+    let broken = verify.spec<PopModel, PopSeen, PopAct>(PopModel { turns: 4, forget_leave: true })
+    let proof = broken.try_explore(.{ name: "popup", deadlock: false }).verdict
+    verify.breaks("forgets_the_pointer", proof, op: .Some("state")).assert_caught()
+}
+
+// The scene
+
+priv struct PopApp { tip: Popup = Popup {}, menu: Popup = Popup {}, now_ms: u64 = 0, last: PopupDone = .Nothing, page: u64 = 0 }
+
+@derive(Eq, std.Show)
+priv enum PopMsg { Tip { event: PopupEvent }, Menu { event: PopupEvent }, Page, Inside }
+
+priv const TIP_AT: Area = Area { x: 0.0, y: 50.0, w: 120.0, h: 40.0 }
+priv const MENU_AT: Area = Area { x: 200.0, y: 50.0, w: 120.0, h: 40.0 }
+
+priv fn pop_draw(a: PopApp, mut v: ui.View<PopMsg>) {
+    v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.row("bar", ui.Box { w: .Fill, h: .Fixed(30.0), gap: 100.0 }) { mut v =>
+            v.button_box("a", "A", .Fixed(100.0), .Fixed(30.0), ui.StyleId.none(), .Page)
+            on_popup(mut v, a.tip, "a", PopupKind.Tooltip.rules(), TIP_AT) { move e => .Tip(e) }
+            v.button_box("b", "B", .Fixed(100.0), .Fixed(30.0), ui.StyleId.none(), .Page)
+            on_popup(mut v, a.menu, "b", PopupKind.Menu.rules(), MENU_AT) { move e => .Menu(e) }
+        }
+        v.stack("over", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
+            if a.tip.open {
+                popup_bridge(mut v, a.tip, TIP_AT) { move e => .Tip(e) }
+                float_at(mut v, "tip", TIP_AT) { mut v =>
+                    v.stack("panel", ui.Box { w: .Fill, h: .Fill }) { mut v => v.button_box("inside", "Inside", .Fixed(30.0), .Fixed(20.0), ui.StyleId.none(), .Inside) }
+                    on_popup_body(mut v, a.tip) { move e => .Tip(e) }
+                }
+            }
+        }
+    }
+}
+
+priv fn pop_on(mut a: PopApp, move msg: PopMsg, move cmds: ui.Cmds<PopMsg>) -> ui.Cmds<PopMsg> {
+    match move msg {
+        .Tip(event) => a.last = a.tip.hear(event, PopupKind.Tooltip.rules(), a.now_ms)
+        .Menu(event) => a.last = a.menu.hear(event, PopupKind.Menu.rules(), a.now_ms)
+        .Page | .Inside => a.page += 1
+    }
+    cmds
+}
+
+priv struct PopDesk { app: PopApp, scene: ui.Scene<PopMsg>, shell: ui.FakeShell }
+
+priv fn pop_desk() -> PopDesk {
+    let d = PopDesk { app: PopApp {}, scene: ui.Scene.open<PopMsg>(256, 400.0, 300.0), shell: ui.FakeShell {} }
+    d.paint()
+    d
+}
+
+priv fn PopDesk.paint(mut d: PopDesk) {
+    d.scene.invalidate()
+    let _ = d.scene.step_with(d.app, mut d.shell, ui.OutlineText {}, pop_draw)
+}
+
+priv fn PopDesk.put(mut d: PopDesk, input: ui.Input) {
+    d.scene.input_with(mut d.app, input, pop_draw, pop_on)
+    d.paint()
+}
+
+priv fn PopDesk.wait(mut d: PopDesk, ms: u64) {
+    d.app.now_ms += ms
+    let now = d.app.now_ms
+    d.app.last = d.app.tip.hear(.Tick, PopupKind.Tooltip.rules(), now)
+    d.paint()
+}
+
+test "in the scene a tooltip opens with the pointer, stays on the way to it, and closes" {
+    // Arrange
+    let d = pop_desk()
+    // Act
+    d.put(.Move { x: 50.0, y: 10.0 })
+    d.wait(600)
+    let shown = d.app.tip.shows("a") && d.app.tip.control == A_AT
+    for y in [28.0f32, 35.0, 45.0, 60.0] {
+        d.put(.Move { x: 50.0, y })
+        d.wait(100)
+    }
+    let on_it = d.app.tip.open && d.app.tip.over_body
+    d.put(.Move { x: 10.0, y: 60.0 })
+    d.wait(100)
+    let on_its_button = d.app.tip.open
+    d.put(.Move { x: 300.0, y: 200.0 })
+    d.wait(100)
+    // Assert
+    assert shown && on_it && on_its_button && !d.app.tip.open
+}
+
+test "in the scene a tooltip closes when the pointer leaves the way to it" {
+    // Arrange
+    let d = pop_desk()
+    // Act
+    d.put(.Move { x: 50.0, y: 10.0 })
+    d.wait(600)
+    d.put(.Move { x: 50.0, y: 40.0 })
+    d.wait(1000)
+    let between = d.app.tip.open
+    d.put(.Move { x: 350.0, y: 40.0 })
+    d.wait(100)
+    // Assert
+    assert between && !d.app.tip.open
+}
+
+test "in the scene the button below a tooltip keeps its click" {
+    // Arrange
+    let d = pop_desk()
+    // Act
+    d.put(.Move { x: 50.0, y: 10.0 })
+    d.put(.Down { x: 50.0, y: 10.0 })
+    d.put(.Up { x: 50.0, y: 10.0 })
+    // Assert
+    assert d.app.page == 1 && !d.app.tip.open
+}
+
+test "in the scene the keyboard opens a tooltip and a menu" {
+    // Arrange
+    let d = pop_desk()
+    // Act
+    d.put(.Key { key: .Tab })
+    let tip = d.app.tip.shows("a") && d.app.tip.by is .Focus
+    d.put(.Key { key: .Tab })
+    d.wait(100)
+    let gone = !d.app.tip.open
+    d.put(.Key { key: .Enter })
+    // Assert
+    assert tip && gone && d.app.last == .Opened(true) && d.app.menu.shows("b") && d.app.menu.by is .Key && d.app.menu.control == B_AT
+}
+
+test "in the scene a click opens and closes a menu" {
+    // Arrange
+    let d = pop_desk()
+    let click = [ui.Input.Move { x: 250.0, y: 10.0 }, .Down { x: 250.0, y: 10.0 }, .Up { x: 250.0, y: 10.0 }]
+    // Act
+    for i in click { d.put(i.clone()) }
+    let (opened, by) = (d.app.menu.open, d.app.menu.by)
+    for i in click { d.put(i.clone()) }
+    // Assert
+    assert opened && by is .Press && d.app.last == .Closed { why: .Control, focus: true } && d.app.page == 0
+}
