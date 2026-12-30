@@ -1,0 +1,272 @@
+/// The windows and their controls with the real pointer and the real focus: what `ui` does not say
+/// when a node goes away or moves.
+namespace behave
+
+/// Rows with a button that has a tooltip, a dialog that one of them opens, and a page below.
+priv struct TipApp {
+    tip: Floating = Floating {}
+    ask: Dialog = Dialog {}
+    layers: Layers = Layers {}
+    now_ms: u64 = 0
+    rows: Vec<str> = ["one", "two", "three"]
+    /// The buttons that open the dialog, and do not take their row away.
+    asks: bool = false
+    motion_ms: u64 = 0
+    page: u64 = 0
+}
+
+@derive(Eq, std.Show)
+priv enum TipMsg { Tip { event: PopupEvent }, Ask { event: DialogEvent }, Use { row: str }, Page, Out { event: LayersEvent } }
+
+priv fn tip_rules() -> FloatingRules { tooltip_rules("tip", 60.0, 20.0, HAND_VIEW) }
+
+priv fn TipApp.ask_rules(a: TipApp) -> DialogRules {
+    let r = dialog_rules("ask", 300.0, 200.0, HAND_VIEW)
+    DialogRules { window: FloatingRules { motion_ms: a.motion_ms, ..r.window }, ..r }
+}
+
+priv fn tip_row(id: str) -> ui.Id { ui.key("root").child("rows").child(id) }
+priv fn tip_no() -> ui.Id { ui.key("root").child("ask").child("place").child("at").child("panel").child("no") }
+
+impl ui.App<TipMsg> for TipApp {
+    fn draw(a: Self, mut v: ui.View<TipMsg>) {
+        v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.button_box("page", "Page", .Fill, .Fill, ui.StyleId.none(), .Page)
+            v.col("rows", ui.Box { w: .Fixed(100.0), h: .Fill, pad: ui.Insets { top: 100.0 }, gap: 100.0 }) { mut v =>
+                for id in a.rows {
+                    v.button_box(id, "", .Fixed(100.0), .Fixed(30.0), ui.StyleId.none(), .Use(id.clone()))
+                    on_tooltip(mut v, a.tip, id, tip_rules(), "Delete", true) { move e => .Tip(e) }
+                }
+            }
+            float_window(mut v, a.ask.window, a.ask_rules().window, a.layers, "Sure?", ui.Style {}, ui.Style {}, { move e => .Ask(.Window(e)) }, { e => .Out(e) }) { mut v =>
+                v.button_box("no", "No", .Fixed(80.0), .Fixed(30.0), ui.StyleId.none(), .Ask(.Press { button: "no", work: false }))
+                on_tooltip(mut v, a.tip, "no", tip_rules(), "Close", true) { move e => .Tip(e) }
+                v.button_box("yes", "Yes", .Fixed(80.0), .Fixed(30.0), ui.StyleId.none(), .Ask(.Press { button: "yes", work: false }))
+                on_tooltip(mut v, a.tip, "yes", tip_rules(), "Delete", true) { move e => .Tip(e) }
+            }
+            float_window(mut v, a.tip, tip_rules(), a.layers, "", ui.Style {}, ui.Style {}, { move e => .Tip(e) }, { e => .Out(e) }) { mut v => v.text("text", "Delete", ui.StyleId.none()) }
+        }
+    }
+
+    fn on(mut a: Self, m: TipMsg, mut cmds: ui.Cmds<TipMsg>) {
+        match m {
+            .Tip(event) => { let _ = a.tip.hear(event, tip_rules(), mut a.layers, a.now_ms) }
+            .Page => a.page += 1
+            .Use(row) => {
+                let _ = a.tip.hear(.Press(row.clone()), tip_rules(), mut a.layers, a.now_ms)
+                if a.asks { ui.App.on(mut a, .Ask(.Window(.Open { from: row.clone(), area: Area {} })), mut cmds) } else { a.rows.retain({ (r: str) -> bool => r != row }) }
+            }
+            .Ask(event) => match a.ask.hear(event, a.ask_rules(), mut a.layers, a.now_ms) {
+                .Opened(_) => cmds.focus(tip_no())
+                .Closed { focus: true, .. } => cmds.focus(tip_row(a.ask.window.popup.from))
+                _ => {}
+            }
+            .Out(event) => for id in a.layers.hear(event).close {
+                let close = PopupEvent.Close(event.why())
+                ui.App.on(mut a, if id == "ask" { .Ask(.Window(close)) } else { .Tip(close) }, mut cmds)
+            }
+        }
+    }
+}
+
+priv fn HandStage.tip_wait(mut d: HandStage<TipApp, TipMsg>, ms: u64) {
+    d.app.now_ms += ms
+    let now = d.app.now_ms
+    let _ = d.app.tip.hear(.Tick, tip_rules(), mut d.app.layers, now)
+    let r = d.app.ask_rules()
+    let _ = d.app.ask.hear(.Window(.Tick), r, mut d.app.layers, now)
+    d.paint()
+}
+
+priv fn HandStage.tip_click(mut d: HandStage<TipApp, TipMsg>, x: f32, y: f32) {
+    d.down(x, y)
+    d.tip_wait(60)
+    d.up(x, y)
+}
+
+test "a tooltip closes when the pointer leaves its control a little at a time" {
+    // Arrange
+    let ways = [[(98.0f32, 115.0f32), (102.0, 115.0), (120.0, 115.0), (600.0, 400.0)], [(50.0, 128.0), (50.0, 132.0), (50.0, 150.0), (600.0, 400.0)], [(50.0, 102.0), (50.0, 98.0), (102.0, 98.0), (107.0, 98.0)]]
+    let seen: Vec<bool> = []
+    // Act
+    for way in ways {
+        let d = hand_stage<TipApp, TipMsg>(TipApp {})
+        d.pull(50.0, 115.0)
+        d.tip_wait(600)
+        seen.push(d.app.tip.popup.open)
+        for (x, y) in way {
+            d.pull(x, y)
+            d.app.now_ms += 16
+        }
+        d.tip_wait(5000)
+        seen.push(d.app.tip.popup.open)
+    }
+    // Assert
+    assert seen == [true, false, true, false, true, false]
+}
+
+test "the way to a tooltip holds it open only between the control and the text" {
+    // Arrange
+    let d = hand_stage<TipApp, TipMsg>(TipApp {})
+    d.pull(50.0, 115.0)
+    d.tip_wait(600)
+    // Act
+    d.pull(50.0, 98.0)
+    d.tip_wait(5000)
+    let between = d.app.tip.popup.open
+    d.pull(50.0, 90.0)
+    d.tip_wait(5000)
+    let on_it = d.app.tip.popup.open
+    d.pull(50.0, 60.0)
+    d.tip_wait(5000)
+    // Assert
+    assert between && on_it && !d.app.tip.popup.open
+}
+
+test "a tooltip of the keyboard does not take a press from the page" {
+    // Arrange
+    let d = hand_stage<TipApp, TipMsg>(TipApp {})
+    d.focus(tip_row("three"))
+    let open = d.app.tip.popup.open
+    // Act
+    d.tip_click(90.0, 200.0)
+    // Assert
+    assert open && d.app.page == 1
+}
+
+test "a control that goes away below the pointer does not show its tooltip later" {
+    // Arrange
+    let seen: Vec<bool> = []
+    // The last row, and one whose place the next row takes.
+    for y in [375.0f32, 245.0] {
+        let d = hand_stage<TipApp, TipMsg>(TipApp {})
+        d.pull(50.0, y)
+        d.tip_wait(600)
+        d.tip_click(50.0, y)
+        d.tip_wait(50)
+        // Act
+        d.pull(300.0, 300.0)
+        d.pull(50.0, 115.0)
+        d.tip_wait(100)
+        d.pull(300.0, 500.0)
+        d.tip_wait(5000)
+        seen.push(d.app.tip.popup.open)
+        d.pull(50.0, 245.0)
+        d.tip_wait(600)
+        seen.push(d.app.tip.popup.open)
+        d.pull(300.0, 500.0)
+        d.tip_wait(5000)
+        seen.push(d.app.tip.popup.open)
+    }
+    // Assert
+    assert seen == [false, true, false, false, true, false]
+}
+
+/// Opens the dialog from the first row, closes it, and says if a tooltip shows on the way.
+priv fn tip_after_dialog(motion_ms: u64, by_hand: bool) -> str {
+    let d = hand_stage<TipApp, TipMsg>(TipApp { asks: true, motion_ms })
+    if by_hand { d.tip_click(50.0, 115.0) } else {
+        d.focus(tip_row("one"))
+        d.tip_wait(1000)
+        d.key(.Enter)
+    }
+    d.tip_wait(16)
+    let opened = d.app.ask.window.popup.open
+    // `ui` tells of the focus with the next input.
+    d.pull(700.0, 500.0)
+    d.tip_wait(5000)
+    let inside = d.app.tip.popup.open
+    d.key(.Tab)
+    d.tip_wait(100)
+    let tab = d.app.tip.popup.open
+    d.tip_wait(3000)
+    // The first Escape is for the tooltip.
+    if by_hand { d.tip_click(700.0, 500.0) } else { for _ in 0..2 { d.key(.Escape) } }
+    d.tip_wait(5000)
+    d.pull(710.0, 500.0)
+    d.tip_wait(5000)
+    d.pull(720.0, 500.0)
+    let after = d.app.tip.popup.open
+    let back = d.scene.focused() == tip_row("one")
+    d.key(.Tab)
+    d.tip_wait(100)
+    let next = d.app.tip.popup.from.clone()
+    d.key(.Tab, ui.Mods { shift: true })
+    d.tip_wait(100)
+    "opened=$opened inside=$inside tab=$tab back=$back after=$after next=$next again=${d.app.tip.popup.shows("one")}"
+}
+
+test "the focus that a dialog takes or gives back does not open a tooltip, and the Tab does" {
+    // Act
+    let seen = [tip_after_dialog(0, false), tip_after_dialog(0, true), tip_after_dialog(200, false)]
+    // Assert
+    for s in seen { assert s == "opened=true inside=false tab=true back=true after=false next=two again=true" }
+}
+
+// A window that a press opened, and a page that moves below it
+
+priv struct SideApp { pop: Floating = Floating {}, layers: Layers = Layers {}, side: f32 = 300.0 }
+
+@derive(Eq, std.Show)
+priv enum SideMsg { Pop { event: PopupEvent }, Out }
+
+priv fn side_rules() -> FloatingRules { popover_rules("pop", 100.0, 60.0, HAND_VIEW) }
+
+impl ui.App<SideMsg> for SideApp {
+    fn draw(a: Self, mut v: ui.View<SideMsg>) {
+        v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            float_at(mut v, "share", Area { x: a.side, w: 100.0, h: 30.0 }) { mut v =>
+                v.rect("button", ui.Box { w: .Fill, h: .Fill })
+                on_popup(mut v, a.pop.popup, "share", side_rules().popup, a.pop.place(side_rules()).area) { move e => .Pop(e) }
+            }
+            float_window(mut v, a.pop, side_rules(), a.layers, "Share", ui.Style {}, ui.Style {}, { move e => .Pop(e) }, { _ => .Out }) { mut v => v.text("text", "Share", ui.StyleId.none()) }
+        }
+    }
+
+    fn on(mut a: Self, m: SideMsg, mut _cmds: ui.Cmds<SideMsg>) { if m is .Pop(e) { let _ = a.pop.hear(e, side_rules(), mut a.layers, 0) } }
+}
+
+test "a popover follows its control when the pointer finds it in another place" {
+    // Arrange
+    let d = hand_stage<SideApp, SideMsg>(SideApp {})
+    d.down(350.0, 15.0)
+    d.up(350.0, 15.0)
+    let before = d.app.pop.place(side_rules()).area.x
+    // Act
+    d.app.side = 320.0
+    d.paint()
+    d.pull(352.0, 16.0)
+    // Assert
+    assert before == 300.0 && d.app.pop.place(side_rules()).area.x == 320.0 && d.app.layers.open[0].control.x == 320.0 && d.app.pop.popup.by is .Press
+}
+
+// Rows that the wheel moves below the pointer
+
+priv struct WheelApp { tip: Floating = Floating {}, layers: Layers = Layers {} }
+
+@derive(Eq, std.Show)
+priv enum WheelMsg { Tip { event: PopupEvent }, Use }
+
+impl ui.App<WheelMsg> for WheelApp {
+    fn draw(a: Self, mut v: ui.View<WheelMsg>) {
+        v.scroll("list", ui.Box { w: .Fill, h: .Fixed(200.0) }) { mut v =>
+            for i in 0..40u64 {
+                v.button_box("row$i", "", .Fixed(100.0), .Fixed(30.0), ui.StyleId.none(), .Use)
+                on_tooltip(mut v, a.tip, "row$i", tip_rules(), "Delete", true) { move e => .Tip(e) }
+            }
+        }
+    }
+
+    fn on(mut a: Self, m: WheelMsg, mut _cmds: ui.Cmds<WheelMsg>) { if m is .Tip(e) { let _ = a.tip.hear(e, tip_rules(), mut a.layers, 0) } }
+}
+
+test "a press on a control that the wheel put below the pointer does not open its tooltip" {
+    // Arrange
+    let d = hand_stage<WheelApp, WheelMsg>(WheelApp {})
+    d.pull(50.0, 15.0)
+    d.put(.Wheel { x: 50.0, y: 15.0, dy: 60.0, precise: true })
+    // Act
+    d.put(.Down { x: 50.0, y: 15.0 })
+    // Assert
+    assert d.scene.focused() == ui.key("list").child("row2") && !d.app.tip.popup.open
+}

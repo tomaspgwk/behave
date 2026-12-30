@@ -407,25 +407,29 @@ priv fn Toasts.settle(mut s: Toasts, r: ToastRules, now_ms: u64) {
         s.swiped = ""
         s.throw = Throw {}
     }
-    let waits = s.waits(r)
     let index = 0u64
-    let new = false
     for i in mut s.items {
         if !i.closed {
             i.index = index
             index += 1
         }
-        let on = i.shows(r)
-        let _ = i.motion.set(on, r.motion_ms, now_ms)
+        let _ = i.motion.set(i.shows(r), r.motion_ms, now_ms)
         let _ = i.motion.tick(now_ms)
+    }
+    s.items.retain({ (i: ToastItem) -> bool => !i.closed || i.motion.drawn() })
+    // `ui` sends no `Leave` and no `Blur` for a toast that went away.
+    if s.over && !s.is_drawn(s.pointed) { s.unpoint() }
+    if !s.is_drawn(s.focus) { s.focus = "" }
+    let waits = s.waits(r)
+    let new = false
+    for i in mut s.items {
+        let on = i.shows(r)
         i.clock.run(on && !waits && !i.pending && i.long_ms != TOAST_STAYS, now_ms)
         if on && !i.said && !i.waits_say {
             i.waits_say = true
             new = true
         }
     }
-    s.items.retain({ (i: ToastItem) -> bool => !i.closed || i.motion.drawn() })
-    if s.left && !s.is_drawn(s.pointed) { s.unpoint() }
     if new {
         let from = s.say_from ?? now_ms
         s.say_from = .Some(from)

@@ -10,7 +10,18 @@ pub struct Floating {
     pub instant: bool = false
     /// See `PlaceWant.inside`.
     pub inside: bool = false
+    /// The controls that lost the focus to a window that opened. It comes back to them.
+    pub lent: Vec<FloatLent> = []
+    /// The order of the top layer when a control got the focus.
+    under: u64 = 0
 }
+
+/// A control, and the `order` of the layer that took the focus from it.
+@derive(Eq, std.Show)
+pub struct FloatLent { pub from: str, pub order: u64, pub at_ms: u64 }
+
+/// The focus gets to a window that opens in this time. After it, the user moved the focus.
+priv const FLOAT_TAKES_MS: u64 = 300
 
 /// Make it with `FloatingRules.of`, in each event and in each view, from the size of the window.
 @derive(Eq, std.Show)
@@ -37,7 +48,7 @@ pub struct FloatingRules {
 /// The usual rules of a kind.
 pub fn FloatingRules.of(kind: PopupKind, id: str, w: f32, h: f32, view: Area) -> FloatingRules {
     let want = match kind {
-        .Menu | .List => PlaceWant {}
+        .Menu | .List | .FieldList => PlaceWant {}
         .Tooltip => PlaceWant { side: .Top, align: .Center }
         .Popover | .HoverCard | .Dialog => PlaceWant { align: .Center }
     }
@@ -49,6 +60,9 @@ pub fn FloatingRules.of(kind: PopupKind, id: str, w: f32, h: f32, view: Area) ->
 pub fn Floating.hear(mut s: Floating, event: PopupEvent, r: FloatingRules, mut layers: Layers, now_ms: u64) -> PopupDone {
     if event is .Tick && s.motion.tick(now_ms) is .Gone { layers.gone(r.id) }
     let warm = r.popup.warm && s.popup.closed_ms is .Some(at) && now_ms < at + POPUP_WARM_MS
+    let was = s.popup.control
+    if event is .Unfocus(from) { s.lend(from, layers, now_ms) }
+    let event = if event is .Focus { from, area, by_key } { PopupEvent.Focus { from: from.clone(), area, by_key: !s.is_given(from, layers, now_ms) && by_key } } else { event.clone() }
     let done = s.popup.hear(event, r.popup, now_ms)
     match done {
         .Opened(_) => {
@@ -65,15 +79,17 @@ pub fn Floating.hear(mut s: Floating, event: PopupEvent, r: FloatingRules, mut l
             let _ = layers.close(r.id, why is .PressOut | .Control)
             s.moves(false, r, mut layers, now_ms)
         }
-        _ => {}
+        _ => if s.popup.control != was && layers.is_open(r.id) { s.put(r, mut layers) }
     }
     done
 }
 
-/// Call it when the window or a layer around it changes. The window closes with the layer that has
-/// its control, or when the control goes out of the view.
-pub fn Floating.follow(mut s: Floating, r: FloatingRules, mut layers: Layers, now_ms: u64) -> PopupDone {
+/// Call it when the window or a layer around it changes, or when the page scrolls. `control` is where
+/// the control is now: without it, the window stays at its last place. The window closes with the
+/// layer that has its control, or when the control goes out of the view.
+pub fn Floating.follow(mut s: Floating, r: FloatingRules, mut layers: Layers, now_ms: u64, control: Option<Area> = .None) -> PopupDone {
     if !s.popup.open { return .Nothing }
+    if control is .Some(area) { s.popup.put(s.popup.from.clone(), area) }
     if !layers.is_open(r.id) {
         s.popup.held = false
         return s.hear(.Close(.Code), r, mut layers, now_ms)
@@ -105,12 +121,15 @@ pub fn Floating.wakes_at(s: Floating) -> Option<u64> { sooner(s.popup.wakes_at()
 pub fn float_window<Msg: std.Storable>(mut v: ui.View<Msg>, s: Floating, r: FloatingRules, layers: Layers, label: str, shade: ui.Style, look: ui.Style, send: |move PopupEvent| -> Msg, out: |LayersEvent| -> Msg, body: |mut ui.View<Msg>| -> ()) {
     if s.drawn() {
         let at = s.place(r).area
-        on_layer(mut v, r.id, layers, r.id, shade, out) { mut v =>
+        let blocks = layers.blocks(r.id)
+        v.stack(r.id, ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: blocks, ..shade }) }) { mut v =>
+            layer_out(mut v, layers, r.id, out, at)
             if r.popup.hover_ms is .Some(_) { popup_bridge(mut v, s.popup, at, send) }
             float_at(mut v, "place", at) { mut v =>
                 v.stack("panel", ui.Box { w: .Fill, h: .Fill, style: v.style(look) }) { mut v => body(mut v) }
                 if !(r.kind is .Tooltip) { v.describe_pane_title(label) }
-                on_popup_body(mut v, s.popup, send)
+                // Each node that hears the pointer is a stop of `Tab`.
+                if !blocks || r.popup.hover_ms is .Some(_) { on_popup_body(mut v, s.popup, send) }
             }
         }
     }
@@ -129,6 +148,34 @@ fn Floating.put(s: Floating, r: FloatingRules, mut layers: Layers) {
     let l = r.kind.layer(r.id, r.parent)
     let modal = r.modal ?? l.modal
     layers.push(Layer { modal, area: s.place(r).area, control: s.popup.control, ..l })
+}
+
+/// A control lost the focus. A layer that opened while it had the focus took it.
+priv fn Floating.lend(mut s: Floating, from: str, layers: Layers, now_ms: u64) {
+    let order = top_order(layers)
+    if order > s.under { s.lent.push(FloatLent { from: from.clone(), order, at_ms: now_ms }) }
+}
+
+/// Whether the application gave the focus to a control, and not the user: a window that closed gives
+/// it back, or one that opened takes it.
+priv fn Floating.is_given(mut s: Floating, from: str, layers: Layers, now_ms: u64) -> bool {
+    let given = false
+    for l in s.lent { if if l.from == from { !has_order(layers, l.order) } else { now_ms < l.at_ms + FLOAT_TAKES_MS } { given = true } }
+    s.lent.retain({ (l: FloatLent) -> bool => l.from != from && has_order(layers, l.order) })
+    s.under = top_order(layers)
+    given
+}
+
+/// The number of the last window that opened. A tooltip and a toast do not take the focus.
+priv fn top_order(layers: Layers) -> u64 {
+    let order = 0u64
+    for l in layers.open { if l.leaving is .None && !l.passive && !l.persistent { order = std.num.max(order, l.order) } }
+    order
+}
+
+priv fn has_order(layers: Layers, order: u64) -> bool {
+    for l in layers.open { if l.order == order { return l.leaving is .None } }
+    false
 }
 
 priv fn Floating.moves(mut s: Floating, open: bool, r: FloatingRules, mut layers: Layers, now_ms: u64) {

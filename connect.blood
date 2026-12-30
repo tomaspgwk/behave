@@ -17,6 +17,8 @@ pub struct ConnectHold {
     /// The free end of the line.
     pub at: Spot
     pub keys: bool = false
+    /// The middle of the port `from`.
+    pub home: Spot = Spot {}
 }
 
 @derive(Eq, std.Show, Copy)
@@ -45,10 +47,12 @@ pub enum ConnectDone { Nothing, Connect { from: u64, to: u64 } }
 /// How near a port the hand must be to give it the line, in points.
 pub const CONNECT_REACH: f32 = 28.0
 
-/// Applies an event. `can` says if a port can have a line to another one.
+/// Applies an event. `can` says if a port can have a line to another one. A line whose port is not in
+/// its place ends: call `Connect.follow` when the ports change.
 pub fn Connect.hear(mut s: Connect, event: ConnectEvent, ports: [Area], can: |u64, u64| -> bool) -> ConnectDone {
+    s.examine(ports, can)
     match event {
-        .Press { from, at } => s.held = .Some(ConnectHold { from, at })
+        .Press { from, at } => if from < ports.len() { s.held = .Some(ConnectHold { from, at, home: ports[from].middle() }) }
         .Pull(at) => {
             let .Some(h) = s.held else { return .Nothing }
             if h.keys { return .Nothing }
@@ -71,16 +75,14 @@ pub fn Connect.hear(mut s: Connect, event: ConnectEvent, ports: [Area], can: |u6
             s.note = .Some(.Connect { from: h.from, to })
             return .Connect { from: h.from, to }
         }
-        .Cancel => {
-            if s.held is .Some(h) { if h.keys { s.note = .Some(.Cancel(h.from)) } }
-            s.held = .None
-        }
+        .Cancel => s.lose()
         .Start(from) => {
             if s.held is .Some(_) || from >= ports.len() { return .Nothing }
             let some = false
             for i in 0..ports.len() { if i != from && can(from, i) { some = true } }
             if !some { return .Nothing }
-            s.held = .Some(ConnectHold { from, at: ports[from].middle(), keys: true })
+            let home = ports[from].middle()
+            s.held = .Some(ConnectHold { from, at: home, keys: true, home })
             s.note = .Some(.Start(from))
         }
         .Go(way) => {
@@ -94,6 +96,17 @@ pub fn Connect.hear(mut s: Connect, event: ConnectEvent, ports: [Area], can: |u6
         }
     }
     .Nothing
+}
+
+/// Follows the ports after they come, go or move while the user has a line. `place` says where an
+/// old port is now, and `ports` are the new ones. Without its first port, the line ends.
+pub fn Connect.follow(mut s: Connect, ports: [Area], place: |u64| -> Option<u64>) {
+    let .Some(h) = s.held else { return }
+    let .Some(from) = place(h.from) else { return s.lose() }
+    let home = ports[from].middle()
+    let to: Option<u64> = if h.to is .Some(t) { place(t) } else { .None }
+    let at = if to is .Some(t) { ports[t].middle() } else if h.keys { home } else { h.at }
+    s.held = .Some(ConnectHold { from, to, at, home, ..h })
 }
 
 /// What the port `port` is for the line of the hand. Nothing: it has no part in it.
@@ -132,4 +145,18 @@ pub fn on_port<Msg>(mut v: ui.View<Msg>, s: Connect, port: u64, area: Area, name
     })
     v.describe_label(name)
     v.describe(0, said)
+}
+
+/// Ends a line whose first port is not in its place, and takes from a line a second port that is not.
+priv fn Connect.examine(mut s: Connect, ports: [Area], can: |u64, u64| -> bool) {
+    let .Some(h) = s.held else { return }
+    if h.from >= ports.len() || !ports[h.from].holds(h.home) { return s.lose() }
+    let .Some(to) = h.to else { return }
+    if to < ports.len() && ports[to].holds(h.at) && can(h.from, to) { return }
+    s.held = .Some(ConnectHold { to: .None, at: if h.keys { h.home } else { h.at }, ..h })
+}
+
+priv fn Connect.lose(mut s: Connect) {
+    if s.held is .Some(h) { if h.keys { s.note = .Some(.Cancel(h.from)) } }
+    s.held = .None
 }

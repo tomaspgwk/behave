@@ -269,6 +269,51 @@ test "a toast that closes below the pointer keeps the others still until it is g
     assert during && !after && s.items.len() == 1
 }
 
+test "a toast that goes away below the pointer lets the time of the next one run" {
+    // Arrange
+    let left: Vec<u64> = []
+    // Act
+    for motion_ms in [0u64, 100] {
+        let r = ToastRules { motion_ms, ..TOAST_RULES }
+        let s = toasts_of(["a"], r)
+        let _ = s.hear(.Tick, r, 200)
+        let _ = s.hear(.Over("a"), r, 300)
+        let _ = s.hear(.Close { id: "a", why: .Button }, r, 400)
+        let _ = s.hear(.Tick, r, 500)
+        let _ = s.hear(toast_show("b"), r, 1000)
+        while s.wakes_at() is .Some(at) && at < 60000 { let _ = s.hear(.Tick, r, at) }
+        left.push(s.items.len())
+    }
+    // Assert
+    assert left == [0, 0]
+}
+
+test "the time goes on when a toast ends its motion after the pointer left it" {
+    // Arrange
+    let r = ToastRules { motion_ms: 100, ..TOAST_RULES }
+    let s = toasts_of(["a", "b"], r)
+    let _ = s.hear(.Tick, r, 200)
+    let _ = s.hear(.Over("b"), r, 300)
+    let _ = s.hear(.Close { id: "b", why: .Button }, r, 400)
+    // Act
+    let _ = s.hear(.Leave, r, 450)
+    while s.wakes_at() is .Some(at) && at < 60000 { let _ = s.hear(.Tick, r, at) }
+    // Assert
+    assert s.items.is_empty()
+}
+
+test "a toast with the focus that newer ones hide does not stop the time" {
+    // Arrange
+    let s = toasts_of(["a"], TOAST_RULES)
+    let _ = s.hear(.Focus { id: "a", by_key: true }, TOAST_RULES, 10)
+    // Act
+    for id in ["b", "c"] { let _ = s.hear(toast_show(id), TOAST_RULES, 20) }
+    let shows = s.waits(TOAST_RULES)
+    let _ = s.hear(toast_show("d"), TOAST_RULES, 30)
+    // Assert
+    assert shows && !s.waits(TOAST_RULES) && s.focus.is_empty() && !s.is_open(TOAST_RULES)
+}
+
 test "the hand throws a toast away, and stops the time while it holds one" {
     // Arrange
     let s = toasts_of(["a", "b"], TOAST_RULES)
@@ -302,27 +347,30 @@ test "a toast that closes in the hand lets the time of the others go on" {
 @derive(Eq, std.Show, Copy)
 priv enum ToastAct { Show { b: bool }, Over { b: bool }, Leave, Away { on: bool }, Work, Ended { good: bool }, Close, Wait }
 
-/// `run` is how long each toast had nothing that stops it, as the model counts it.
+/// `run` is how long each toast had nothing that stops it, as the model counts it. `over` is the one
+/// below the pointer, and `out` says that the pointer left it while it went out.
 @derive(Eq, std.Show)
-priv struct ToastWorld { s: Toasts, run: Vec<u64>, away: bool, over: bool, now: u64, left: u64, wrong: str }
+priv struct ToastWorld { s: Toasts, run: Vec<u64>, away: bool, over: str, out: bool, now: u64, left: u64, wrong: str }
 
 impl std.Hash for ToastWorld { fn hash(v: Self) -> u64 { shown_hash(v) } }
 
-priv struct ToastModel { turns: u64 = 7, one_reason: bool = false, hidden_runs: bool = false }
+priv struct ToastModel { turns: u64 = 7, motion_ms: u64 = 0, one_reason: bool = false, hidden_runs: bool = false, keeps_pointer: bool = false }
 
 impl verify.Named<ToastAct> for ToastModel { fn action_name(_m: Self, a: ToastAct) -> str { std.text.show(a) } }
 
-priv const TOAST_MODEL: ToastRules = ToastRules { most: 1, long_ms: 200 }
+priv fn ToastModel.rules(m: ToastModel) -> ToastRules { ToastRules { most: 1, long_ms: 200, motion_ms: m.motion_ms } }
 
+/// Its node is on the screen, also while it goes out.
+priv fn ToastWorld.has(w: ToastWorld, id: str) -> bool { [i.toast.id.clone() for i in w.s.items if i.motion.drawn()].contains(id) }
 priv fn ToastWorld.open(w: ToastWorld, id: str) -> bool { w.s.ids().contains(id) }
 
 impl verify.Model<ToastWorld, ToastAct> for ToastModel {
-    fn init(m: Self, mut out: Vec<ToastWorld>) { out.push(ToastWorld { s: Toasts {}, run: [0, 0], away: false, over: false, now: 0, left: m.turns, wrong: "" }) }
+    fn init(m: Self, mut out: Vec<ToastWorld>) { out.push(ToastWorld { s: Toasts {}, run: [0, 0], away: false, over: "", out: false, now: 0, left: m.turns, wrong: "" }) }
 
     fn actions(_m: Self, w: ToastWorld, mut out: Vec<ToastAct>) {
         if w.left == 0 { return }
         for b in [false, true] { if !w.open(if b { "b" } else { "a" }) { out.push(.Show(b)) } }
-        if !w.s.items.is_empty() { if w.over { out.push(.Leave) } else { out.push(.Over(w.s.items[0].toast.id == "b")) } }
+        if !w.over.is_empty() && !w.out { out.push(.Leave) } else { for b in [false, true] { if w.has(if b { "b" } else { "a" }) { out.push(.Over(b)) } } }
         out.push(.Away(!w.away))
         if w.open("a") {
             out.push(.Close)
@@ -333,7 +381,7 @@ impl verify.Model<ToastWorld, ToastAct> for ToastModel {
 
     fn step(m: Self, old: ToastWorld, act: ToastAct) -> Option<ToastWorld> {
         let w = ToastWorld { left: old.left - 1, wrong: "", ..old.clone() }
-        let r = TOAST_MODEL
+        let r = m.rules()
         let done = ToastsDone {}
         match act {
             .Show(b) => {
@@ -341,11 +389,13 @@ impl verify.Model<ToastWorld, ToastAct> for ToastModel {
                 let _ = w.s.hear(toast_show(if b { "b" } else { "a" }), r, w.now)
             }
             .Over(b) => {
-                w.over = true
-                let _ = w.s.hear(.Over(if b { "b" } else { "a" }), r, w.now)
+                w.over = if b { "b" } else { "a" }
+                w.out = false
+                let _ = w.s.hear(.Over(w.over.clone()), r, w.now)
             }
             .Leave => {
-                w.over = false
+                // One that goes out keeps the others still until the end of its motion.
+                if w.open(w.over) { w.over = "" } else { w.out = true }
                 let _ = w.s.hear(.Leave, r, w.now)
                 if m.one_reason { let _ = w.s.hear(.Away(false), r, w.now) }
             }
@@ -363,7 +413,8 @@ impl verify.Model<ToastWorld, ToastAct> for ToastModel {
             .Wait => {
                 let front = true
                 for i in w.s.items {
-                    if (front || m.hidden_runs) && !w.away && !w.over && !i.pending { w.run[if i.toast.id == "b" { 1 } else { 0 }] += 100 }
+                    if i.closed { continue }
+                    if (front || m.hidden_runs) && !w.away && w.over.is_empty() && !i.pending { w.run[if i.toast.id == "b" { 1 } else { 0 }] += 100 }
                     front = false
                 }
                 w.now += 100
@@ -371,25 +422,39 @@ impl verify.Model<ToastWorld, ToastAct> for ToastModel {
             }
         }
         for c in done.closed { if w.run[if c.id == "b" { 1 } else { 0 }] != 200 { w.wrong = "a_toast_shows_all_its_time" } }
-        // A pointer that has no toast below it is not on one.
-        if w.s.items.is_empty() { w.over = false }
-        if w.s.items.is_empty() { let _ = w.s.hear(.Leave, r, w.now) }
+        // `ui` says nothing when the node below the pointer goes away.
+        if !w.over.is_empty() && !w.has(w.over) {
+            if m.keeps_pointer {
+                w.s.over = true
+                w.s.pointed = w.over.clone()
+            }
+            w.over = ""
+            w.out = false
+        }
         .Some(w)
     }
 
-    fn check(_m: Self, w: ToastWorld, mut out: Vec<verify.FailureId>) {
+    fn check(m: Self, w: ToastWorld, mut out: Vec<verify.FailureId>) {
         must(w.wrong.is_empty(), w.wrong, mut out)
         for (id, k) in [("a", 0u64), ("b", 1u64)] { must(!w.open(id) || w.run[k] < 200, "no_toast_stays_after_its_time", mut out) }
         let shown = 0u64
-        for i in w.s.items { if i.shows(TOAST_MODEL) { shown += 1 } }
-        must(shown <= 1 && (w.s.items.is_empty() || shown == 1), "the_newest_one_shows", mut out)
-        for i in w.s.items { must(!(i.clock.since is .Some(_)) || !(w.away || w.over || i.pending), "no_time_runs_while_something_stops_it", mut out) }
+        for i in w.s.items { if i.shows(m.rules()) { shown += 1 } }
+        must(shown <= 1 && (w.s.ids().is_empty() || shown == 1), "the_newest_one_shows", mut out)
+        for i in w.s.items { must(i.closed || !(i.clock.since is .Some(_)) || !(w.away || !w.over.is_empty() || i.pending), "no_time_runs_while_something_stops_it", mut out) }
+        must(w.s.over == !w.over.is_empty(), "the_pointer_is_on_a_toast_that_is_there", mut out)
     }
 }
 
 test "model: no order of the reasons takes time from a toast or gives it more" {
-    let space = verify.spec<ToastModel, ToastWorld, ToastAct>(ToastModel {}).explore(.{ name: "toast", deadlock: false })
-    assert space.states_len() > 1000
+    for motion_ms in [0u64, 100] {
+        let space = verify.spec<ToastModel, ToastWorld, ToastAct>(ToastModel { motion_ms }).explore(.{ name: "toast", deadlock: false })
+        assert space.states_len() > 1000
+    }
+}
+
+test "model: the check finds a pointer that stays on a toast that went away" {
+    let proof = verify.spec<ToastModel, ToastWorld, ToastAct>(ToastModel { turns: 5, keeps_pointer: true }).try_explore(.{ name: "toast", deadlock: false }).verdict
+    verify.breaks("keeps_the_pointer", proof, op: .Some("state")).assert_caught()
 }
 
 test "model: the check finds a reason that clears another one" {
@@ -404,7 +469,7 @@ test "model: the check finds the time of a hidden toast that runs" {
 
 // The scene
 
-priv struct ToastApp { s: Toasts = Toasts {}, now_ms: u64 = 0, page: u64 = 0, undone: u64 = 0 }
+priv struct ToastApp { s: Toasts = Toasts {}, rules: ToastRules = TOAST_RULES, now_ms: u64 = 0, page: u64 = 0, undone: u64 = 0 }
 
 @derive(Eq, std.Show)
 priv enum ToastMsg { Toast { event: ToastEvent }, Page, Undo { id: str } }
@@ -471,6 +536,20 @@ test "in the scene the hand throws a toast to the right, and its button keeps it
     d.up(520.0, 545.0)
     // Assert
     assert held == Spot { x: 20.0 } && thrown == ["a"] && d.app.undone == 1 && d.app.s.ids().is_empty()
+}
+
+test "in the scene a toast that its button closes does not keep the other one open" {
+    // Arrange
+    let d = toast_stage()
+    d.down(520.0, 545.0)
+    d.up(520.0, 545.0)
+    let used = d.app.s.ids()
+    // Act
+    for x in [400.0f32, 300.0, 100.0] { d.pull(x, 100.0) }
+    let waits = d.app.s.waits(TOAST_RULES)
+    while d.app.s.wakes_at() is .Some(at) && at < 60000 { let _ = d.app.s.hear(.Tick, TOAST_RULES, at) }
+    // Assert
+    assert used == ["a"] && !waits && d.app.s.items.is_empty()
 }
 
 test "in the scene the Escape closes the toast with the focus" {

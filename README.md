@@ -102,6 +102,10 @@ behave.on_split(mut v, s.side, RANGE, 16.0) { e => .SizeSide(e) }
 - The application keeps the present text of a note (`Sort.note`, `Arrange.note`) and gives it as `said`.
 - When the data changes during a drag, call `follow` (`Arrange`, `Transfer`, `TreeSort`, `Spans`).
 - When the entries of a list change, call `relist` with the new place of each one. For thousands of entries, also call `ListSource.fold` after each change, and send the heights of a frame together with `VirtualEvent.Sizes`.
+- `Sort` has no `follow`: when its list changes during a drag, call `Sort.stop`, or `Sort.give_up` while the button is down.
+- `Connect.follow` gets the new places of the ports when they change while the user has a line.
+- `Floating.follow` gets the new place of the control when the page scrolls or the layout changes.
+- A menu button or a select keeps the only `on_input` of its node. Put `on_tooltip` on a node around it, which is one more stop of `Tab`.
 - After `SortDone.Land`, send `Settle` after `LAND_MS`. Without it, the row stays above the list.
 
 ## Test
