@@ -1,0 +1,404 @@
+/// Slides in a row that the user turns page by page: with the hand, the wheel, the keys, the buttons
+/// and the dots. It can go round, and change alone.
+namespace behave
+
+@derive(Eq, std.Show)
+pub struct Carousel {
+    /// The present page, or the one to which the slides go.
+    pub page: u64 = 0
+    /// The place of the slides when nothing moves them. See `Carousel.at_now`.
+    pub at: f32 = 0.0
+    pub way: Option<CarouselWay> = .None
+    pub press: Option<CarouselPress> = .None
+    pub hand: Velocity = Velocity {}
+    /// When the wheel stops, if it does not go on.
+    pub wheel_ms: Option<u64> = .None
+    /// It changes alone.
+    pub playing: bool = false
+    pub clock: Countdown = Countdown { rest_ms: 0 }
+    pub over: bool = false
+    pub hidden: bool = false
+}
+
+/// The motion to a place.
+@derive(Eq, std.Show, Copy)
+pub struct CarouselWay { pub way: SheetWay, pub at_ms: u64, pub end_ms: u64 }
+
+/// The hand on the slides. `from` is along the carousel, from its start, and then across it.
+@derive(Eq, std.Show, Copy)
+pub struct CarouselPress { pub from: Spot, pub at: f32, pub drags: bool }
+
+@derive(Eq, std.Hash, std.Show, Copy)
+pub enum CarouselWhy {
+    /// A button "next" or "previous".
+    Button
+    Dot
+    /// A press on a slide that is only in part in the window.
+    Slide
+    Key
+    Swipe
+    Wheel
+    Timeout
+    /// The slides or the window have other sizes.
+    Fit
+    Code
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum CarouselEvent {
+    Go { page: u64, why: CarouselWhy }
+    Step { back: bool, why: CarouselWhy }
+    /// The hand, at a place of the window on the slides: along it from its start, and across it.
+    Down { at: Spot }
+    Move { at: Spot }
+    Up { at: Spot }
+    Cancel
+    /// The wheel along the carousel.
+    Wheel { by: f32 }
+    Play { on: bool }
+    /// The pointer is on the carousel.
+    Over { on: bool }
+    /// The user cannot see it: another window covers it, or it is out of the view.
+    Hidden { on: bool }
+    /// The focus of the keyboard came in.
+    Focus
+    Fit
+    Tick
+}
+
+@derive(Eq, std.Show, Copy)
+pub struct CarouselDone {
+    /// Another page.
+    pub turned: Option<CarouselTurn> = .None
+    /// The slides stopped.
+    pub rested: bool = false
+    /// It does not change alone now, because the user did something.
+    pub stopped: bool = false
+}
+
+@derive(Eq, std.Show, Copy)
+pub struct CarouselTurn { pub page: u64, pub why: CarouselWhy }
+
+/// The wheel stops when nothing comes for this time.
+priv const CAROUSEL_WHEEL_MS: u64 = 150
+/// The part of the speed that stays after each millisecond when a throw stops at any place.
+priv const CAROUSEL_FREE: f32 = 0.998
+/// How easy the ends are. See `band`.
+priv const CAROUSEL_GIVE: f32 = 0.55
+priv const CAROUSEL_SLOP: f32 = 4.0
+
+/// A carousel at one of its pages. With `playing` it changes alone, but not for a person who does
+/// not want motion.
+pub fn CarouselRules.at_page(r: CarouselRules, page: u64, playing: bool) -> Carousel {
+    let pages = r.pages()
+    let page = std.num.min(page, pages.len().saturating_sub(1))
+    let s = Carousel { page, at: if pages.is_empty() { 0.0 } else { pages[page].at }, playing: playing && !r.calm, clock: Countdown { rest_ms: r.wait_ms } }
+    s.wait(r, 0)
+    s
+}
+
+pub fn Carousel.hear(mut s: Carousel, event: CarouselEvent, r: CarouselRules, now_ms: u64) -> CarouselDone {
+    let pages = r.pages()
+    if pages.is_empty() { return CarouselDone {} }
+    let done = match event {
+        .Go { page, why } => s.go(std.num.min(page, pages.len() - 1), .None, why, r, now_ms)
+        .Step { back, why } => {
+            let to = carousel_step(s.page, back, pages.len(), r.loops)
+            if to == s.page { CarouselDone {} } else { s.go(to, .Some(back), why, r, now_ms) }
+        }
+        .Down(at) => {
+            // The hand stops the slides where they are.
+            let moves = s.way is .Some(_) || s.wheel_ms is .Some(_)
+            s.at = s.at_now(now_ms)
+            s.way = .None
+            s.wheel_ms = .None
+            s.press = .Some(CarouselPress { from: at, at: s.at, drags: moves })
+            s.hand.clear()
+            s.hand.add(at.x, now_ms)
+            CarouselDone {}
+        }
+        .Move(at) => {
+            let held = s.press is .Some(_)
+            s.pull(at, r, now_ms)
+            if held && s.press is .None { s.go_on(r, now_ms) } else { CarouselDone {} }
+        }
+        .Up(at) => {
+            let press = s.press
+            s.press = .None
+            match press {
+                .None => CarouselDone {}
+                .Some(p) => if p.drags { s.release(s.hand.now(now_ms), r, now_ms) } else { s.pick(at.x, r, now_ms) }
+            }
+        }
+        .Cancel => {
+            let drags = s.press is .Some(p) && p.drags
+            s.press = .None
+            if drags { s.release(0.0, r, now_ms) } else { s.go_on(r, now_ms) }
+        }
+        .Wheel(by) => {
+            if s.press is .None {
+                s.at = s.at_now(now_ms) + by
+                if !r.turns() { s.at = scrolled(s.at, r.most()) }
+                s.way = .None
+                s.wheel_ms = .Some(now_ms + CAROUSEL_WHEEL_MS)
+            }
+            CarouselDone {}
+        }
+        .Play(on) => {
+            s.playing = on
+            s.clock = Countdown { rest_ms: r.wait_ms }
+            CarouselDone {}
+        }
+        .Over(on) => {
+            s.over = on
+            CarouselDone {}
+        }
+        .Hidden(on) => {
+            s.hidden = on
+            CarouselDone {}
+        }
+        .Focus => CarouselDone { stopped: s.stop() }
+        .Fit => s.fit(r, now_ms)
+        .Tick => s.tick(r, now_ms)
+    }
+    s.wait(r, now_ms)
+    done
+}
+
+/// The place of the slides now. While `Carousel.way` has a motion, draw each frame.
+pub fn Carousel.at_now(s: Carousel, now_ms: u64) -> f32 { if s.way is .Some(w) { w.way.pose(now_ms.saturating_sub(w.at_ms)).x } else { s.at } }
+
+/// When the state needs a `Tick`.
+pub fn Carousel.wakes_at(s: Carousel) -> Option<u64> { sooner(sooner(if s.way is .Some(w) { .Some(w.end_ms) } else { .None }, s.wheel_ms), s.clock.wakes_at()) }
+
+/// Whether a button "next" or "previous" has a page to go to.
+pub fn Carousel.can(s: Carousel, back: bool, r: CarouselRules) -> bool { carousel_step(s.page, back, r.pages().len(), r.loops) != s.page }
+
+/// How far a slide is from the start of the window. In a carousel that goes round, it is where the
+/// window shows it, or the nearest place out of it.
+pub fn Carousel.slide_at(s: Carousel, slide: u64, r: CarouselRules, now_ms: u64) -> f32 {
+    let from = r.starts()[slide] - s.at_now(now_ms)
+    if r.turns() { r.first_turn(from + r.slides[slide]) - r.slides[slide] } else { from }
+}
+
+/// The area of a slide in the window `view` on the slides, which can be out of it.
+pub fn Carousel.area(s: Carousel, slide: u64, r: CarouselRules, view: Area, now_ms: u64) -> Area {
+    let (at, size) = (s.slide_at(slide, r, now_ms), r.slides[slide])
+    if r.down { Area { y: view.y + at, h: size, ..view } } else { Area { x: if r.rtl { view.right() - at - size } else { view.x + at }, w: size, ..view } }
+}
+
+/// Whether the window shows half of a slide, or a slide fills half of the window. The application
+/// draws the other ones without their controls, thus Tab does not go to them.
+pub fn Carousel.in_view(s: Carousel, slide: u64, r: CarouselRules, now_ms: u64) -> bool {
+    let (at, size) = (s.slide_at(slide, r, now_ms), r.slides[slide])
+    std.f32.min(at + size, r.view) - std.f32.max(at, 0.0) >= std.f32.min(size, r.view) / 2.0 - 0.5
+}
+
+/// How far along the pages the slides are, from 0 to 1. In a carousel that goes round, the last page
+/// is before 1.
+pub fn Carousel.progress(s: Carousel, r: CarouselRules, now_ms: u64) -> f32 {
+    let at = s.at_now(now_ms)
+    if !r.turns() { return if r.most() > 0.0 { ui.clamp01(at / r.most()) } else { 0.0 } }
+    let pages = r.pages()
+    let n = pages.len()
+    let from = pages[0].at
+    let along = r.first_turn(at - from + 0.01)
+    let k = 0u64
+    while k + 1 < n && pages[k + 1].at - from <= along { k += 1 }
+    let long = (if k + 1 < n { pages[k + 1].at } else { from + r.turn() }) - pages[k].at
+    (k.to_f32() + ui.clamp01((along - 0.01 - (pages[k].at - from)) / long)) / n.to_f32()
+}
+
+/// How far a slide is from its rest: 0 when its page is in place, 1 when it is the next one, and -1
+/// when it is the one before. A look can change the slide with it.
+pub fn Carousel.part(s: Carousel, slide: u64, r: CarouselRules, now_ms: u64) -> f32 {
+    let pages = r.pages()
+    let n = pages.len()
+    let .Some(p) = carousel_page_of(pages, slide) else { return 0.0 }
+    let (by, turns) = (pages[p].at - s.at_now(now_ms), r.turns())
+    if turns { by = r.first_turn(by + r.turn() / 2.0) - r.turn() / 2.0 }
+    // The distance to the page on the side from which the slide comes, or on the other one at an end.
+    let before = if p > 0 { pages[p].at - pages[p - 1].at } else if turns { pages[p].at + r.turn() - pages[n - 1].at } else { 0.0 }
+    let after = if p + 1 < n { pages[p + 1].at - pages[p].at } else if turns { pages[0].at + r.turn() - pages[p].at } else { 0.0 }
+    let (first, second) = if by > 0.0 { (before, after) } else { (after, before) }
+    let long = if first > 0.0 { first } else if second > 0.0 { second } else { r.view }
+    if long > 0.0 { std.num.clamp(by / long, -1.0, 1.0) } else { 0.0 }
+}
+
+/// Goes to a page. `back` says the way of a step. Without it, the slides go by the short way.
+priv fn Carousel.go(mut s: Carousel, page: u64, back: Option<bool>, why: CarouselWhy, r: CarouselRules, now_ms: u64) -> CarouselDone {
+    let done = CarouselDone {}
+    if !(why is .Timeout | .Fit | .Code) { done.stopped = s.stop() }
+    let goal = s.goal_of(page, back, r)
+    if page != s.page {
+        s.page = page
+        s.clock = Countdown { rest_ms: r.wait_ms }
+        done.turned = .Some(CarouselTurn { page, why })
+    }
+    // While the hand has the slides, its end moves them.
+    if s.press is .Some(_) { return done }
+    done.rested = s.settle(goal, 0.0, r, now_ms)
+    done
+}
+
+/// The place of a page. In a carousel that goes round, it is the one on the way.
+priv fn Carousel.goal_of(s: Carousel, page: u64, back: Option<bool>, r: CarouselRules) -> f32 {
+    let pages = r.pages()
+    let at = pages[page].at
+    if !r.turns() { return at }
+    let from = if s.way is .Some(w) { w.way.goal } else { s.at }
+    let ahead = (page + pages.len() - s.page) % pages.len()
+    if back is .None && ahead == 0 { return at + r.turn() * std.f32.round((from - at) / r.turn()) }
+    let goes_back = back ?? (ahead * 2 > pages.len())
+    if goes_back { at + r.turn() * std.f32.floor((from - 0.5 - at) / r.turn()) } else { at + r.turn() * std.f32.ceil((from + 0.5 - at) / r.turn()) }
+}
+
+/// Starts the motion to a place. Answers true when the slides are already there.
+priv fn Carousel.settle(mut s: Carousel, goal: f32, speed: f32, r: CarouselRules, now_ms: u64) -> bool {
+    let from = s.at_now(now_ms)
+    let speed = if speed == 0.0 && s.way is .Some(w) { w.way.pose(now_ms.saturating_sub(w.at_ms)).v / 1000.0 } else { speed }
+    s.wheel_ms = .None
+    if r.calm || (std.f32.abs(goal - from) < 0.5 && std.f32.abs(speed) < 0.01) {
+        s.rest(goal, r)
+        return true
+    }
+    let feel = SheetFeel {}
+    let bounce = if std.f32.abs(speed) >= feel.snap.fling_min { feel.bounce } else { 0.0 }
+    let way = SheetWay { from, speed: speed * 1000.0, goal, spring: motion.Spring { duration: feel.spring_s, bounce } }
+    s.at = from
+    s.way = .Some(CarouselWay { way, at_ms: now_ms, end_ms: now_ms + way.long_ms() })
+    false
+}
+
+priv fn Carousel.rest(mut s: Carousel, at: f32, r: CarouselRules) {
+    s.at = if r.turns() { r.first_turn(at) } else { at }
+    s.way = .None
+}
+
+/// A move of the hand. The slides go with it, and slower past an end.
+priv fn Carousel.pull(mut s: Carousel, at: Spot, r: CarouselRules, now_ms: u64) {
+    let .Some(p) = s.press else { return }
+    s.hand.add(at.x, now_ms)
+    let by = at.minus(p.from)
+    if !p.drags {
+        if std.f32.max(std.f32.abs(by.x), std.f32.abs(by.y)) < CAROUSEL_SLOP { return }
+        if std.f32.abs(by.y) > std.f32.abs(by.x) {
+            s.press = .None
+            return
+        }
+        p.drags = true
+        p.from.x += if by.x < 0.0 { -CAROUSEL_SLOP } else { CAROUSEL_SLOP }
+        s.press = .Some(p)
+    }
+    s.at = p.at - (at.x - p.from.x)
+    if r.turns() { return }
+    let most = r.most()
+    if s.at < 0.0 { s.at = -band(-s.at, r.view, CAROUSEL_GIVE) }
+    if s.at > most { s.at = most + band(s.at - most, r.view, CAROUSEL_GIVE) }
+}
+
+/// The hand left the slides with `speed`.
+priv fn Carousel.release(mut s: Carousel, speed: f32, r: CarouselRules, now_ms: u64) -> CarouselDone {
+    let (pages, turns, most) = (r.pages(), r.turns(), r.most())
+    let out = std.f32.max(-s.at, s.at - most)
+    let own = -speed * (if turns || out <= 0.0 { 1.0 } else { band_slope(band_pull(out, r.view, CAROUSEL_GIVE), r.view, CAROUSEL_GIVE) })
+    // The pages of the turns around the hand.
+    let places: Vec<(f32, u64)> = []
+    let turn = if turns { std.f32.floor(s.at / r.turn()) } else { 0.0 }
+    for k in 0..(if turns { 7u64 } else { 1 }) { for i in 0..pages.len() { places.push((pages[i].at + (turn + (if turns { k.to_f32() - 3.0 } else { 0.0 })) * r.turn(), i)) } }
+    let sizes = [p.0 for p in places]
+    let goal = s.at + thrown(own, CAROUSEL_FREE)
+    if !turns { goal = scrolled(goal, most) }
+    let to = if r.free { snap_near(sizes, goal) } else { snap_to(sizes, s.at, own, SnapRules { skips: r.skips, ..SheetFeel {}.snap }) }
+    let done = CarouselDone { stopped: s.stop() }
+    if places[to].1 != s.page {
+        s.page = places[to].1
+        s.clock = Countdown { rest_ms: r.wait_ms }
+        done.turned = .Some(CarouselTurn { page: s.page, why: .Swipe })
+    }
+    done.rested = s.settle(if r.free { goal } else { places[to].0 }, own, r, now_ms)
+    done
+}
+
+/// A press without a movement, on a slide that is only in part in the window.
+priv fn Carousel.pick(mut s: Carousel, x: f32, r: CarouselRules, now_ms: u64) -> CarouselDone {
+    for i in 0..r.slides.len() {
+        let at = s.slide_at(i, r, now_ms)
+        if x < at || x >= at + r.slides[i] || s.in_view(i, r, now_ms) { continue }
+        let .Some(page) = carousel_page_of(r.pages(), i) else { continue }
+        return s.go(page, .Some(at + r.slides[i] / 2.0 < r.view / 2.0), .Slide, r, now_ms)
+    }
+    s.go_on(r, now_ms)
+}
+
+/// The hand left the slides without a movement. The page or the sizes can have changed below it.
+priv fn Carousel.go_on(mut s: Carousel, r: CarouselRules, now_ms: u64) -> CarouselDone {
+    if r.free { return CarouselDone {} }
+    let goal = s.goal_near(s.page, r)
+    if std.f32.abs(goal - s.at) < 0.5 { CarouselDone {} } else { CarouselDone { rested: s.settle(goal, 0.0, r, now_ms) } }
+}
+
+/// The page stays in its place after a change of the sizes.
+priv fn Carousel.fit(mut s: Carousel, r: CarouselRules, now_ms: u64) -> CarouselDone {
+    let pages = r.pages()
+    let done = CarouselDone {}
+    if s.page >= pages.len() {
+        s.page = pages.len() - 1
+        s.clock = Countdown { rest_ms: r.wait_ms }
+        done.turned = .Some(CarouselTurn { page: s.page, why: .Fit })
+    }
+    if s.press is .Some(_) { return done }
+    if s.way is .Some(_) { done.rested = s.settle(s.goal_of(s.page, .None, r), 0.0, r, now_ms) } else if s.wheel_ms is .None { if r.free { s.at = scrolled(s.at, r.most()) } else { s.rest(pages[s.page].at, r) } }
+    done
+}
+
+priv fn Carousel.tick(mut s: Carousel, r: CarouselRules, now_ms: u64) -> CarouselDone {
+    if s.way is .Some(w) && now_ms >= w.end_ms {
+        s.rest(w.way.goal, r)
+        return CarouselDone { rested: true }
+    }
+    if s.wheel_ms is .Some(at) && now_ms >= at {
+        s.wheel_ms = .None
+        let pages = r.pages()
+        let near = 0u64
+        let least = std.f32.MAX
+        for i in 0..pages.len() {
+            let far = std.f32.abs(pages[i].at - s.at)
+            if r.turns() { far = std.f32.abs(r.first_turn(pages[i].at - s.at + r.turn() / 2.0) - r.turn() / 2.0) }
+            if far < least {
+                near = i
+                least = far
+            }
+        }
+        if !r.free { return if near == s.page { CarouselDone { rested: s.settle(s.goal_near(near, r), 0.0, r, now_ms) } } else { s.go_near(near, r, now_ms) } }
+        let done = CarouselDone { rested: true }
+        if near != s.page {
+            s.page = near
+            done.stopped = s.stop()
+            done.turned = .Some(CarouselTurn { page: near, why: .Wheel })
+        }
+        return done
+    }
+    // It always goes round, also when the buttons stop at the ends.
+    if s.clock.is_over(now_ms) { return s.go(carousel_step(s.page, false, r.pages().len(), true), .Some(false), .Timeout, r, now_ms) }
+    CarouselDone {}
+}
+
+/// The place of a page that is the nearest one to the slides.
+priv fn Carousel.goal_near(s: Carousel, page: u64, r: CarouselRules) -> f32 {
+    let at = r.pages()[page].at
+    if r.turns() { at + r.turn() * std.f32.round((s.at - at) / r.turn()) } else { at }
+}
+
+priv fn Carousel.go_near(mut s: Carousel, page: u64, r: CarouselRules, now_ms: u64) -> CarouselDone {
+    let goal = s.goal_near(page, r)
+    s.page = page
+    s.clock = Countdown { rest_ms: r.wait_ms }
+    CarouselDone { turned: .Some(CarouselTurn { page, why: .Wheel }), stopped: s.stop(), rested: s.settle(goal, 0.0, r, now_ms) }
+}
+
+/// It does not change alone now. Answers true when it did.
+priv fn Carousel.stop(mut s: Carousel) -> bool { std.mem.replace(mut s.playing, false) }
+
+/// The time of a page runs only when nothing stops it.
+priv fn Carousel.wait(mut s: Carousel, r: CarouselRules, now_ms: u64) { s.clock.run(s.playing && r.pages().len() > 1 && !s.over && !s.hidden && s.press is .None, now_ms) }

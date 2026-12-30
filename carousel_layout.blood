@@ -1,0 +1,109 @@
+/// Where the pages of a carousel rest, from the sizes of its slides. A place is how far the slides
+/// went from their start.
+namespace behave
+
+@derive(Eq, std.Show)
+pub struct CarouselRules {
+    /// The size of each slide along the carousel.
+    pub slides: Vec<f32>
+    pub gap: f32 = 0.0
+    /// The size of the window on the slides.
+    pub view: f32
+    /// The space that a page leaves at the two ends of the window.
+    pub pad_start: f32 = 0.0
+    pub pad_end: f32 = 0.0
+    /// Where a page lines up.
+    pub align: PlaceAlign = .Start
+    /// How many slides a page has. Zero: as many as the window shows.
+    pub count: u64 = 1
+    /// After the last page comes the first one.
+    pub loops: bool = false
+    /// A fast throw can go past a page.
+    pub skips: bool = false
+    /// A throw stops at any place, and not at a page.
+    pub free: bool = false
+    /// The slides go down, and not across.
+    pub down: bool = false
+    pub rtl: bool = false
+    /// How long each page shows when the carousel changes alone.
+    pub wait_ms: u64 = 5000
+    /// For a person who does not want motion.
+    pub calm: bool = false
+}
+
+/// The slides that come in together, and the place at which they rest.
+@derive(Eq, std.Show)
+pub struct CarouselPage { pub slides: Vec<u64>, pub at: f32 }
+
+/// The place of each slide.
+pub fn CarouselRules.starts(r: CarouselRules) -> Vec<f32> {
+    let at = 0.0f32
+    let starts: Vec<f32> = []
+    for size in r.slides {
+        starts.push(at)
+        at += size + r.gap
+    }
+    starts
+}
+
+/// The length of one turn: all the slides, each one with its gap.
+pub fn CarouselRules.turn(r: CarouselRules) -> f32 {
+    let all = 0.0f32
+    for size in r.slides { all += size + r.gap }
+    all
+}
+
+/// The last place of a carousel that has an end.
+pub fn CarouselRules.most(r: CarouselRules) -> f32 { std.f32.max(r.turn() - r.gap - r.view, 0.0) }
+
+/// Whether the slides go round. It needs some pages, and slides for all the window while one goes
+/// from an end to the other. Without that, the last page goes back to the first one.
+pub fn CarouselRules.turns(r: CarouselRules) -> bool {
+    let largest = 0.0f32
+    for size in r.slides { largest = std.f32.max(largest, size) }
+    r.loops && r.groups().len() > 1 && r.turn() - largest >= r.view - 0.5
+}
+
+/// The pages. In a carousel that has an end, the ones that rest at the same place are one.
+pub fn CarouselRules.pages(r: CarouselRules) -> Vec<CarouselPage> {
+    let (starts, turns, most) = (r.starts(), r.turns(), r.most())
+    let room = r.view - r.pad_start - r.pad_end
+    let pages: Vec<CarouselPage> = []
+    for group in r.groups() {
+        let (first, last) = (group[0], group[group.len() - 1])
+        let size = starts[last] + r.slides[last] - starts[first]
+        let before = match r.align { .Start => 0.0, .Center => (room - size) / 2.0, .End => room - size }
+        let at = starts[first] - before - r.pad_start
+        if !turns { at = scrolled(at, most) }
+        let n = pages.len()
+        if !turns && n > 0 && at - pages[n - 1].at < 1.0 { for i in group { pages[n - 1].slides.push(i) } } else { pages.push(CarouselPage { slides: group.clone(), at }) }
+    }
+    pages
+}
+
+/// The page of a slide.
+pub fn carousel_page_of(pages: [CarouselPage], slide: u64) -> Option<u64> {
+    for p in 0..pages.len() { if has_id(pages[p].slides, slide) { return .Some(p) } }
+    .None
+}
+
+/// The page after or before another one. At an end it is the same one, or the one at the other end.
+pub fn carousel_step(page: u64, back: bool, count: u64, loops: bool) -> u64 {
+    if back { if page > 0 { page - 1 } else if loops { count.saturating_sub(1) } else { page } } else if page + 1 < count { page + 1 } else if loops { 0 } else { page }
+}
+
+/// A place in the first turn.
+fn CarouselRules.first_turn(r: CarouselRules, at: f32) -> f32 { at - r.turn() * std.f32.floor(at / r.turn()) }
+
+/// The slides of each page, also of the ones that rest together.
+priv fn CarouselRules.groups(r: CarouselRules) -> Vec<Vec<u64>> {
+    let (starts, room) = (r.starts(), r.view - r.pad_start - r.pad_end)
+    let groups: Vec<Vec<u64>> = []
+    for i in 0..r.slides.len() {
+        let n = groups.len()
+        // Half a point more, because a size has fractions.
+        let fits = n > 0 && (if r.count > 0 { groups[n - 1].len() < r.count } else { starts[i] + r.slides[i] - starts[groups[n - 1][0]] <= room + 0.5 })
+        if fits { groups[n - 1].push(i) } else { groups.push([i]) }
+    }
+    groups
+}

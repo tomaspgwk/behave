@@ -1,0 +1,57 @@
+namespace behave
+
+/// `n` slides of one size.
+priv fn slides_of(n: u64, size: f32, gap: f32, view: f32) -> CarouselRules { CarouselRules { slides: [size for _ in 0..n], gap, view } }
+priv fn rests(r: CarouselRules) -> Vec<f32> { [p.at for p in r.pages()] }
+priv fn held_by(r: CarouselRules) -> Vec<Vec<u64>> { [p.slides.clone() for p in r.pages()] }
+
+test "one slide for each window makes one page for each slide" {
+    // Act
+    let r = slides_of(5, 300.0, 0.0, 300.0)
+    // Assert
+    assert rests(r) == [0.0, 300.0, 600.0, 900.0, 1200.0] && held_by(r) == [[0u64], [1], [2], [3], [4]]
+}
+
+test "the pages that cannot get to the start are one" {
+    // Act
+    let r = slides_of(5, 100.0, 0.0, 300.0)
+    // Assert
+    assert rests(r) == [0.0, 100.0, 200.0] && held_by(r)[2] == [2, 3, 4] && carousel_page_of(r.pages(), 4) == .Some(2) && carousel_page_of(r.pages(), 9) is .None
+}
+
+test "a page can have some slides, or as many as the window shows" {
+    // Arrange
+    let wide = CarouselRules { slides: [500.0, 100.0], view: 320.0, count: 0 }
+    // Act
+    let three = CarouselRules { count: 3, ..slides_of(6, 100.0, 0.0, 300.0) }
+    let auto = CarouselRules { count: 0, ..slides_of(7, 100.0, 10.0, 320.0) }
+    // Assert
+    assert rests(three) == [0.0, 300.0] && held_by(auto) == [[0u64, 1, 2], [3, 4, 5], [6]] && held_by(wide) == [[0u64], [1]]
+}
+
+test "a page lines up at the start, in the middle or at the end, inside the space of the ends" {
+    // Act
+    let center = CarouselRules { align: .Center, ..slides_of(5, 200.0, 0.0, 300.0) }
+    let end = CarouselRules { align: .End, ..slides_of(4, 100.0, 0.0, 250.0) }
+    let pads = CarouselRules { pad_start: 20.0, pad_end: 20.0, ..slides_of(4, 200.0, 0.0, 300.0) }
+    // Assert
+    assert rests(center) == [0.0, 150.0, 350.0, 550.0, 700.0] && rests(end) == [0.0, 50.0, 150.0] && rests(pads) == [0.0, 180.0, 380.0, 500.0]
+}
+
+test "the slides go round when they fill the window while one of them goes to the other end" {
+    // Arrange
+    // Act
+    let turns = [CarouselRules { loops: true, ..slides_of(n, 300.0, 0.0, 300.0) }.turns() for n in [1u64, 2, 3]]
+    let few = CarouselRules { loops: true, ..slides_of(3, 100.0, 0.0, 300.0) }.turns()
+    let five = CarouselRules { loops: true, ..slides_of(5, 100.0, 0.0, 300.0) }
+    // Assert
+    assert turns == [false, true, true] && !few && five.turns() && rests(five) == [0.0, 100.0, 200.0, 300.0, 400.0] && !slides_of(5, 100.0, 0.0, 300.0).turns()
+}
+
+test "a step stops at the ends, or goes round" {
+    // Act
+    let stops = [carousel_step(2, false, 3, false), carousel_step(0, true, 3, false), carousel_step(1, false, 3, false)]
+    let round = [carousel_step(2, false, 3, true), carousel_step(0, true, 3, true), carousel_step(0, false, 1, true)]
+    // Assert
+    assert stops == [2, 0, 2] && round == [0, 2, 0]
+}
