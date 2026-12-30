@@ -31,6 +31,7 @@ pub struct MoveRules {
     pub scale: f32 = 1.0
     pub axis: MoveAxis = .Both
     /// The places that a thing can have: for a board, its area without the size of the thing.
+    /// A thing that is larger than the board stays at the start of it.
     pub bounds: Option<Area> = .None
 }
 
@@ -93,7 +94,7 @@ pub fn Move.away(s: Move, key: u64) -> Spot { if s.held is .Some(h) { if h.key =
 pub fn MoveRules.place(r: MoveRules, at: Spot, by: Spot) -> Spot {
     let to = Spot { x: r.grid(at.x, by.x), y: r.grid(at.y, by.y) }
     let .Some(b) = r.bounds else { return to }
-    Spot { x: std.num.clamp(to.x, b.x, b.right()), y: std.num.clamp(to.y, b.y, b.bottom()) }
+    Spot { x: std.num.clamp(to.x, b.x, std.num.max(b.x, b.right())), y: std.num.clamp(to.y, b.y, std.num.max(b.y, b.bottom())) }
 }
 
 /// Puts the behavior on the node just closed, which is the thing `key`. Alt and an arrow move it.

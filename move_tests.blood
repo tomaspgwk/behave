@@ -45,6 +45,15 @@ test "a thing goes to the grid, and stays in its bounds" {
     assert near_place == Spot { x: 30.0, y: 20.0 } && far_place == Spot { x: 200.0, y: 0.0 } && line == Spot { x: 20.0, y: 7.0 }
 }
 
+test "a thing that is larger than its bounds stays at their start" {
+    // Arrange
+    let rules = MoveRules { bounds: .Some(Area { x: 5.0, y: 5.0, w: -50.0, h: 20.0 }) }
+    // Act
+    let to = [rules.place(Spot { x: 5.0, y: 5.0 }, by) for by in [Spot { x: 30.0, y: 90.0 }, Spot { x: -30.0, y: -90.0 }]]
+    // Assert
+    assert to == [Spot { x: 5.0, y: 25.0 }, Spot { x: 5.0, y: 5.0 }]
+}
+
 test "a small step puts a thing on its grid" {
     // Arrange
     let rules = MoveRules { step: 0.5 }
