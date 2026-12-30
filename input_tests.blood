@@ -83,11 +83,11 @@ test "a number without its groups keeps the caret after the same digit" {
 
 // The field in a window, with its name and the space around it
 
-priv enum SearchMsg { Hear { event: InputEvent }, Point, Escape, Other }
-priv struct SearchApp { s: Input = Input {}, rules: InputRules = InputRules { clears: true }, escapes: u64 = 0 }
+priv enum InputMsg { Hear { event: InputEvent }, Point, Escape, Other }
+priv struct InputApp { s: Input = Input {}, rules: InputRules = InputRules { clears: true }, escapes: u64 = 0 }
 
-impl ui.App<SearchMsg> for SearchApp {
-    fn draw(a: Self, mut v: ui.View<SearchMsg>) {
+impl ui.App<InputMsg> for InputApp {
+    fn draw(a: Self, mut v: ui.View<InputMsg>) {
         v.col("root", ui.Box { h: .Fill }) { mut v =>
             v.button("before", "Before", .Other)
             v.rect("name", ui.Box { w: .Fixed(100.0), h: .Fixed(20.0) })
@@ -101,7 +101,7 @@ impl ui.App<SearchMsg> for SearchApp {
             v.key(.Escape, ui.Mods {}, .Escape)
         }
     }
-    fn on(mut a: Self, msg: SearchMsg, mut cmds: ui.Cmds<SearchMsg>) {
+    fn on(mut a: Self, msg: InputMsg, mut cmds: ui.Cmds<InputMsg>) {
         let field = ui.key("root").child("around").child("field")
         match msg {
             .Hear(e) => if a.s.hear(e, a.rules, { _ => true }) is .Cleared { cmds.focus(field) }
@@ -114,7 +114,7 @@ impl ui.App<SearchMsg> for SearchApp {
 
 test "in the scene the name and the icon give the focus to the field, and Tab goes past the name" {
     // Arrange
-    let t = stage_of<SearchApp, SearchMsg>(SearchApp {})
+    let t = stage_of<InputApp, InputMsg>(InputApp {})
     let root = ui.key("root")
     let field = root.child("around").child("field")
     // Act
@@ -131,7 +131,7 @@ test "in the scene the name and the icon give the focus to the field, and Tab go
 
 test "in the scene Escape and the button empty the field, and the next Escape is for the window" {
     // Arrange
-    let t = stage_of<SearchApp, SearchMsg>(SearchApp {})
+    let t = stage_of<InputApp, InputMsg>(InputApp {})
     let around = ui.key("root").child("around")
     t.click(around.child("field"), 5.0, 5.0)
     // Act
@@ -148,7 +148,7 @@ test "in the scene Escape and the button empty the field, and the next Escape is
 
 test "in the scene a field that is off gets nothing" {
     // Arrange
-    let t = stage_of<SearchApp, SearchMsg>(SearchApp { s: Input.of("Ada"), rules: InputRules { off: true, clears: true } })
+    let t = stage_of<InputApp, InputMsg>(InputApp { s: Input.of("Ada"), rules: InputRules { off: true, clears: true } })
     let around = ui.key("root").child("around")
     // Act
     t.click(ui.key("root").child("name"), 5.0, 5.0)
