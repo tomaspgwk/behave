@@ -1,0 +1,199 @@
+/// A list of commands with a search, which is always open. A command can open a page with more
+/// commands.
+namespace behave
+
+@derive(Eq, std.Show, Copy)
+pub struct CommandRule {
+    pub filter: Option<MatchMode> = .Some(.Fuzzy)
+    /// The first command has the highlight, and the best match while the user writes.
+    pub auto: bool = true
+    pub loops: bool = true
+    pub mac: bool = false
+}
+
+/// The commands of all the pages. `ListSource.first` is only for the first page.
+pub struct CommandData {
+    pub list: ListSource = ListSource {}
+    /// The command that opens the page of each command. Empty: all are on the first page.
+    pub inside: Vec<Option<u64>> = []
+    /// The commands that open a page.
+    pub opens: Vec<u64> = []
+}
+
+/// A page that is open, and the text that was in the field when it opened.
+@derive(Eq, std.Hash, std.Show)
+pub struct CommandPage { pub at: u64, pub query: str }
+
+/// Send `Refresh` at the start, to give the highlight to the first command.
+@derive(Eq, std.Hash, std.Show)
+pub struct Command {
+    pub nav: ListNav = ListNav {}
+    /// The text of the field.
+    pub query: str = ""
+    /// The last one is on the screen.
+    pub pages: Vec<CommandPage> = []
+    /// The commands that did not end yet.
+    pub waits: Vec<u64> = []
+    /// The command that failed, until it runs again.
+    pub failed: Option<u64> = .None
+}
+
+@derive(Eq, std.Show)
+pub enum CommandEvent {
+    Write { text: str }
+    List { event: ListEvent }
+    /// The hand goes down on the list, on a command or on none.
+    Touch { at: Option<u64> }
+    /// Runs a command that can be out of the list, as with its shortcut.
+    Run { at: u64 }
+    /// Goes back to the page before, with the text that it had.
+    Back
+    /// Takes out the text, and then the page.
+    Escape
+    /// The command needs time. It does not run again until `Ended`.
+    Waits { at: u64 }
+    Ended { at: u64, failed: bool }
+    /// The commands or their status changed.
+    Refresh
+}
+
+/// What the application must do after an event.
+@derive(Eq, std.Show)
+pub struct CommandDone {
+    /// Run this command. If it needs time, send `Waits` and then `Ended`.
+    pub run: Option<u64> = .None
+    /// Put this command in view.
+    pub show: Option<u64> = .None
+    /// The text of the field changed.
+    pub query: Option<str> = .None
+    /// The highlight is on the last command: it is time to load more of them.
+    pub last: bool = false
+    /// Give the focus to the field.
+    pub focus: bool = false
+}
+
+pub fn Command.hear(mut s: Command, event: CommandEvent, d: CommandData, rule: CommandRule, now_ms: u64) -> CommandDone {
+    let was = s.query.clone()
+    let done = match event {
+        .Write(text) => {
+            if text == s.query { return CommandDone {} }
+            s.query = text.clone()
+            CommandDone { show: s.settle(d, rule, true) }
+        }
+        .Touch(at) => {
+            if at is .Some(_) { let _ = s.nav.hear(.Point(at), d.list.entries, s.shown(d, rule), [], rule.list(), now_ms) }
+            CommandDone { focus: true }
+        }
+        .Run(at) => s.start(at, d, rule)
+        .List(e) => match e {
+            .Go { step, .. } => s.moves(.Go { step, mods: ui.Mods {} }, d, rule, now_ms)
+            .Point(at) => if at is .Some(_) { s.moves(.Point(at), d, rule, now_ms) } else { CommandDone {} }
+            .Press { at, .. } => CommandDone { focus: true, ..s.start(at, d, rule) }
+            .Enter(_) => if s.nav.at is .Some(at) { s.start(at, d, rule) } else { CommandDone {} }
+            _ => CommandDone {}
+        }
+        .Back => s.back(d, rule)
+        .Escape => {
+            if s.query.is_empty() { s.back(d, rule) } else {
+                s.query = ""
+                CommandDone { show: s.settle(d, rule, true) }
+            }
+        }
+        .Waits(at) => {
+            if !s.waits.contains(at) { s.waits.push(at) }
+            CommandDone {}
+        }
+        .Ended { at, failed } => {
+            s.waits.retain({ (i: u64) -> bool => i != at })
+            if failed { s.failed = .Some(at) }
+            CommandDone {}
+        }
+        .Refresh => CommandDone { show: s.settle(d, rule, false) }
+    }
+    if s.query != was { done.query = .Some(s.query.clone()) }
+    done
+}
+
+/// The commands to draw, in their order: the ones of the page, with the best matches first.
+pub fn Command.shown(s: Command, d: CommandData, rule: CommandRule) -> Vec<u64> {
+    let l = d.list
+    let blank = std.text.trim_view(s.query).is_empty()
+    let page = s.page()
+    if d.inside.is_empty() || (blank && page is .None && l.first is .Some(_)) { return l.find(s.query, blank && page is .None, rule.filter) }
+    let here = [i for i in 0..l.entries.len() if d.page_of(i) == page]
+    let part = ListSource { entries: [l.entries[i].clone() for i in here] }
+    if !l.more.words.is_empty() { part.more.words = [if i < l.more.words.len() { l.more.words[i].clone() } else { [] } for i in here] }
+    if !l.more.groups.is_empty() { part.more.groups = [if i < l.more.groups.len() { l.more.groups[i] } else { 0 } for i in here] }
+    [here[i] for i in part.find(s.query, false, rule.filter)]
+}
+
+/// The command whose page is on the screen. `None`: the first page.
+pub fn Command.page(s: Command) -> Option<u64> { if s.pages.is_empty() { .None } else { .Some(s.pages[s.pages.len() - 1].at) } }
+
+pub fn Command.is_waiting(s: Command, at: u64) -> bool { s.waits.contains(at) }
+
+/// Follows the commands after the list changes. `place` says where a command is now.
+pub fn Command.relist(mut s: Command, place: |u64| -> Option<u64>) {
+    s.nav.relist(place)
+    s.waits = relisted(s.waits, place)
+    s.failed = if s.failed is .Some(at) { place(at) } else { .None }
+    let kept: Vec<CommandPage> = []
+    for p in s.pages {
+        let .Some(at) = place(p.at) else { break }
+        kept.push(CommandPage { at, query: p.query.clone() })
+    }
+    s.pages = move kept
+}
+
+/// Puts the keys on the text field just closed. An Enter with Command or Control is for a shortcut.
+pub fn on_command_field<Msg: std.Storable>(mut v: ui.View<Msg>, s: Command, rule: CommandRule, send: |move CommandEvent| -> Msg) {
+    let (text, pages) = (!s.query.is_empty(), !s.pages.is_empty())
+    v.on_input_masked(ui.InputMask.keys(), { move e =>
+        let .Key { key, .. } = e.kind else { return .Pass }
+        let plain = e.mods == ui.Mods {}
+        if key is .Escape && plain && (text || pages) { return .Send(send(.Escape)) }
+        if key is .Backspace && !text && pages { return .Send(send(.Back)) }
+        if key is .Enter && (e.mods.cmd || e.mods.ctrl) { return .Pass }
+        if list_key(key, e.mods, rule.list()) is .Some(event) { .Send(send(.List(event.clone()))) } else { .Pass }
+    })
+}
+
+/// Puts the list on the node just closed. A press on it gives the focus back to the field.
+pub fn on_command_list<Msg: std.Storable>(mut v: ui.View<Msg>, s: Command, rule: CommandRule, at: |f32, f32| -> Option<u64>, send: |move CommandEvent| -> Msg) {
+    v.on_input_masked(ui.InputMask.pointer(), { move e =>
+        if e.kind is .Down { button: .Left, .. } { return .Send(send(.Touch(at(e.x, e.y)))) }
+        if list_event(e, s.nav, rule.list(), at) is .Some(event) { .Send(send(.List(event.clone()))) } else { .Pass }
+    })
+}
+
+priv fn CommandData.page_of(d: CommandData, i: u64) -> Option<u64> { if i < d.inside.len() { d.inside[i] } else { .None } }
+
+priv fn CommandRule.list(r: CommandRule) -> ListRule { ListRule { keys: RovingRule { loops: r.loops, page: 10 }, select: SelectionRule { kind: .None }, field: true, mac: r.mac } }
+
+priv fn Command.moves(mut s: Command, event: ListEvent, d: CommandData, rule: CommandRule, now_ms: u64) -> CommandDone {
+    let done = s.nav.hear(event, d.list.entries, s.shown(d, rule), [], rule.list(), now_ms)
+    CommandDone { show: done.show, last: done.last }
+}
+
+/// Runs a command, or opens its page.
+priv fn Command.start(mut s: Command, at: u64, d: CommandData, rule: CommandRule) -> CommandDone {
+    if at >= d.list.entries.len() || d.list.entries[at].off || s.waits.contains(at) { return CommandDone {} }
+    if s.failed == .Some(at) { s.failed = .None }
+    if !d.opens.contains(at) { return CommandDone { run: .Some(at) } }
+    s.pages.push(CommandPage { at, query: s.query.clone() })
+    s.query = ""
+    CommandDone { show: s.settle(d, rule, true) }
+}
+
+priv fn Command.back(mut s: Command, d: CommandData, rule: CommandRule) -> CommandDone {
+    let page = s.pages.pop() ?? return CommandDone {}
+    s.query = page.query.clone()
+    CommandDone { show: s.settle(d, rule, true) }
+}
+
+priv fn Command.settle(mut s: Command, d: CommandData, rule: CommandRule, fresh: bool) -> Option<u64> {
+    let shown = s.shown(d, rule)
+    let target: Option<Option<u64>> = if rule.auto { .Some(d.list.first_on(shown)) } else { .None }
+    let placed = ListPlaced {}
+    s.nav.settle(mut placed, target, shown, fresh)
+}

@@ -1,0 +1,287 @@
+namespace behave
+
+/// Commands with a page: 0 Go home, 1 Theme (opens a page), 2 Git push (off), 3 Dark and 4 Light in
+/// the page of Theme, 5 Themes help.
+struct Palette { s: Command = Command {}, d: CommandData, rule: CommandRule = CommandRule {}, last: CommandDone = CommandDone {}, ran: Vec<u64> = [] }
+
+priv fn palette(rule: CommandRule) -> Palette {
+    let entries = [Entry { text: "Go home" }, Entry { text: "Theme" }, Entry { text: "Git push", off: true }, Entry { text: "Dark" }, Entry { text: "Light" }, Entry { text: "Themes help" }]
+    let p = Palette { d: CommandData { list: ListSource { entries: entries.to_vec() }, inside: [.None, .None, .None, .Some(1), .Some(1), .None], opens: [1] }, rule }
+    p.does(.Refresh)
+    p
+}
+
+fn Palette.does(mut p: Palette, event: CommandEvent) {
+    p.last = p.s.hear(event, p.d, p.rule, 0)
+    if p.last.run is .Some(at) { p.ran.push(at) }
+}
+
+fn Palette.all(mut p: Palette, events: [CommandEvent]) { for e in events { p.does(e.clone()) } }
+
+fn Palette.shown(p: Palette) -> Vec<u64> { p.s.shown(p.d, p.rule) }
+
+priv fn command_go(step: RovingStep) -> CommandEvent { .List(.Go { step, mods: ui.Mods {} }) }
+priv fn command_enter() -> CommandEvent { .List(.Enter(ui.Mods {})) }
+priv fn command_write(text: str) -> CommandEvent { .Write(text.clone()) }
+
+test "the first command has the highlight at the start, and the Enter runs it" {
+    // Arrange
+    let (p, none) = (palette(CommandRule {}), palette(CommandRule { auto: false }))
+    // Act
+    p.does(command_enter())
+    none.does(command_enter())
+    let nothing = none.ran.is_empty()
+    none.all([command_go(.Next), command_enter()])
+    // Assert
+    assert p.ran == [0u64] && p.shown() == [0u64, 1u64, 2u64, 5u64] && nothing && none.ran == [0u64]
+}
+
+test "a text puts the best matches first and gives the highlight to the first of them" {
+    // Arrange
+    let p = palette(CommandRule {})
+    // Act
+    p.does(command_write("gh"))
+    let letters = (p.shown(), p.s.nav.at)
+    p.does(command_write("theme"))
+    // Assert
+    assert letters == ([0u64, 2u64], .Some(0u64)) && p.shown() == [1u64, 5u64] && p.s.nav.at == .Some(1) && p.last.query == .Some("theme")
+}
+
+test "the arrows go over a command that is off, and wrap" {
+    // Arrange
+    let p = palette(CommandRule {})
+    let seen: Vec<Option<u64>> = []
+    // Act
+    for _ in 0..3 {
+        p.does(command_go(.Next))
+        seen.push(p.s.nav.at)
+    }
+    // Assert
+    assert seen == [.Some(1u64), .Some(5u64), .Some(0u64)]
+}
+
+test "a command opens its page, and the way back has the text that was in the field" {
+    // Arrange
+    let p = palette(CommandRule {})
+    // Act
+    p.all([command_write("them"), command_enter()])
+    let page = (p.s.page(), p.shown(), p.s.query.clone(), p.s.nav.at)
+    p.all([command_write("li"), command_enter(), command_write(""), .Back])
+    // Assert
+    assert page == (.Some(1u64), [3u64, 4u64], "", .Some(3u64)) && p.ran == [4u64]
+    assert p.s.page() is .None && p.s.query == "them" && p.s.nav.at == .Some(1)
+}
+
+test "the Escape takes out the text, then the page, and then it does nothing" {
+    // Arrange
+    let p = palette(CommandRule {})
+    p.all([.Run(1), command_write("d")])
+    let seen: Vec<(str, u64)> = []
+    // Act
+    for _ in 0..3 {
+        p.does(.Escape)
+        seen.push((p.s.query.clone(), p.s.pages.len()))
+    }
+    // Assert
+    assert seen == [("", 1u64), ("", 0u64), ("", 0u64)] && p.last == CommandDone {}
+}
+
+test "the ranking of a page does not count the commands of the others" {
+    // Arrange
+    let p = palette(CommandRule {})
+    p.d.list.more.groups = [1, 1, 2, 2, 1, 2]
+    p.d.list.more.words = [[], [], [], ["night"], ["day"], []]
+    p.does(.Run(1))
+    // Act
+    p.does(command_write("night"))
+    // Assert
+    assert p.shown() == [3u64]
+}
+
+test "a command that waits does not run again, and the others do" {
+    // Arrange
+    let p = palette(CommandRule {})
+    p.all([command_enter(), .Waits(0), command_enter(), command_go(.Last), command_enter(), .Waits(5)])
+    // Act
+    p.does(.Ended { at: 0, failed: true })
+    let failed = (p.s.failed, p.s.is_waiting(0), p.s.is_waiting(5))
+    p.does(.Run(0))
+    // Assert
+    assert failed == (.Some(0u64), false, true) && p.ran == [0u64, 5u64, 0u64] && p.s.failed is .None
+}
+
+test "a shortcut runs a command that the search hides, but not one that is off" {
+    // Arrange
+    let p = palette(CommandRule {})
+    p.does(command_write("theme"))
+    // Act
+    p.all([.Run(0), .Run(2), .Run(3)])
+    // Assert
+    assert p.ran == [0u64, 3u64] && p.s.nav.at == .Some(1)
+}
+
+test "the results of a server keep the highlight while its command is there" {
+    // Arrange
+    let p = palette(CommandRule { filter: .None })
+    p.d = CommandData { list: list_source(["a", "b", "c"]) }
+    p.all([.Refresh, command_go(.Next), .Refresh])
+    let kept = p.s.nav.at
+    // Act
+    p.d = CommandData { list: list_source(["d", "e"]) }
+    p.s.relist { _i => .None }
+    p.does(.Refresh)
+    // Assert
+    assert kept == .Some(1) && p.s.nav.at == .Some(0)
+}
+
+test "the recent commands show only on the first page, without a text" {
+    // Arrange
+    let p = palette(CommandRule {})
+    p.d.list.first = .Some([5])
+    p.does(.Refresh)
+    let recent = p.shown()
+    // Act
+    p.does(command_write("go"))
+    let search = p.shown()
+    p.all([command_write(""), .Run(1)])
+    // Assert
+    assert recent == [5u64] && search == [0u64] && p.shown() == [3u64, 4u64]
+}
+
+test "a page closes when its command is gone, and the others follow their commands" {
+    // Arrange
+    let p = palette(CommandRule {})
+    p.all([.Waits(5), .Run(1)])
+    let moved = p.s.clone()
+    // Act
+    moved.relist { i => .Some(i + 1) }
+    p.s.relist { i => if i == 1 { .None } else { .Some(i) } }
+    // Assert
+    assert moved.page() == .Some(2) && moved.waits == [6u64] && p.s.page() is .None && p.s.waits == [5u64]
+}
+
+// Every order of the events of a list of commands
+
+@derive(Eq, std.Hash, std.Show)
+priv struct Deck { s: Command = Command {}, moves: u64, wrong: bool = false }
+
+@derive(Eq, std.Show, Copy)
+priv enum DeckAct { Write { which: u64 }, Next, Enter, Back, Escape, Shortcut, End { failed: bool } }
+
+/// `keep_query` leaves the text of the page before in a page that opens.
+priv struct DeckModel { keep_query: bool = false }
+
+priv const DECK_TEXTS: [str; 3] = ["", "a", "zz"]
+
+priv fn deck_data() -> CommandData { CommandData { list: ListSource { entries: [Entry { text: "a" }, Entry { text: "b" }, Entry { text: "ab" }] }, inside: [.None, .None, .Some(0)], opens: [0] } }
+
+impl verify.Named<DeckAct> for DeckModel {
+    fn action_name(_m: Self, a: DeckAct) -> str { match a { .Write(_) => "write", .Next => "next", .Enter => "enter", .Back => "back", .Escape => "escape", .Shortcut => "shortcut", .End(_) => "end" } }
+}
+
+impl verify.Model<Deck, DeckAct> for DeckModel {
+    fn init(_m: Self, mut out: Vec<Deck>) {
+        let s = Command {}
+        let _ = s.hear(.Refresh, deck_data(), CommandRule {}, 0)
+        out.push(Deck { s, moves: 7 })
+    }
+
+    fn actions(_m: Self, s: Deck, mut out: Vec<DeckAct>) {
+        if s.moves == 0 { return }
+        for which in 0..DECK_TEXTS.len() { out.push(.Write(which)) }
+        for a in [DeckAct.Next, .Enter, .Back, .Escape, .Shortcut] { out.push(a) }
+        if !s.s.waits.is_empty() { for failed in [true, false] { out.push(.End(failed)) } }
+    }
+
+    fn step(m: Self, old: Deck, act: DeckAct) -> Option<Deck> {
+        let s = Deck { moves: old.moves - 1, wrong: false, ..old.clone() }
+        let event: CommandEvent = match act {
+            .Write(which) => .Write(DECK_TEXTS[which].clone())
+            .Next => command_go(.Next)
+            .Enter => command_enter()
+            .Back => .Back
+            .Escape => .Escape
+            .Shortcut => .Run(1)
+            .End(failed) => .Ended { at: s.s.waits[0], failed }
+        }
+        let done = s.s.hear(event, deck_data(), CommandRule {}, 0)
+        if done.run is .Some(at) {
+            if old.s.waits.contains(at) || at == 0 { s.wrong = true }
+            let _ = s.s.hear(.Waits(at), deck_data(), CommandRule {}, 0)
+        }
+        if s.s.pages.len() > old.s.pages.len() {
+            if m.keep_query { s.s.query = old.s.query.clone() }
+            if !s.s.query.is_empty() { s.wrong = true }
+        }
+        .Some(s)
+    }
+
+    fn check(_m: Self, s: Deck, mut out: Vec<verify.FailureId>) {
+        if s.wrong { out.push(verify.FailureId.invariant("state", .Custom("a_command_runs_one_time_and_a_page_starts_without_a_text"))) }
+        let shown = s.s.shown(deck_data(), CommandRule {})
+        if s.s.nav.at is .Some(at) { if !shown.contains(at) { out.push(verify.FailureId.invariant("state", .Custom("the_highlight_is_on_a_command_that_shows"))) } } else if !shown.is_empty() { out.push(verify.FailureId.invariant("state", .Custom("there_is_a_highlight"))) }
+        if s.s.pages.len() > 1 { out.push(verify.FailureId.invariant("state", .Custom("one_page"))) }
+    }
+}
+
+test "model: the highlight is always on a command of the page, and a command runs one time" {
+    let spec = verify.spec<DeckModel, Deck, DeckAct>(DeckModel {})
+    let space = spec.explore(.{ name: "command", deadlock: false })
+    assert space.states_len() > 100
+}
+
+test "model: the check finds a page that opens with the text of another" {
+    let broken = verify.spec<DeckModel, Deck, DeckAct>(DeckModel { keep_query: true })
+    let proof = broken.try_explore(.{ name: "command", deadlock: false }).verdict
+    verify.breaks("the_text_stays", proof, op: .Some("state")).assert_caught()
+}
+
+// The commands in a window
+
+@derive(Eq)
+priv enum PaletteMsg { Hear(CommandEvent) }
+
+impl ui.App<PaletteMsg> for Palette {
+    fn draw(p: Self, mut v: ui.View<PaletteMsg>) {
+        let shown = p.shown()
+        v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+            v.field("field", "Command", p.s.query, ui.FieldSpec { h: .Fixed(30.0) }) { move t => .Hear(.Write(move t)) }
+            on_command_field(mut v, p.s, p.rule) { move e => .Hear(move e) }
+            v.col("list", ui.Box { w: .Fixed(200.0), h: .Fixed(160.0), gap: 0.0 }) { mut v =>
+                for i in shown { v.row_ix(i, ui.Box { h: .Fixed(20.0) }) { mut v => v.rect("mark", ui.Box { w: .Fixed(5.0), h: .Fixed(5.0) }) } }
+            }
+            on_command_list(mut v, p.s, p.rule, { (_x: f32, y: f32) -> Option<u64> => fruits_at(shown, y, 0.0) }) { move e => .Hear(move e) }
+        }
+    }
+    fn on(mut p: Self, msg: PaletteMsg, mut cmds: ui.Cmds<PaletteMsg>) {
+        if msg is .Hear(e) { p.does(e.clone()) }
+        if p.last.focus { cmds.focus(ui.key("root").child("field")) }
+    }
+}
+
+test "in a window the user finds a command, opens a page and goes back with the keys" {
+    // Arrange
+    let t = stage_of<Palette, PaletteMsg>(palette(CommandRule {}))
+    // Act
+    t.keys([.Tab])
+    t.put(.Commit { text: "them" })
+    t.keys([.Enter, .Down, .Enter])
+    let light = (t.app.ran.clone(), t.app.s.page())
+    t.keys([.Backspace])
+    let back = (t.app.s.query.clone(), t.app.s.page())
+    t.keys([.Escape])
+    // Assert
+    assert light == ([4u64], .Some(1u64)) && back == ("them", .None) && t.app.s.query == ""
+}
+
+test "in a window a click runs a command and the field keeps the focus" {
+    // Arrange
+    let t = stage_of<Palette, PaletteMsg>(palette(CommandRule {}))
+    let field = ui.key("root").child("field")
+    // Act
+    t.click(field, 10.0, 10.0)
+    t.click(ui.key("root").child("list"), 10.0, 70.0)
+    t.click(ui.key("root").child("list"), 10.0, 50.0)
+    // Assert
+    assert t.app.ran == [5u64] && t.scene.focused() == field
+}
