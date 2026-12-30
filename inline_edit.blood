@@ -1,0 +1,103 @@
+/// A text that the user changes in the place where it shows: a cell, a title, the name of a file.
+namespace behave
+
+@derive(Eq, std.Hash, std.Show)
+pub struct InlineEdit {
+    /// The entry that is open. Draw a text field in its place, with `text`.
+    pub at: Option<u64> = .None
+    pub text: str = ""
+}
+
+/// What ended an edit.
+@derive(Eq, std.Hash, std.Show, Copy)
+pub enum InlineEnd {
+    Enter
+    /// A grid can then open the next cell.
+    Tab
+    /// The focus is in another place, and it stays there.
+    Blur
+    Escape
+}
+
+@derive(Eq, std.Show)
+pub enum InlineEvent {
+    /// Opens an entry with its text.
+    Start { at: u64 }
+    /// Opens an entry with only what the user wrote, as a spreadsheet does.
+    Type { at: u64, text: str }
+    Change { text: str }
+    End { by: InlineEnd }
+}
+
+/// What the application must do after an event.
+@derive(Eq, std.Show)
+pub enum InlineDone {
+    Nothing
+    /// Give the focus to the text field. `all` selects its text; if not, the caret is at the end.
+    Open { all: bool }
+    Save { at: u64, text: str, by: InlineEnd }
+    /// The text did not change, or the user pressed Escape.
+    Close { by: InlineEnd }
+}
+
+/// Applies an event. `was` is the text of the entry before the edit, and `good` says if a text can be
+/// saved. If not, the entry stays open.
+pub fn InlineEdit.hear(mut s: InlineEdit, event: InlineEvent, was: str, good: |str| -> bool) -> InlineDone {
+    match event {
+        .Start(at) => {
+            if s.at == .Some(at) { return .Nothing }
+            s = InlineEdit { at: .Some(at), text: was.clone() }
+            .Open(true)
+        }
+        .Type { at, text } => {
+            if s.at == .Some(at) { return .Nothing }
+            s = InlineEdit { at: .Some(at), text: text.clone() }
+            .Open(false)
+        }
+        .Change(text) => {
+            if s.at is .Some(_) { s.text = text.clone() }
+            .Nothing
+        }
+        .End(by) => {
+            let .Some(at) = s.at else { return .Nothing }
+            let same = by is .Escape || s.text == was
+            if !same && !good(s.text) { return .Nothing }
+            let old = std.mem.replace(mut s, InlineEdit {})
+            if same { .Close(by) } else { .Save { at, text: old.text.clone(), by } }
+        }
+    }
+}
+
+/// Whether the focus goes back to where the edit started.
+pub fn InlineEnd.goes_back(by: InlineEnd) -> bool { !(by is .Blur) }
+
+/// The event that opens the entry `at` for an input of the node that has the focus: Enter, F2, a
+/// letter or a double click. A list or a grid calls it in its own `on_input`.
+pub fn inline_start(kind: ui.InputKind, mods: ui.Mods, at: u64) -> Option<InlineEvent> {
+    if mods.cmd || mods.ctrl || mods.opt { return .None }
+    match kind {
+        .Key { key: .Enter, .. } | .Key { key: .F(2), .. } => .Some(.Start(at))
+        .Down { button: .Left, clicks: 2 } => .Some(.Start(at))
+        .Text(text) if text != " " && !text.is_empty() => .Some(.Type { at, text: text.clone() })
+        _ => .None
+    }
+}
+
+/// Puts the entry `at` on the node just closed, for a text that is not in a list.
+pub fn on_inline<Msg>(mut v: ui.View<Msg>, at: u64, send: |move InlineEvent| -> Msg) {
+    v.on_input({ move e => if inline_start(e.kind, e.mods, at) is .Some(event) { .Send(send(event.clone())) } else { .Pass } })
+}
+
+/// Puts the ends of an edit on the text field just closed. With `lines`, Shift with Enter is a new
+/// line of the text.
+pub fn on_inline_field<Msg>(mut v: ui.View<Msg>, lines: bool, send: |move InlineEvent| -> Msg) {
+    v.on_input_masked(ui.InputMask.keys().union(ui.InputMask.focus_change()), { move e =>
+        match e.kind {
+            .Key { key: .Enter, .. } if !(lines && e.mods.shift) => .Send(send(.End(.Enter)))
+            .Key { key: .Escape, .. } => .Send(send(.End(.Escape)))
+            .Key { key: .Tab, .. } => .Send(send(.End(.Tab)))
+            .Blur => .Send(send(.End(.Blur)))
+            _ => .Pass
+        }
+    })
+}
