@@ -1,6 +1,6 @@
 # behave
 
-Behavior of controls for the `ui` package of Blood, without a look. The application owns the state and draws the parts. It is for desktop applications, and [Vercel UI SDK](https://github.com/vercel-labs/ui) gave the idea. Blood is pre-alpha, thus each version of `behave` is for one version of Blood.
+Behavior of controls for the `ui` package of Blood, without a look: lists, menus, windows, inputs, dates, drag and drop. The application owns the state and draws the parts. It is for desktop applications, and [Vercel UI SDK](https://github.com/vercel-labs/ui) gave the idea. Blood is pre-alpha, thus each version of `behave` is for one version of Blood.
 
 | behave | Blood |
 |---|---|
@@ -17,40 +17,69 @@ blood pkg add github:tomaspgwk/behave@v0.1.0
 
 ## Contents
 
+Most of it is a port of UI SDK. [PORT.md](PORT.md) has each part of the original, with the reason when it is not here.
+
+### Lists and choices
+
 | File | Behavior |
 |---|---|
-| `split.blood` | The width of a pane, from its edge: limits, fold, double click, arrow keys |
-| `sort.blood` | A long list whose rows the hand or the keyboard moves, with scroll at its edges |
-| `sort_keys.blood` | The keys and the notes for a screen reader that the ordered lists share |
-| `arrange.blood` | The order of entries of any size, in a list, a line or a grid, also in groups |
-| `transfer.blood` | Entries that move between lists |
-| `tree_sort.blood` | The order and the levels of a tree |
-| `auto_scroll.blood` | The scroll of the parts of a window during a drag |
-| `move.blood` | A thing that the user puts in any place |
-| `resize.blood` | A box that the user changes from its edges and corners, or draws |
-| `spans.blood` | Ranges on tracks: a calendar, a plan, a video |
-| `pad.blood` | A value in two dimensions |
-| `swipe_actions.blood` | Actions behind a row |
-| `hold.blood`, `repeat.blood` | A press that must last, and a press that repeats its action |
-| `preview.blood` | An option that the user tries before the choice |
-| `canvas_view.blood`, `connect.blood` | The movement and the zoom of a surface, and lines between its ports |
-| `spot.blood` | Points, and how far is a drag |
-| `scroll.blood` | The visible lines, the thumb and the wheel of a long list |
-| `slide.blood` | A value along a line |
-| `tip.blood` | The wait and the place of the name of a control |
-| `layer.blood` | A menu or a dialog that takes all the input |
-| `area.blood` | A press with a name, a hand without a look, and a shield for what is below |
-| `position.blood` | The place of a window beside its control, with its arrow |
-| `layers.blood` | The windows that are open: which one gets a press out, the Escape and the keys |
-| `popup.blood` | When a menu, a popover, a dialog or a tooltip opens and closes, and where the focus goes |
-| `safe_area.blood` | The way of the pointer from a control to its window |
-| `focus_return.blood` | Where the focus goes when a layer or an item goes away |
-| `sheet.blood` | A panel that the hand moves from an edge, with places where it rests |
-| `velocity.blood`, `snap.blood`, `sector.blood` | The speed, the throw, the rubber band, the places of rest and the direction of a hand |
-| `presence.blood` | What stays on the screen until its motion ends |
-| `disclosure.blood`, `gauge.blood` | The button of a panel, and a bar with a value |
-| `shortcuts.blood` | Keyboard shortcuts and sequences, for each layer and scope, and their text |
-| `color_scheme.blood` | Light, dark or as the system, and a saved choice |
+| `listbox` | A list with one or several selected entries |
+| `select`, `combobox`, `autocomplete`, `command` | A choice from a list that opens, with or without a query, and a palette of commands |
+| `token_input`, `token_text` | A text with pieces that are one letter, such as a person or a tag |
+| `trigger_menu`, `trigger_match` | The menu that `/` or `@` opens in a text |
+| `tree`, `tree_data` | A tree with its levels, selection and check marks |
+| `virtual`, `scroll`, `stick` | Long lists that draw only the visible lines, and a log that stays at its end |
+| `list_nav`, `list_search`, `list_count`, `roving`, `grid_nav`, `spatial`, `selection`, `cell_range`, `lasso`, `typeahead`, `text_match`, `async_options`, `inline_edit`, `scroll_picker`, `entry` | The parts of these: keys, selection, search, options that load |
+
+### Menus and navigation
+
+| File | Behavior |
+|---|---|
+| `menu`, `menubar`, `navigation_menu` | Menus with submenus, a bar of menus, and the panels of a site |
+| `tabs`, `segments`, `toggle`, `toolbar`, `stepper`, `timeline`, `pager`, `pagination` | Tabs, segments, groups of toggles, tools, steps, events and pages |
+
+### Windows and panels
+
+| File | Behavior |
+|---|---|
+| `popover`, `hover_card`, `tooltip`, `tip`, `dialog`, `confirm`, `drawer`, `toast` | What opens above the page |
+| `accordion`, `collapsible`, `disclosure` | Panels that open in their place |
+| `panes`, `panes_layout`, `split` | Panes that the user resizes: a group, or one edge |
+| `scroll_area`, `carousel`, `carousel_layout`, `carousel_view` | Scroll with its bars, and slides |
+| `floating`, `popup`, `position`, `layers`, `layer`, `safe_area`, `focus_return`, `presence`, `sheet`, `throw`, `countdown` | The parts of these: when it opens, its place, which one gets the Escape, where the focus goes |
+
+### Inputs and forms
+
+| File | Behavior |
+|---|---|
+| `input`, `textarea`, `password_input`, `otp_input`, `number_input` | Text, passwords, codes and numbers |
+| `calendar`, `date_input`, `date_picker` | Days, ranges and the time of the day |
+| `form`, `field`, `label`, `files`, `file_input` | Validity, names and errors, and the choice of files |
+| `text_edit`, `text_catcher`, `undo`, `draft` | The parts of these: caret, history and a value before it applies |
+
+### Controls
+
+| File | Behavior |
+|---|---|
+| `button`, `checkbox`, `radio`, `switch`, `rating`, `slider`, `slide`, `progress`, `gauge`, `avatar` | Simple controls |
+| `color_picker`, `color_axis`, `image_cropper`, `crop_rule`, `crop`, `waterfall`, `waterfall_time` | A color, the part of an image, and spans of time |
+
+### Direct manipulation
+
+| File | Behavior |
+|---|---|
+| `sort`, `sort_keys`, `arrange`, `transfer`, `tree_sort`, `auto_scroll` | Order with the hand or the keyboard: long lists, lines, grids, groups, between lists and in a tree |
+| `move`, `resize`, `spans`, `pad`, `swipe_actions`, `hold`, `repeat`, `preview` | A thing, a box, a range, a value in two dimensions, and presses that last |
+| `canvas_view`, `connect` | A surface with zoom, and lines between its ports |
+| `velocity`, `snap`, `sector`, `spot`, `area` | The speed of a hand, places of rest, directions, points and areas |
+
+### Data
+
+| File | Behavior |
+|---|---|
+| `number`, `number_text`, `date`, `date_text`, `date_segments`, `calendar_model`, `otp_model`, `locale`, `plain_text` | Numbers, dates and codes, with English and Spanish |
+| `color_model`, `color_text`, `color_mix` | Colors in the spaces of CSS |
+| `shortcuts`, `color_scheme` | Keyboard shortcuts and sequences, and light or dark |
 
 A behavior has three parts:
 
