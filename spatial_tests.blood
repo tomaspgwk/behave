@@ -1,0 +1,61 @@
+namespace behave
+
+priv fn spatial_box(x: f32, y: f32) -> Area { Area { x, y, w: 10.0, h: 10.0 } }
+
+test "an arrow goes to the nearest entry straight ahead" {
+    // Arrange
+    let all = [spatial_box(0.0, 0.0), spatial_box(40.0, 0.0), spatial_box(90.0, 0.0), spatial_box(0.0, 50.0)]
+    // Act
+    let right = nearest(all[0], all, .Right) { i => i != 0 }
+    let down = nearest(all[0], all, .Down) { i => i != 0 }
+    let left = nearest(all[0], all, .Left) { i => i != 0 }
+    let back = nearest(all[2], all, .Left) { i => i != 2 }
+    // Assert
+    assert right == .Some(1) && down == .Some(3) && left is .None && back == .Some(1)
+}
+
+test "an entry in the cone ahead wins over a nearer one at the side" {
+    // Arrange
+    let from = spatial_box(0.0, 0.0)
+    let all = [spatial_box(10.0, 40.0), spatial_box(100.0, 20.0)]
+    // Act
+    let to = nearest(from, all, .Right) { _ => true }
+    // Assert
+    assert to == .Some(1)
+}
+
+test "the keys go over the entries that are off, and Home and End use the order of the list" {
+    // Arrange
+    let entries = [Entry {}, Entry { off: true }, Entry {}]
+    let all = [spatial_box(0.0, 0.0), spatial_box(20.0, 0.0), spatial_box(40.0, 0.0)]
+    let none = ui.Mods {}
+    // Act
+    let seen = [spatial_key(.Right, none, entries, all, 0), spatial_key(.End, none, entries, all, 0), spatial_key(.Home, none, entries, all, 2), spatial_key(.Right, ui.Mods { opt: true }, entries, all, 0), spatial_key(.Up, none, entries, all, 0)]
+    // Assert
+    assert seen == [.Some(2u64), .Some(2u64), .Some(0u64), .None, .None]
+}
+
+@derive(Eq, Copy)
+priv enum SpatialMsg { Hear(RovingEvent) }
+priv struct SpatialApp { s: Roving = Roving {}, entries: Vec<Entry>, areas: Vec<Area>, pressed: Vec<u64> = [] }
+
+impl ui.App<SpatialMsg> for SpatialApp {
+    fn draw(a: Self, mut v: ui.View<SpatialMsg>) {
+        v.rect("board", ui.Box { w: .Fixed(200.0), h: .Fixed(200.0) })
+        on_spatial(mut v, a.s, a.entries, a.areas) { e => .Hear(e) }
+    }
+    fn on(mut a: Self, msg: SpatialMsg, mut _cmds: ui.Cmds<SpatialMsg>) {
+        match msg { .Hear(e) => if a.s.hear(e, a.entries, .None, RovingRule {}) is .Press(i) { a.pressed.push(i) } }
+    }
+}
+
+test "the arrows go between the cards of a board, and Enter and a click press them" {
+    // Arrange
+    let t = stage_of<SpatialApp, SpatialMsg>(SpatialApp { entries: entries_of(["a", "b", "c"]), areas: [spatial_box(0.0, 0.0), spatial_box(100.0, 5.0), spatial_box(50.0, 100.0)] })
+    // Act
+    t.keys([.Tab, .Right, .Down, .Enter])
+    t.click(ui.key("board"), 5.0, 5.0)
+    t.click(ui.key("board"), 190.0, 190.0)
+    // Assert
+    assert t.app.pressed == [2u64, 0u64]
+}

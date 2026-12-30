@@ -1,0 +1,75 @@
+/// The arrow keys between entries that are not in a line or in a regular grid: each arrow goes to the
+/// nearest one on the screen.
+namespace behave
+
+/// A direction of the screen, which does not change with the direction of the text.
+@derive(Eq, std.Show, Copy)
+pub enum SpatialWay { Up, Down, Left, Right }
+
+/// The place in `areas` of the one that is nearest to `from` in a direction. The ones in a cone of
+/// 45 degrees are first, and the distance to the side counts two times.
+pub fn nearest(from: Area, areas: [Area], way: SpatialWay, on: |u64| -> bool) -> Option<u64> {
+    let (cx, cy) = (from.x + from.w / 2.0, from.y + from.h / 2.0)
+    let best: Option<(u64, f32, bool)> = .None
+    for i in 0..areas.len() {
+        if !on(i) { continue }
+        let a = areas[i]
+        let (x, y) = (a.x + a.w / 2.0 - cx, a.y + a.h / 2.0 - cy)
+        let (ahead, side) = match way { .Up => (-y, x), .Down => (y, x), .Left => (-x, y), .Right => (x, y) }
+        if ahead <= 0.0 { continue }
+        let aside = std.num.max(side, -side)
+        let cone = aside <= ahead
+        let score = ahead + aside * 2.0
+        let better = if best is .Some(b) { (cone && !b.2) || (cone == b.2 && score < b.1) } else { true }
+        if better { best = .Some((i, score, cone)) }
+    }
+    if best is .Some(b) { .Some(b.0) } else { .None }
+}
+
+/// The entry where a key goes from `from`: an arrow to the nearest one, Home and End to the ends of
+/// the list. A key with Control, Command or Option is for the application.
+pub fn spatial_key(key: ui.KeyIn, mods: ui.Mods, entries: [Entry], areas: [Area], from: u64) -> Option<u64> {
+    if mods.cmd || mods.opt || mods.ctrl || from >= areas.len() { return .None }
+    let way: SpatialWay = match key {
+        .Up => .Up
+        .Down => .Down
+        .Left => .Left
+        .Right => .Right
+        .Home => return roving_step(entries, .Some(from), .First, RovingRule {})
+        .End => return roving_step(entries, .Some(from), .Last, RovingRule {})
+        _ => return .None
+    }
+    nearest(areas[from], areas, way) { i => i != from && !entries[i].off }
+}
+
+/// Puts a group on the node just closed, which is one stop of `Tab`. `areas` has the place of each
+/// entry in that node. The entries MUST NOT have a click of their own.
+pub fn on_spatial<Msg>(mut v: ui.View<Msg>, s: Roving, entries: [Entry], areas: [Area], send: |RovingEvent| -> Msg) {
+    v.on_input({ move e =>
+        match e.kind {
+            .Down { button: .Left, .. } => if area_at(areas, e.x, e.y) is .Some(i) { .Send(send(.Focus(i))) } else { .Pass }
+            .Up { button: .Left } => {
+                let i = area_at(areas, e.x, e.y)
+                if i is .Some(i) && s.at == .Some(i) { .Send(send(.Press(i))) } else { .Pass }
+            }
+            .Key { key, .. } => {
+                let .Some(from) = s.stop(entries, .None, RovingRule {}) else { return .Pass }
+                if spatial_key(key, e.mods, entries, areas, from) is .Some(i) { return .Send(send(.Focus(i))) }
+                let plain = e.mods == (ui.Mods {})
+                if plain && key is .Enter | .Space { return .Send(send(.Press(from))) }
+                .Pass
+            }
+            _ => .Pass
+        }
+    })
+}
+
+/// The last area that has a place, which is the one that is drawn above the others.
+pub fn area_at(areas: [Area], x: f32, y: f32) -> Option<u64> {
+    let found: Option<u64> = .None
+    for i in 0..areas.len() {
+        let a = areas[i]
+        if x >= a.x && x < a.x + a.w && y >= a.y && y < a.y + a.h { found = .Some(i) }
+    }
+    found
+}
