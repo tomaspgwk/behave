@@ -172,13 +172,13 @@ priv fn DateToken.show(t: DateToken, at: DateTime, locale: Locale) -> str {
     }
     let d = at.date
     match field {
-        .Year => padded(d.year, width)
-        .Month => match width { 1 | 2 => padded(d.month, width), 3 => locale.months_short[d.month - 1].clone(), _ => locale.months[d.month - 1].clone() }
-        .Day => padded(d.day, width)
+        .Year => zero_padded(d.year, width)
+        .Month => match width { 1 | 2 => zero_padded(d.month, width), 3 => locale.months_short[d.month - 1].clone(), _ => locale.months[d.month - 1].clone() }
+        .Day => zero_padded(d.day, width)
         .Weekday => if width < 4 { locale.weekdays_short[d.weekday()].clone() } else { locale.weekdays[d.weekday()].clone() }
-        .Hour => padded(if clock_12 { (at.time.hour + 11) % 12 + 1 } else { at.time.hour }, width)
-        .Minute => padded(at.time.minute, width)
-        .Second => padded(at.time.second, width)
+        .Hour => zero_padded(if clock_12 { (at.time.hour + 11) % 12 + 1 } else { at.time.hour }, width)
+        .Minute => zero_padded(at.time.minute, width)
+        .Second => zero_padded(at.time.second, width)
         .Half => if at.time.hour < 12 { locale.am.clone() } else { locale.pm.clone() }
     }
 }

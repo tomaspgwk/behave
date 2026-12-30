@@ -111,7 +111,7 @@ pub fn month_grid(month: Date, week_start: u64, six: bool) -> Vec<[Date; 7]> {
 }
 
 /// "2026-10-16".
-pub fn Date.iso(d: Date) -> str { "${padded(d.year, 4)}-${padded(d.month, 2)}-${padded(d.day, 2)}" }
+pub fn Date.iso(d: Date) -> str { "${zero_padded(d.year, 4)}-${zero_padded(d.month, 2)}-${zero_padded(d.day, 2)}" }
 
 pub fn parse_iso_date(text: str) -> Option<Date> {
     let p = text.split("-")
@@ -125,8 +125,8 @@ pub fn DayTime.of(hour: u64, minute: u64, second: u64) -> Option<DayTime> {
 
 /// "16:05", or "16:05:09" with `seconds`.
 pub fn DayTime.iso(t: DayTime, seconds: bool) -> str {
-    let out = "${padded(t.hour, 2)}:${padded(t.minute, 2)}"
-    if seconds { out.push(":${padded(t.second, 2)}") }
+    let out = "${zero_padded(t.hour, 2)}:${zero_padded(t.minute, 2)}"
+    if seconds { out.push(":${zero_padded(t.second, 2)}") }
     out
 }
 
@@ -151,7 +151,7 @@ pub fn parse_iso_date_time(text: str) -> Option<DateTime> {
     .Some(DateTime { date: parse_iso_date(p[0])?, time: parse_iso_time(p[1])? })
 }
 
-fn padded(n: u64, width: u64) -> str {
+fn zero_padded(n: u64, width: u64) -> str {
     let text = "$n"
     if text.len() < width { "${std.text.repeat("0", width - text.len())}$text" } else { text }
 }

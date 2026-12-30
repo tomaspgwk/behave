@@ -9,16 +9,16 @@ priv fn time_reads(text: str, locale: Locale) -> str { if parse_time(text, local
 
 test "a date has the names, the order and the words of its language" {
     // Arrange
-    let d = day("2026-10-16")
+    let d = iso_day("2026-10-16")
     // Act
-    let seen = [format_date(d, ENGLISH_US, ENGLISH_US.full), format_date(d, ENGLISH_GB, ENGLISH_GB.full), format_date(d, SPANISH_AR, SPANISH_AR.full), format_date(d, ENGLISH_US, ENGLISH_US.medium), format_date(d, SPANISH_AR, SPANISH_AR.medium), format_date(d, ENGLISH_US, ENGLISH_US.numeric), format_date(d, SPANISH_AR, SPANISH_AR.numeric), format_date(d, SPANISH_AR, SPANISH_AR.month_year), format_date(day("0033-01-05"), ENGLISH_US, "y"), format_date(d, ENGLISH_US, "EEE d")]
+    let seen = [format_date(d, ENGLISH_US, ENGLISH_US.full), format_date(d, ENGLISH_GB, ENGLISH_GB.full), format_date(d, SPANISH_AR, SPANISH_AR.full), format_date(d, ENGLISH_US, ENGLISH_US.medium), format_date(d, SPANISH_AR, SPANISH_AR.medium), format_date(d, ENGLISH_US, ENGLISH_US.numeric), format_date(d, SPANISH_AR, SPANISH_AR.numeric), format_date(d, SPANISH_AR, SPANISH_AR.month_year), format_date(iso_day("0033-01-05"), ENGLISH_US, "y"), format_date(d, ENGLISH_US, "EEE d")]
     // Assert
     assert seen == ["Friday, October 16, 2026", "Friday, 16 October 2026", "viernes, 16 de octubre de 2026", "Oct 16, 2026", "16 oct 2026", "10/16/2026", "16/10/2026", "octubre de 2026", "33", "Fri 16"]
 }
 
 test "a range says one time what its two dates share" {
     // Arrange
-    let (a, b, c, d) = (day("2026-10-16"), day("2026-10-20"), day("2026-11-02"), day("2027-01-03"))
+    let (a, b, c, d) = (iso_day("2026-10-16"), iso_day("2026-10-20"), iso_day("2026-11-02"), iso_day("2027-01-03"))
     let us = ENGLISH_US.medium
     // Act
     let seen = [format_date_range(a, b, ENGLISH_US, us), format_date_range(a, c, ENGLISH_US, us), format_date_range(a, d, ENGLISH_US, us), format_date_range(a, a, ENGLISH_US, us), format_date_range(a, c, ENGLISH_US, ENGLISH_US.month_year), format_date_range(a, b, ENGLISH_US, ENGLISH_US.month_year), format_date_range(a, b, ENGLISH_GB, ENGLISH_GB.medium), format_date_range(a, c, SPANISH_AR, SPANISH_AR.long), format_date_range(a, b, ENGLISH_US, ENGLISH_US.numeric)]
@@ -106,7 +106,7 @@ test "each day of several years reads back from each form that shows it" {
     let good = true
     for locale in [ENGLISH_US, ENGLISH_GB, SPANISH_AR] {
         for pattern in [locale.full.clone(), locale.long.clone(), locale.medium.clone(), locale.numeric.clone()] {
-            let d = day("2023-12-25")
+            let d = iso_day("2023-12-25")
             // Act
             while d.year < 2029 {
                 good = good && parse_date(format_date(d, locale, pattern), locale, NOW) == .Some(d)
