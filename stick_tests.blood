@@ -1,0 +1,161 @@
+namespace behave
+
+/// Applies the events to a log of 500 points in a window of 100, from its end. The number of a growth
+/// is how much the content grows.
+priv fn stick_after(start: Stick, scroll: f32, events: [(StickEvent, f32)]) -> (Stick, StickBox) {
+    let s = start
+    let b = StickBox { content: 500.0, view: 100.0, scroll }
+    let _ = s.hear(.Grow(0.0), b)
+    for e in events {
+        b.content += e.1
+        if s.hear(e.0, b) is .Scroll(to) { b.scroll = to }
+    }
+    (s, b)
+}
+
+test "a log follows its end, stops when the user scrolls up, and follows again" {
+    // Arrange, Act
+    let follows = stick_after(Stick {}, 400.0, [(.Grow(0.0), 80.0)])
+    let up = stick_after(Stick {}, 400.0, [(.Scroll(200.0), 0.0), (.Grow(0.0), 80.0)])
+    let back = stick_after(Stick {}, 400.0, [(.Scroll(200.0), 0.0), (.Grow(0.0), 80.0), (.Scroll(460.0), 0.0), (.Grow(0.0), 20.0)])
+    let jumped = stick_after(Stick {}, 400.0, [(.Scroll(200.0), 0.0), (.Grow(0.0), 80.0), (.End, 0.0)])
+    // Assert
+    assert follows.1.scroll == 480.0 && follows.0.following && up.1.scroll == 200.0 && !up.0.following && up.0.unseen && !up.0.at_end
+    assert back.1.scroll == 500.0 && back.0.following && !back.0.unseen && jumped.1.scroll == 480.0 && jumped.0.following && !jumped.0.unseen
+}
+
+test "a small scroll near the end still follows, and a scroll down that does not get there does not" {
+    // Arrange, Act
+    let near = stick_after(Stick {}, 400.0, [(.Scroll(380.0), 0.0)])
+    let down = stick_after(Stick {}, 400.0, [(.Scroll(100.0), 0.0), (.Scroll(200.0), 0.0)])
+    // Assert
+    assert near.0.following && !down.0.following && down.1.scroll == 200.0
+}
+
+test "content that takes the end out of view while it does not follow is not seen" {
+    // Arrange, Act
+    let released = stick_after(Stick {}, 400.0, [(.Release, 0.0)])
+    let grown = stick_after(Stick {}, 400.0, [(.Release, 0.0), (.Grow(0.0), 100.0)])
+    // Assert
+    assert !released.0.following && released.0.at_end && !released.0.unseen && !grown.0.at_end && grown.0.unseen && grown.1.scroll == 400.0
+}
+
+test "lines that come or go above keep the ones in view still, and are not new ones" {
+    // Arrange, Act
+    let more = stick_after(Stick {}, 400.0, [(.Scroll(220.0), 0.0), (.Grow(50.0), 50.0)])
+    let less = stick_after(Stick {}, 400.0, [(.Scroll(220.0), 0.0), (.Grow(-100.0), -50.0)])
+    // Assert
+    assert more.1.scroll == 270.0 && !more.0.unseen && less.1.scroll == 120.0 && less.0.unseen
+}
+
+test "older content that the application cannot measure keeps the distance to the end" {
+    // Arrange, Act
+    let grown = stick_after(Stick { following: false }, 100.0, [(.Prepend, 0.0), (.Grow(0.0), 0.0), (.Grow(0.0), 300.0), (.Grow(0.0), 50.0)])
+    // Assert
+    assert grown.1.scroll == 400.0
+}
+
+test "a log that is shorter than its window is always at its end" {
+    // Arrange
+    let s = Stick {}
+    // Act
+    let done = s.hear(.Grow(0.0), StickBox { content: 20.0, view: 100.0, scroll: 0.0 })
+    let _ = s.hear(.Scroll(-30.0), StickBox { content: 20.0, view: 100.0, scroll: 0.0 })
+    // Assert
+    assert done is .Nothing && s.following && s.at_end
+}
+
+test "a log with a long list holds what the user reads when older lines come" {
+    // Arrange
+    let rule = VirtualRule { over: 0 }
+    let list = virtual_of(20, rule)
+    let s = Stick {}
+    let _ = s.hear(.Grow(0.0), StickBox { content: list.total, view: 100.0, scroll: 0.0 })
+    let _ = s.hear(.Scroll(150.0), StickBox { content: list.total, view: 100.0, scroll: 300.0 })
+    let _ = list.hear(.Scroll(150.0), rule)
+    let was = list.on_screen(8)
+    // Act
+    let keys: Vec<u64> = [100, 101]
+    keys.append_move([i for i in 0..20u64])
+    let old = list.scroll
+    list.fill(move keys, rule, !s.following) { _ => 20.0 }
+    let done = s.hear(.Grow(list.scroll - old), StickBox { content: list.total, view: 100.0, scroll: old })
+    // Assert
+    assert list.on_screen(10) == was && done == .Scroll(list.scroll) && !s.unseen
+}
+
+// Every order of the events of a log
+
+@derive(Eq, std.Hash, std.Show)
+priv struct StickState { content: u64, scroll: u64, following: bool, at_end: bool, unseen: bool, tall: u64, away: Option<u64>, moves: u64, wrong: bool = false }
+
+@derive(Eq, std.Show, Copy)
+priv enum StickAct { Up, Down, Below, Above, Shorter, End, Release, Prepend }
+
+/// `deaf` does not hear the scroll of the user.
+priv struct StickModel { deaf: bool = false }
+
+impl verify.Named<StickAct> for StickModel {
+    fn action_name(_m: Self, a: StickAct) -> str { match a { .Up => "up", .Down => "down", .Below => "below", .Above => "above", .Shorter => "shorter", .End => "end", .Release => "release", .Prepend => "prepend" } }
+}
+
+impl verify.Model<StickState, StickAct> for StickModel {
+    fn init(_m: Self, mut out: Vec<StickState>) { out.push(StickState { content: 200, scroll: 100, following: true, at_end: true, unseen: false, tall: 200, away: .None, moves: 7 }) }
+
+    fn actions(_m: Self, s: StickState, mut out: Vec<StickAct>) { if s.moves > 0 { for a in [StickAct.Up, .Down, .Below, .Above, .Shorter, .End, .Release, .Prepend] { out.push(a) } } }
+
+    fn step(m: Self, old: StickState, act: StickAct) -> Option<StickState> {
+        let s = old.clone()
+        s.moves -= 1
+        let k = Stick { following: s.following, at_end: s.at_end, unseen: s.unseen, tall: .Some(s.tall.to_f32()), away: if s.away is .Some(a) { .Some(a.to_f32()) } else { .None } }
+        match act {
+            .Below | .Above => s.content += 50
+            .Shorter => if s.content < 150 { return .None } else { s.content -= 50 }
+            _ => {}
+        }
+        let y = s.scroll.to_f32()
+        let event: StickEvent = match act {
+            .Up => .Scroll(y - 50.0)
+            .Down => .Scroll(y + 50.0)
+            .Below | .Shorter => .Grow(0.0)
+            .Above => .Grow(50.0)
+            .End => .End
+            .Release => .Release
+            .Prepend => .Prepend
+        }
+        let b = StickBox { content: s.content.to_f32(), view: 100.0, scroll: y }
+        let to = if k.hear(event, b) is .Scroll(to) { to } else { y }
+        if m.deaf && act is .Up { k.following = old.following }
+        let grew = act is .Below | .Above
+        // What the user reads does not move, if the log does not follow.
+        s.wrong = grew && !old.following && old.away is .None && to != y + (if act is .Above { 50.0 } else { 0.0 })
+        s.wrong = s.wrong || (act is .Up && to + 24.0 < b.content - 100.0 && k.following)
+        s.scroll = to.to_u64()
+        s.following = k.following
+        s.at_end = k.at_end
+        s.unseen = k.unseen
+        s.tall = s.content
+        s.away = if k.away is .Some(a) { .Some(std.num.max(a, 0.0).to_u64()) } else { .None }
+        .Some(s)
+    }
+
+    fn check(_m: Self, s: StickState, mut out: Vec<verify.FailureId>) {
+        if s.wrong { out.push(verify.FailureId.invariant("state", .Custom("the_reader_stays"))) }
+        if s.scroll + 100 > s.content { out.push(verify.FailureId.invariant("state", .Custom("the_scroll_is_in_the_log"))) }
+        if s.following && !s.at_end { out.push(verify.FailureId.invariant("state", .Custom("a_log_that_follows_is_at_its_end"))) }
+        if s.unseen && s.at_end { out.push(verify.FailureId.invariant("state", .Custom("the_end_has_nothing_unseen"))) }
+        if s.at_end != (s.content - 100 - s.scroll <= 24) { out.push(verify.FailureId.invariant("state", .Custom("the_end_is_known"))) }
+    }
+}
+
+test "model: a log follows only from its end, and never moves what the user reads" {
+    let spec = verify.spec<StickModel, StickState, StickAct>(StickModel {})
+    let space = spec.explore(.{ name: "stick", deadlock: false })
+    assert space.states_len() > 200
+}
+
+test "model: the check finds a log that follows a user who reads" {
+    let broken = verify.spec<StickModel, StickState, StickAct>(StickModel { deaf: true })
+    let proof = broken.try_explore(.{ name: "stick", deadlock: false }).verdict
+    verify.breaks("the_scroll_is_not_heard", proof, op: .Some("state")).assert_caught()
+}

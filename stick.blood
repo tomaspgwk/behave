@@ -1,0 +1,80 @@
+/// A log or a chat that stays at its end while it grows, until the user scrolls up to read.
+namespace behave
+
+@derive(Eq, std.Show, Copy)
+pub struct Stick {
+    /// New content scrolls into view.
+    pub following: bool = true
+    /// The end is in view now.
+    pub at_end: bool = true
+    /// Content came below while it did not follow. A control "to the last one" can show it.
+    pub unseen: bool = false
+    /// The height of the content after the last event.
+    priv tall: Option<f32> = .None
+    /// How far the end must stay after the next growth.
+    priv away: Option<f32> = .None
+}
+
+/// The list at this moment: the height of its content and of its window, and its scroll.
+@derive(Eq, std.Show, Copy)
+pub struct StickBox { pub content: f32, pub view: f32, pub scroll: f32 }
+
+@derive(Eq, std.Show, Copy)
+pub enum StickEvent {
+    /// The user scrolls to a place, with the wheel, the thumb or a key.
+    Scroll { to: f32 }
+    /// The content or the window has another height, and `b` is the new one with the old scroll.
+    /// `above` is how much of it came above the lines in view, or less than zero if it went away.
+    Grow { above: f32 }
+    /// The next growth is all above the lines in view, but the application does not know how much.
+    Prepend
+    /// The user goes to the end.
+    End
+    /// Stops to follow, as if the user scrolled up.
+    Release
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum StickDone { Nothing, Scroll { to: f32 } }
+
+/// How near to the end still counts as the end.
+priv const STICK_NEAR: f32 = 24.0
+
+pub fn Stick.hear(mut s: Stick, event: StickEvent, b: StickBox) -> StickDone {
+    let end = std.num.max(b.content - b.view, 0.0)
+    let to = match event {
+        .Scroll(to) => {
+            let y = scrolled(to, end)
+            if end - y <= STICK_NEAR { s.following = true } else if y < b.scroll { s.following = false }
+            if s.away is .Some(_) { s.away = .Some(end - y) }
+            y
+        }
+        .Grow(above) => {
+            let tall = s.tall ?? b.content
+            let kept = s.away
+            if b.content != tall { s.away = .None }
+            if kept is .Some(away) && b.content != tall { end - away } else if s.following { end } else {
+                s.unseen = s.unseen || b.content - above > tall
+                b.scroll + above
+            }
+        }
+        .Prepend => {
+            s.away = .Some(std.num.max((s.tall ?? b.content) - b.view, 0.0) - b.scroll)
+            return .Nothing
+        }
+        .End => {
+            s.following = true
+            s.away = .None
+            end
+        }
+        .Release => {
+            s.following = false
+            b.scroll
+        }
+    }
+    let y = scrolled(to, end)
+    s.tall = .Some(b.content)
+    s.at_end = end - y <= STICK_NEAR
+    if s.at_end { s.unseen = false }
+    if y == b.scroll { .Nothing } else { .Scroll(y) }
+}
