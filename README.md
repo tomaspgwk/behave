@@ -117,3 +117,7 @@ blood test --release --timeout=300
 ```
 
 The tests with `model:` in their name examine each order of the events of a behavior, with `verify`.
+
+## License
+
+The parts that come from UI SDK are under the Apache License 2.0 (`LICENSE-APACHE`), and the others under the MIT License (`LICENSE`). `NOTICE` has the details.
