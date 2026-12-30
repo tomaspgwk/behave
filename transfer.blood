@@ -1,0 +1,256 @@
+/// Entries that move between lists: the cards of a board, the files of folders. The order in a list
+/// follows the same rules as in `Arrange`.
+namespace behave
+
+@derive(Eq, std.Show)
+pub struct Transfer {
+    pub held: Option<TransferHold> = .None
+    pub note: Option<TransferNote> = .None
+}
+
+@derive(Eq, std.Show)
+pub struct TransferHold {
+    pub id: u64
+    /// All the ids that move, in the order of the screen. `id` is one of them.
+    pub ids: Vec<u64>
+    /// Where the block is now: the list, and the place among its other entries.
+    pub list: u64 = 0
+    pub to: u64 = 0
+    pub keys: bool = false
+    /// The entry is in the hand. Before that, the press can be a click.
+    pub taken: bool = false
+    /// The entry can have a click, but it cannot move.
+    pub fixed: bool = false
+    /// Where the press was, where the hand is, and where the entry was, in the node of the board.
+    pub at: Spot = Spot {}
+    pub now: Spot = Spot {}
+    pub area: Area = Area {}
+}
+
+/// What a screen reader says, with the list where the entry is.
+@derive(Eq, std.Show, Copy)
+pub struct TransferNote { pub list: u64, pub note: SortNote }
+
+/// Where the lists and their entries are, in the node of the board.
+@derive(Eq, std.Show)
+pub struct TransferPlaces { pub lists: Vec<Area>, pub entries: Vec<Vec<Area>> }
+
+@derive(Eq, std.Show, Copy)
+pub enum TransferEvent {
+    Press { id: u64, at: Spot, fixed: bool }
+    /// Send it again with the same place after a list scrolls.
+    Pull { at: Spot }
+    /// The keyboard takes an entry.
+    Take { id: u64 }
+    /// Left and Right go to the next list that takes the block.
+    Go { key: SortKey }
+    Drop
+    Cancel
+}
+
+@derive(Eq, std.Show)
+pub enum TransferDone {
+    Nothing
+    Click { id: u64 }
+    /// The new lists are `transferred(lists, ids, list, to)`.
+    Move { ids: Vec<u64>, list: u64, to: u64 }
+}
+
+/// Applies an event. `lists` has the ids of each list. `group` has the ids that move with the entry,
+/// for example the selection. `takes` says if a list can have an entry of another one. `place` gives
+/// the areas when the lists have other entries.
+pub fn Transfer.hear(mut s: Transfer, event: TransferEvent, lists: [Vec<u64>], group: [u64], rtl: bool, takes: |u64, u64| -> bool, place: |[Vec<u64>]| -> TransferPlaces) -> TransferDone {
+    match event {
+        .Press { id, at, fixed } => {
+            let .Some(p) = find_in(lists, id) else { return .Nothing }
+            s.held = .Some(TransferHold { id, ids: [id], list: p.0, at, now: at, area: place(lists).entries[p.0][p.1], fixed })
+        }
+        .Pull(at) => {
+            let .Some(seen) = s.held else { return .Nothing }
+            let old = seen.clone()
+            if old.keys || old.fixed || !(old.taken || at.minus(old.at).is_drag()) { return .Nothing }
+            if !old.taken { s.take(old.id, lists, group, takes) }
+            let .Some(h) = s.held else { return .Nothing }
+            s.held = .Some(TransferHold { at: old.at, now: at, area: old.area, ..h.clone() })
+            s.aim(lists, takes, place)
+        }
+        .Take(id) => {
+            if s.held is .Some(_) || find_in(lists, id) is .None { return .Nothing }
+            s.take(id, lists, group, takes)
+            if s.held is .Some(h) { s.held = .Some(TransferHold { keys: true, ..h.clone() }) }
+        }
+        .Go(key) => {
+            let .Some(seen) = s.held else { return .Nothing }
+            let h = seen.clone()
+            if !h.keys { return .Nothing }
+            match key {
+                .Up => { let _ = s.put(h.list, h.to.saturating_sub(1), lists, takes) }
+                .Down => { let _ = s.put(h.list, h.to + 1, lists, takes) }
+                .First => { let _ = s.put(h.list, 0, lists, takes) }
+                .Last => { let _ = s.put(h.list, std.u64.MAX, lists, takes) }
+                .Left | .Right => {
+                    let next = (key is .Right) != rtl
+                    let list = h.list
+                    while if next { list + 1 < lists.len() } else { list > 0 } {
+                        list = if next { list + 1 } else { list - 1 }
+                        if s.put(list, h.to, lists, takes) { break }
+                    }
+                }
+                _ => {}
+            }
+        }
+        .Drop => {
+            let .Some(seen) = s.held else { return .Nothing }
+            let h = seen.clone()
+            s.held = .None
+            if !h.taken { return .Click(h.id) }
+            s.say(.Drop, h, lists)
+            if transferred(lists, h.ids, h.list, h.to) != lists.to_vec() { return .Move { ids: h.ids.clone(), list: h.list, to: h.to } }
+        }
+        .Cancel => {
+            let .Some(seen) = s.held else { return .Nothing }
+            let h = seen.clone()
+            s.held = .None
+            if h.taken { if find_in(lists, h.id) is .Some(p) { s.note = .Some(TransferNote { list: p.0, note: SortNote { step: .Cancel, place: p.1 + 1, total: lists[p.0].len(), count: h.ids.len() } }) } }
+        }
+    }
+    .Nothing
+}
+
+/// The lists to draw: the entries in the hand are where they drop.
+pub fn Transfer.lists(s: Transfer, lists: [Vec<u64>]) -> Vec<Vec<u64>> { if s.held is .Some(h) { if h.taken { transferred(lists, h.ids, h.list, h.to) } else { lists.to_vec() } } else { lists.to_vec() } }
+
+/// True for an entry that the hand or the keyboard moves.
+pub fn Transfer.has(s: Transfer, id: u64) -> bool { if s.held is .Some(h) { h.taken && has_id(h.ids, id) } else { false } }
+
+/// Where to draw a copy of the entry below the pointer, in the node of the board.
+pub fn Transfer.copy_area(s: Transfer) -> Option<Area> { if s.held is .Some(h) { if h.taken && !h.keys { .Some(h.area.moved(h.now.minus(h.at))) } else { .None } } else { .None } }
+
+/// The application changed the lists from `was` to `now` while an entry is in the hand. The entry
+/// stays where the user put it. Without the entry, or in a list that does not take it now, the
+/// movement ends.
+pub fn Transfer.follow(mut s: Transfer, was: [Vec<u64>], now: [Vec<u64>], takes: |u64, u64| -> bool) {
+    let .Some(seen) = s.held else { return }
+    let h = seen.clone()
+    let .Some(from) = find_in(now, h.id) else {
+        s.held = .None
+        return
+    }
+    if !h.taken {
+        s.held = .Some(TransferHold { list: from.0, ..h })
+        return
+    }
+    let ids: Vec<u64> = []
+    for list in now { for id in list { if has_id(h.ids, id) { ids.push(id) } } }
+    let home = if find_in(was, h.id) is .Some(p) { p.0 == h.list && block_place(was[p.0], h.id, h.ids) == h.to } else { false }
+    let (list, to) = if home { (from.0, block_place(now[from.0], h.id, ids)) } else {
+        let shown = transferred(was, h.ids, h.list, h.to)
+        if h.list >= now.len() { (now.len(), 0u64) } else { (h.list, count_of(shown[h.list].view_of()[0..h.to]) { id => has_id(now[h.list], id) }) }
+    }
+    if list >= now.len() || !list_takes(now, list, ids, takes) { s.held = .None } else { s.held = .Some(TransferHold { ids: move ids, list, to, ..h }) }
+}
+
+/// The lists with `ids`, in the order of the screen, as one block at the place `to` of `list`.
+pub fn transferred(lists: [Vec<u64>], ids: [u64], list: u64, to: u64) -> Vec<Vec<u64>> {
+    let block: Vec<u64> = []
+    let out: Vec<Vec<u64>> = []
+    for all in lists {
+        for id in all { if has_id(ids, id) { block.push(id) } }
+        out.push([id for id in all if !has_id(ids, id)])
+    }
+    if list < out.len() {
+        let rest = out[list].clone()
+        for id in block { rest.push(id) }
+        out[list] = arranged(rest, block, to)
+    }
+    out
+}
+
+/// Puts the behavior on the node just closed, which is the board and one stop of `Tab`. `lists` is
+/// what is on the screen, and `hands` has, for each entry, where a press takes it: its area, or the
+/// one of its handle. Space takes the entry `active`, the arrows, Home and End move it, Space or Enter
+/// drops it, and Escape or a lost focus puts it back. `said` is the text of `Transfer.note`. `rest`
+/// gets the events that this does not use.
+pub fn on_transfer<Msg>(mut v: ui.View<Msg>, s: Transfer, lists: [Vec<u64>], hands: [Vec<Area>], active: Option<u64>, can: |u64| -> bool, name: str, said: str, send: |TransferEvent| -> Msg, rest: |move ui.InputEvent| -> ui.Reply<Msg>) {
+    let (held, keys) = if s.held is .Some(h) { (true, h.keys) } else { (false, false) }
+    v.on_input({ move e =>
+        let at = Spot { x: e.x, y: e.y }
+        match e.kind {
+            .Down { button: .Left, .. } => for list in 0..hands.len() { if area_at(hands[list], e.x, e.y) is .Some(i) { return .Send(send(.Press { id: lists[list][i], at, fixed: !can(lists[list][i]) })) } }
+            .Move => if held && !keys { return .Send(send(.Pull(at))) }
+            .Up { .. } => if held && !keys { return .Send(send(.Drop)) }
+            .Cancel | .Blur => if held { return .Send(send(.Cancel)) }
+            .Key { key, .. } => {
+                if held && !keys { return if key is .Escape { .Send(send(.Cancel)) } else { .Take } }
+                if held && key is .Tab { return .Pass }
+                match sort_key(key, e.mods, held) {
+                    .Some(.Take) => if active is .Some(id) { if can(id) { return .Send(send(.Take(id))) } }
+                    .Some(.Drop) => return .Send(send(.Drop))
+                    .Some(.Cancel) => return .Send(send(.Cancel))
+                    .Some(go) => return .Send(send(.Go(go)))
+                    .None => if held { return .Take }
+                }
+            }
+            _ => {}
+        }
+        rest(move e)
+    })
+    v.describe_label(name)
+    v.describe(0, said)
+}
+
+/// Takes an entry and its group. An entry that the list does not take stays where it is.
+priv fn Transfer.take(mut s: Transfer, id: u64, lists: [Vec<u64>], group: [u64], takes: |u64, u64| -> bool) {
+    let .Some(from) = find_in(lists, id) else { return }
+    let ids: Vec<u64> = []
+    for all in lists { for i in all { if i == id || (has_id(group, id) && has_id(group, i) && list_takes(lists, from.0, [i], takes)) { ids.push(i) } } }
+    let h = TransferHold { id, list: from.0, to: block_place(lists[from.0], id, ids), ids: move ids, taken: true }
+    s.say(.Take, h, lists)
+    s.held = .Some(move h)
+}
+
+/// Moves the block. Answers false when the list does not take it, or when it is there now.
+priv fn Transfer.put(mut s: Transfer, list: u64, to: u64, lists: [Vec<u64>], takes: |u64, u64| -> bool) -> bool {
+    let .Some(old) = s.held else { return false }
+    if !list_takes(lists, list, old.ids, takes) { return false }
+    let place = std.num.min(to, count_of(lists[list]) { i => !has_id(old.ids, i) })
+    if list == old.list && place == old.to { return false }
+    let h = TransferHold { list, to: place, ..old.clone() }
+    s.say(.Move, h, lists)
+    s.held = .Some(move h)
+    true
+}
+
+/// Finds the place below the hand: the list that has it, or the nearest one, and then the entries
+/// whose middle is above it.
+priv fn Transfer.aim(mut s: Transfer, lists: [Vec<u64>], takes: |u64, u64| -> bool, place: |[Vec<u64>]| -> TransferPlaces) {
+    let .Some(h) = s.held else { return }
+    let shown = transferred(lists, h.ids, h.list, h.to)
+    let places = place(shown)
+    let best: Option<(u64, f32)> = .None
+    for i in 0..places.lists.len() {
+        let far = far_from(places.lists[i], h.now)
+        let nearer = if best is .Some(b) { far < b.1 } else { true }
+        if nearer { best = .Some((i, far)) }
+    }
+    let .Some(found) = best else { return }
+    let to = 0u64
+    for i in 0..shown[found.0].len() { if !has_id(h.ids, shown[found.0][i]) && places.entries[found.0][i].middle().y < h.now.y { to += 1 } }
+    let _ = s.put(found.0, to, lists, takes)
+}
+
+priv fn Transfer.say(mut s: Transfer, step: SortStep, h: TransferHold, lists: [Vec<u64>]) {
+    let list = transferred(lists, h.ids, h.list, h.to)[h.list].clone()
+    s.note = .Some(TransferNote { list: h.list, note: SortNote { step, place: (index_of(list, h.id) ?? 0) + 1, total: list.len(), count: h.ids.len() } })
+}
+
+/// True when a list has, or can have, each one of the entries.
+priv fn list_takes(lists: [Vec<u64>], list: u64, ids: [u64], takes: |u64, u64| -> bool) -> bool { count_of(ids) { id => !has_id(lists[list], id) && !takes(id, list) } == 0 }
+
+priv fn find_in(lists: [Vec<u64>], id: u64) -> Option<(u64, u64)> {
+    for list in 0..lists.len() { if index_of(lists[list], id) is .Some(i) { return .Some((list, i)) } }
+    .None
+}
+
+/// How far a point is from an area. Zero: it is in it.
+priv fn far_from(a: Area, p: Spot) -> f32 { Spot { x: std.num.max(std.num.max(a.x - p.x, p.x - a.right()), 0.0), y: std.num.max(std.num.max(a.y - p.y, p.y - a.bottom()), 0.0) }.far() }

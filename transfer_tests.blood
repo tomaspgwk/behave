@@ -1,0 +1,244 @@
+namespace behave
+
+/// Cards of 40 points in columns of 100, with 20 between them.
+priv fn columns(lists: [Vec<u64>]) -> TransferPlaces {
+    let entries: Vec<Vec<Area>> = []
+    for list in 0..lists.len() { entries.push([Area { x: list.to_f32() * 120.0, y: i.to_f32() * 50.0, w: 100.0, h: 40.0 } for i in 0..lists[list].len()]) }
+    TransferPlaces { lists: [Area { x: list.to_f32() * 120.0, w: 100.0, h: 300.0 } for list in 0..lists.len()], entries }
+}
+
+priv fn all_take(_id: u64, _list: u64) -> bool { true }
+
+/// The entry 1 cannot be in the list 1.
+priv fn not_one(id: u64, list: u64) -> bool { list != 1 || id != 1 }
+
+priv fn pressed(mut s: Transfer, lists: [Vec<u64>], group: [u64], keys: [SortKey], takes: |u64, u64| -> bool) -> Vec<Vec<u64>> {
+    for key in keys { let _ = s.hear(.Go(key), lists, group, false, takes, columns) }
+    s.lists(lists)
+}
+
+test "the keyboard moves a card in its list and to the next one" {
+    // Arrange
+    let s = Transfer {}
+    let board: Vec<Vec<u64>> = [[1, 2, 3], [4], []]
+    let _ = s.hear(.Take(1), board, [], false, all_take, columns)
+    // Act
+    let down = pressed(mut s, board, [], [.Down], all_take)
+    let right = pressed(mut s, board, [], [.Right], all_take)
+    let note = s.note
+    let done = s.hear(.Drop, board, [], false, all_take, columns)
+    // Assert
+    assert down == [[2, 1, 3], [4], []] && right == [[2, 3], [4, 1], []]
+    assert note == .Some(TransferNote { list: 1, note: SortNote { step: .Move, place: 2, total: 2 } }) && done == TransferDone.Move { ids: [1], list: 1, to: 1 }
+}
+
+test "a list that does not take the card is not a stop, and from right to left the arrows change" {
+    // Arrange
+    let s = Transfer {}
+    let board: Vec<Vec<u64>> = [[1, 2], [4], []]
+    let _ = s.hear(.Take(1), board, [], false, not_one, columns)
+    // Act
+    let far = pressed(mut s, board, [], [.Right], not_one)
+    let _ = s.hear(.Go(.Right), board, [], true, not_one, columns)
+    // Assert
+    assert far == [[2], [4], [1]] && s.lists(board) == board
+}
+
+test "a group of some lists goes as one block below the card that the user took" {
+    // Arrange
+    let s = Transfer {}
+    let board: Vec<Vec<u64>> = [[1, 2, 3], [4, 5], []]
+    let _ = s.hear(.Take(5), board, [1, 5], false, all_take, columns)
+    // Act
+    let taken = s.lists(board)
+    let has = s.has(1) && !s.has(2)
+    let up = pressed(mut s, board, [1, 5], [.Up], all_take)
+    let right = pressed(mut s, board, [1, 5], [.Right], all_take)
+    // Assert
+    assert taken == [[2, 3], [4, 1, 5], []] && has && up == [[2, 3], [1, 5, 4], []] && right == [[2, 3], [4], [1, 5]]
+    assert s.hear(.Drop, board, [1, 5], false, all_take, columns) == TransferDone.Move { ids: [1, 5], list: 2, to: 0 }
+}
+
+test "a card of the group that the list does not take stays, and a list must take all the block" {
+    // Arrange
+    let s = Transfer {}
+    let other = Transfer {}
+    let board: Vec<Vec<u64>> = [[1, 2], [3], []]
+    // Act
+    let _ = s.hear(.Take(3), board, [1, 2, 3], false, not_one, columns)
+    let _ = other.hear(.Take(2), board, [1, 2], false, not_one, columns)
+    let far = pressed(mut other, board, [1, 2], [.Right], not_one)
+    // Assert
+    assert s.lists(board) == [[1], [2, 3], []] && far == [[], [3], [1, 2]]
+}
+
+test "a drag goes to the list below the hand, or to the nearest one" {
+    // Arrange
+    let s = Transfer {}
+    let board: Vec<Vec<u64>> = [[1, 2], [3, 4]]
+    let _ = s.hear(.Press { id: 1, at: Spot { x: 50.0, y: 20.0 }, fixed: false }, board, [], false, all_take, columns)
+    // Act
+    let _ = s.hear(.Pull(Spot { x: 170.0, y: 30.0 }), board, [], false, all_take, columns)
+    let over = s.lists(board)
+    let _ = s.hear(.Pull(Spot { x: 900.0, y: 290.0 }), board, [], false, all_take, columns)
+    let out = s.lists(board)
+    // Assert
+    assert over == [[2], [3, 1, 4]] && out == [[2], [3, 4, 1]] && s.copy_area() == .Some(Area { x: 850.0, y: 270.0, w: 100.0, h: 40.0 })
+}
+
+test "lists that change keep the card where the user put it" {
+    // Arrange
+    let s = Transfer {}
+    let board: Vec<Vec<u64>> = [[1, 2], []]
+    let now: Vec<Vec<u64>> = [[1, 2, 8], [9]]
+    let _ = s.hear(.Take(1), board, [], false, all_take, columns)
+    let still = s.clone()
+    let _ = s.hear(.Go(.Right), board, [], false, all_take, columns)
+    let full = s.clone()
+    let gone = s.clone()
+    // Act
+    s.follow(board, now, all_take)
+    still.follow(board, now, all_take)
+    full.follow(board, now, not_one)
+    gone.follow(board, [[2], []], all_take)
+    // Assert
+    assert s.lists(now) == [[2, 8], [1, 9]] && still.lists(now) == now && full.held is .None && gone.held is .None
+}
+
+test "a cancel says where the card was" {
+    // Arrange
+    let s = Transfer {}
+    let board: Vec<Vec<u64>> = [[1, 2], [3]]
+    let _ = s.hear(.Take(2), board, [], false, all_take, columns)
+    let _ = s.hear(.Go(.Right), board, [], false, all_take, columns)
+    // Act
+    let _ = s.hear(.Cancel, board, [], false, all_take, columns)
+    // Assert
+    assert s.lists(board) == board && s.note == .Some(TransferNote { list: 0, note: SortNote { step: .Cancel, place: 2, total: 2 } })
+}
+
+priv struct Kanban { transfer: Transfer = Transfer {}, board: Vec<Vec<u64>> = [[1, 2], [3], []], active: u64 = 1, clicks: Vec<u64> = [] }
+
+impl ui.App<TransferEvent> for Kanban {
+    fn draw(a: Self, mut v: ui.View<TransferEvent>) {
+        let shown = a.transfer.lists(a.board)
+        v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.col("board", ui.Box { w: .Fixed(360.0), h: .Fixed(300.0) }) { _ => {} }
+            on_transfer(mut v, a.transfer, shown, columns(shown).entries, .Some(a.active), { _ => true }, "Board", "", { e => e }) { move _e => .Pass }
+        }
+    }
+
+    fn on(mut a: Self, e: TransferEvent, mut _cmds: ui.Cmds<TransferEvent>) {
+        match a.transfer.hear(e, a.board.clone(), [], false, all_take, columns) {
+            .Nothing => {}
+            .Click(id) => a.clicks.push(id)
+            .Move { ids, list, to } => a.board = transferred(a.board, ids, list, to)
+        }
+    }
+}
+
+test "the pointer takes a card to another list while its node changes, and drops it one time" {
+    // Arrange
+    let d = hand_stage<Kanban, TransferEvent>(Kanban {})
+    // Act
+    d.down(50.0, 20.0)
+    d.up(50.0, 20.0)
+    d.down(50.0, 20.0)
+    d.pull(120.0, 10.0)
+    d.pull(170.0, 10.0)
+    d.pull(300.0, 10.0)
+    d.up(300.0, 10.0)
+    // Assert
+    assert d.app.clicks == [1] && d.app.board == [[2], [3], [1]] && d.app.transfer.held is .None
+}
+
+test "the keys take the active card, and Escape puts it back" {
+    // Arrange
+    let d = hand_stage<Kanban, TransferEvent>(Kanban {})
+    d.focus(ui.key("root").child("board"))
+    // Act
+    d.key(.Space)
+    d.key(.Right)
+    d.key(.Escape)
+    let back = d.app.board.clone()
+    d.key(.Enter)
+    d.key(.Right)
+    d.key(.Right)
+    d.key(.Enter)
+    // Assert
+    assert back == [[1, 2], [3], []] && d.app.board == [[2], [3], [1]]
+}
+
+// Every order of the hand and of the lists
+
+@derive(Eq, std.Show)
+priv struct BoardWorld { transfer: Transfer, board: Vec<Vec<u64>>, down: bool, turns: u64 }
+
+impl std.Hash for BoardWorld { fn hash(w: Self) -> u64 { shown_hash(w) } }
+
+@derive(Eq, std.Show, Copy)
+priv enum BoardAct { Send { event: TransferEvent }, Remove { id: u64 }, Shift }
+
+priv struct TransferModel { turns: u64 = 5, no_follow: bool = false }
+
+impl verify.Named<BoardAct> for TransferModel { fn action_name(_m: Self, a: BoardAct) -> str { std.text.show(a) } }
+
+impl verify.Model<BoardWorld, BoardAct> for TransferModel {
+    fn init(m: Self, mut out: Vec<BoardWorld>) { out.push(BoardWorld { transfer: Transfer {}, board: [[1, 2], [3], []], down: false, turns: m.turns }) }
+
+    fn actions(_m: Self, w: BoardWorld, mut out: Vec<BoardAct>) {
+        if w.turns == 0 { return }
+        if w.down {
+            for x in [20.0f32, 170.0, 300.0] { out.push(.Send(.Pull(Spot { x, y: 60.0 }))) }
+            out.push(.Send(.Drop))
+        } else { for id in [1u64, 2] { out.push(.Send(.Press { id, at: Spot { x: 50.0, y: 20.0 }, fixed: false })) } }
+        for e in [TransferEvent.Take(3), .Go(.Right), .Go(.Left), .Go(.Down), .Cancel] { out.push(.Send(e)) }
+        for id in [1u64, 3] { out.push(.Remove(id)) }
+        out.push(.Shift)
+    }
+
+    fn step(m: Self, old: BoardWorld, a: BoardAct) -> Option<BoardWorld> {
+        let w = old.clone()
+        w.turns -= 1
+        match a {
+            .Send(e) => {
+                if e is .Press { .. } { w.down = true }
+                if e is .Drop { w.down = false }
+                if w.transfer.hear(e, old.board, [2, 3], false, not_one, columns) is .Move { ids, list, to } { w.board = transferred(old.board, ids, list, to) }
+            }
+            .Remove(id) => w.board = [[i for i in list if i != id] for list in old.board]
+            .Shift => w.board = transferred(old.board, [2], 1, 0)
+        }
+        if !(a is .Send(_)) && !m.no_follow { w.transfer.follow(old.board, w.board, not_one) }
+        .Some(w)
+    }
+
+    fn check(_m: Self, w: BoardWorld, mut out: Vec<verify.FailureId>) {
+        let shown = w.transfer.lists(w.board)
+        for id in 1..4u64 {
+            let (kept, seen) = (0u64, 0u64)
+            for list in w.board { kept += count_of(list) { i => i == id } }
+            for list in shown { seen += count_of(list) { i => i == id } }
+            must(kept <= 1 && seen == kept, "each_entry_is_on_the_screen_one_time", mut out)
+        }
+        must(!has_id(w.board[1], 1) && !has_id(shown[1], 1), "a_list_has_only_what_it_takes", mut out)
+        if w.transfer.held is .Some(h) {
+            must(has_id(h.ids, h.id) && (w.down || h.keys), "the_hand_has_its_entry", mut out)
+            for id in h.ids {
+                let there = false
+                for list in w.board { if has_id(list, id) { there = true } }
+                must(there, "the_entries_of_the_hand_exist", mut out)
+            }
+        }
+    }
+}
+
+test "model: no order of the hand and of the lists loses an entry or fills a list that does not take it" {
+    let space = verify.spec<TransferModel, BoardWorld, BoardAct>(TransferModel {}).explore(.{ name: "transfer", deadlock: false })
+    assert space.states_len() > 1000
+}
+
+test "model: the check finds a movement that does not follow the lists" {
+    let proof = verify.spec<TransferModel, BoardWorld, BoardAct>(TransferModel { no_follow: true, turns: 3 }).try_explore(.{ name: "transfer", deadlock: false }).verdict
+    verify.breaks("the_lists_change_alone", proof, op: .Some("state")).assert_caught()
+}

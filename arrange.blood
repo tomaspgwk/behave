@@ -225,7 +225,7 @@ priv fn Arrange.put(mut s: Arrange, to: u64, order: [u64]) {
 priv fn Arrange.say(mut s: Arrange, step: SortStep, h: ArrangeHold, order: [u64]) { s.note = .Some(SortNote { step, place: (index_of(order, h.id) ?? 0) + 1, total: order.len(), count: h.ids.len() }) }
 
 /// The place among the others of the block that starts where `id` is.
-priv fn block_place(order: [u64], id: u64, ids: [u64]) -> u64 { count_of(order[0..index_of(order, id) ?? 0]) { i => !has_id(ids, i) } }
+fn block_place(order: [u64], id: u64, ids: [u64]) -> u64 { count_of(order[0..index_of(order, id) ?? 0]) { i => !has_id(ids, i) } }
 
 /// Where the entry in the hand goes. It passes another one when its first edge is after the middle of
 /// that one, thus where the hand took it does not matter.
