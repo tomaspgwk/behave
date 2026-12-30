@@ -1,0 +1,157 @@
+namespace behave
+
+fn day(text: str) -> Date { parse_iso_date(text) ?? FIRST_DATE }
+
+priv fn has_day(week: [Date; 7], d: Date) -> bool {
+    for x in week { if x == d { return true } }
+    false
+}
+
+test "a real date reads, and an impossible one does not" {
+    // Arrange
+    let bad = ["2026-02-29", "2026-13-01", "2026-00-10", "2026-1-16", "2026-10-16T00:00", "0000-01-01", "2026-10-00", "2026-04-31", "", "2026-10", "+026-10-16"]
+    // Act
+    let seen = [parse_iso_date(b) is .Some(_) for b in bad]
+    // Assert
+    assert !seen.contains(true) && parse_iso_date("2028-02-29") == .Some(Date { year: 2028, month: 2, day: 29 })
+    assert Date.of(33, 1, 5) == .Some(Date { year: 33, month: 1, day: 5 }) && day("0033-01-05").iso() == "0033-01-05"
+}
+
+test "each month has its days, and February 29 only in a leap year" {
+    // Arrange
+    // Act
+    let seen = [days_in_month(2026, 1), days_in_month(2026, 4), days_in_month(2026, 2), days_in_month(2028, 2), days_in_month(1900, 2), days_in_month(2000, 2), days_in_month(2026, 0), days_in_month(2026, 13)]
+    // Assert
+    assert seen == [31, 30, 28, 29, 28, 29, 0, 0]
+}
+
+test "days go across months and years, in the two directions" {
+    // Arrange
+    // Act
+    let seen = [day("2026-10-31").add_days(1).iso(), day("2026-12-31").add_days(1).iso(), day("2026-03-01").add_days(-1).iso(), day("2026-10-16").add_days(365).iso()]
+    // Assert
+    assert seen == ["2026-11-01", "2027-01-01", "2026-02-28", "2027-10-16"]
+    assert day("2026-03-01").days_to(day("2026-04-01")) == 31 && day("2026-10-20").days_to(day("2026-10-16")) == -4 && day("2000-01-01").days_to(day("2026-10-16")) == 9785
+}
+
+test "a month more keeps the day when the month has it" {
+    // Arrange
+    // Act
+    let seen = [day("2026-01-31").add_months(1).iso(), day("2028-01-31").add_months(1).iso(), day("2026-03-31").add_months(-1).iso(), day("2026-11-16").add_months(2).iso(), day("2026-01-16").add_months(-13).iso(), day("2028-02-29").add_years(1).iso(), day("2026-10-16").add_years(-10).iso()]
+    // Assert
+    assert seen == ["2026-02-28", "2028-02-29", "2026-02-28", "2027-01-16", "2024-12-16", "2029-02-28", "2016-10-16"]
+}
+
+test "the calendar has a first and a last day" {
+    // Arrange
+    // Act
+    let seen = [LAST_DATE.add_days(1), day("9999-06-01").add_years(1), FIRST_DATE.add_days(-1), day("0001-01-16").add_months(-1)]
+    // Assert
+    assert seen == [LAST_DATE, LAST_DATE, FIRST_DATE, FIRST_DATE] && day("9999-11-30").add_months(1).iso() == "9999-12-30"
+}
+
+test "the days of the week count from Sunday" {
+    // Arrange
+    // Act
+    let seen = [day(t).weekday() for t in ["2026-10-16", "2026-10-18", "1970-01-01", "1969-12-31", "0001-01-01"]]
+    // Assert
+    assert seen == [5, 0, 4, 3, 1]
+}
+
+test "a week starts on the day that a language asks" {
+    // Arrange
+    let d = day("2026-10-16")
+    // Act
+    let seen = [d.first_of_week(0).iso(), d.first_of_week(1).iso(), day("2026-10-12").first_of_week(1).iso(), d.first_of_week(6).iso(), d.last_of_week(1).iso(), d.last_of_week(0).iso()]
+    // Assert
+    assert seen == ["2026-10-11", "2026-10-12", "2026-10-12", "2026-10-10", "2026-10-18", "2026-10-17"]
+}
+
+test "a date stays between its limits, and a limit can be absent" {
+    // Arrange
+    let d = day("2026-10-16")
+    // Act
+    let seen = [d.clamp(.Some(day("2026-10-20")), .None).iso(), d.clamp(.None, .Some(day("2026-10-01"))).iso(), d.clamp(.None, .None).iso()]
+    // Assert
+    assert seen == ["2026-10-20", "2026-10-01", "2026-10-16"] && d.last_of_month().iso() == "2026-10-31" && day("2026-02-10").last_of_month().iso() == "2026-02-28"
+}
+
+test "a month shows six weeks, or only the ones that it touches" {
+    // Arrange
+    let october = day("2026-10-16")
+    // Act
+    let six = month_grid(october, 0, true)
+    // Assert
+    assert six.len() == 6 && six[0][0].iso() == "2026-09-27" && six[0][6].iso() == "2026-10-03" && six[5][6].iso() == "2026-11-07"
+    assert month_grid(october, 1, true)[0][0].iso() == "2026-09-28" && month_grid(day("2026-11-01"), 1, true)[0][0].iso() == "2026-10-26"
+    assert month_grid(day("2026-02-01"), 0, false).len() == 4 && month_grid(october, 0, false).len() == 5 && month_grid(day("2026-08-01"), 0, false).len() == 6
+}
+
+test "the day of an instant is the one of its place" {
+    // Arrange
+    let late: i64 = 1792193400
+    // Act
+    let seen = [Date.at_unix(late, 0).iso(), Date.at_unix(late, 540).iso(), Date.at_unix(late, -420).iso(), Date.at_unix(-1, 0).iso()]
+    // Assert
+    assert seen == ["2026-10-16", "2026-10-17", "2026-10-16", "1969-12-31"]
+}
+
+test "a time of the day reads and writes in its ISO form" {
+    // Arrange
+    let bad = ["25:00", "12:60", "12:00:60", "1:00", "12", "12:00:", "12:00:00.", "12:00:00:00", "", "ab:cd"]
+    // Act
+    let seen = [parse_iso_time(b) is .Some(_) for b in bad]
+    // Assert
+    assert !seen.contains(true) && parse_iso_time("16:05") == DayTime.of(16, 5, 0) && parse_iso_time("16:05:09.250") == DayTime.of(16, 5, 9)
+    assert DayTime { hour: 16, minute: 5, second: 9 }.iso(true) == "16:05:09" && DayTime { hour: 7 }.iso(false) == "07:00"
+    assert parse_iso_date_time("2026-10-16T16:05") is .Some(t) && t.iso(false) == "2026-10-16T16:05" && parse_iso_date_time("2026-10-16") is .None
+}
+
+test "each day of the calendar comes after the one before it" {
+    // Arrange
+    let d = day("1899-12-31")
+    let n = d.number()
+    let weekday = d.weekday()
+    let good = true
+    // Act
+    while d.year < 2101 {
+        let next = d.add_days(1)
+        let natural = if d.day < days_in_month(d.year, d.month) { Date { day: d.day + 1, ..d } } else if d.month < 12 { Date { year: d.year, month: d.month + 1, day: 1 } } else { Date { year: d.year + 1, month: 1, day: 1 } }
+        n += 1
+        weekday = (weekday + 1) % 7
+        good = good && next == natural && next.number() == n && next.weekday() == weekday && next > d && next.add_days(-1) == d && parse_iso_date(next.iso()) == .Some(next)
+        d = next
+    }
+    // Assert
+    assert good
+}
+
+test "property: a number of day and its date are the same, in all the calendar" {
+    verify.property(seed: 41, trials: 4000) { mut t =>
+        // Arrange
+        let n = t.int_span(FIRST_DATE.number(), LAST_DATE.number())
+        let more = t.int_span(-40, 40)
+        // Act
+        let d = Date.from_number(n)
+        let moved = d.add_months(more)
+        // Assert
+        let inside = moved != FIRST_DATE && moved != LAST_DATE
+        d.number() == n && Date.of(d.year, d.month, d.day) == .Some(d) && (!inside || (d.months_to(moved) == more && moved.day <= d.day && Date.of(moved.year, moved.month, moved.day) is .Some(_)))
+    }
+}
+
+test "property: a grid has each day of its month one time, and starts its weeks well" {
+    verify.property(seed: 43, trials: 1500) { mut t =>
+        // Arrange
+        let month = Date { year: t.uint_span(2, 9998), month: t.uint_span(1, 12), day: 1 }
+        let start = t.uint_span(0, 6)
+        let six = t.bool()
+        // Act
+        let weeks = month_grid(month, start, six)
+        // Assert
+        let count: u64 = 0
+        let good = weeks[0][0].weekday() == start && has_day(weeks[0], month)
+        for w in weeks { for d in w { if d.same_month(month) { count += 1 } } }
+        good && count == days_in_month(month.year, month.month) && (if six { weeks.len() == 6 } else { has_day(weeks[weeks.len() - 1], month.last_of_month()) })
+    }
+}

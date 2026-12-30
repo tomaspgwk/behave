@@ -1,0 +1,133 @@
+namespace behave
+
+priv const NOW: Date = Date { year: 2026, month: 1, day: 1 }
+priv const DASH: str = "\u{2013}"
+
+priv fn reads(text: str, locale: Locale) -> str { if parse_date(text, locale, NOW) is .Some(d) { d.iso() } else { "none" } }
+
+priv fn time_reads(text: str, locale: Locale) -> str { if parse_time(text, locale) is .Some(t) { t.iso(true) } else { "none" } }
+
+test "a date has the names, the order and the words of its language" {
+    // Arrange
+    let d = day("2026-10-16")
+    // Act
+    let seen = [format_date(d, ENGLISH_US, ENGLISH_US.full), format_date(d, ENGLISH_GB, ENGLISH_GB.full), format_date(d, SPANISH_AR, SPANISH_AR.full), format_date(d, ENGLISH_US, ENGLISH_US.medium), format_date(d, SPANISH_AR, SPANISH_AR.medium), format_date(d, ENGLISH_US, ENGLISH_US.numeric), format_date(d, SPANISH_AR, SPANISH_AR.numeric), format_date(d, SPANISH_AR, SPANISH_AR.month_year), format_date(day("0033-01-05"), ENGLISH_US, "y"), format_date(d, ENGLISH_US, "EEE d")]
+    // Assert
+    assert seen == ["Friday, October 16, 2026", "Friday, 16 October 2026", "viernes, 16 de octubre de 2026", "Oct 16, 2026", "16 oct 2026", "10/16/2026", "16/10/2026", "octubre de 2026", "33", "Fri 16"]
+}
+
+test "a range says one time what its two dates share" {
+    // Arrange
+    let (a, b, c, d) = (day("2026-10-16"), day("2026-10-20"), day("2026-11-02"), day("2027-01-03"))
+    let us = ENGLISH_US.medium
+    // Act
+    let seen = [format_date_range(a, b, ENGLISH_US, us), format_date_range(a, c, ENGLISH_US, us), format_date_range(a, d, ENGLISH_US, us), format_date_range(a, a, ENGLISH_US, us), format_date_range(a, c, ENGLISH_US, ENGLISH_US.month_year), format_date_range(a, b, ENGLISH_US, ENGLISH_US.month_year), format_date_range(a, b, ENGLISH_GB, ENGLISH_GB.medium), format_date_range(a, c, SPANISH_AR, SPANISH_AR.long), format_date_range(a, b, ENGLISH_US, ENGLISH_US.numeric)]
+    // Assert
+    assert seen == ["Oct 16 $DASH 20, 2026", "Oct 16 $DASH Nov 2, 2026", "Oct 16, 2026 $DASH Jan 3, 2027", "Oct 16, 2026", "October $DASH November 2026", "October 2026", "16 $DASH 20 Oct 2026", "16 de octubre $DASH 2 de noviembre de 2026", "10/16/2026 $DASH 10/20/2026"]
+}
+
+test "the names of the days start on the first day of the week" {
+    // Arrange
+    let same = Locale { weekdays_short: ["ala", "alb", "alc", "ald", "ale", "alf", "alg"], ..ENGLISH_US }
+    // Act
+    // Assert
+    assert weekday_names(ENGLISH_US, .Short) == ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] && weekday_names(SPANISH_AR, .Long)[0] == "lunes"
+    assert weekday_names(ENGLISH_US, .Two) == ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"] && weekday_names(SPANISH_AR, .One)[2] == "m"
+    assert weekday_names(SPANISH_AR, .Two) == ["lu", "ma", "mi", "ju", "vi", "sá", "do"] && weekday_names(same, .Two)[0] == "ala"
+}
+
+test "a time has the clock of its language" {
+    // Arrange
+    let t = DayTime { hour: 16, minute: 5, second: 6 }
+    // Act
+    let seen = [format_time(t, ENGLISH_US, false), format_time(t, ENGLISH_GB, true), format_time(t, SPANISH_AR, false), format_time(DayTime {}, ENGLISH_US, false), format_time(DayTime { hour: 12 }, ENGLISH_US, false)]
+    // Assert
+    assert seen == ["4:05 PM", "16:05:06", "4:05 p. m.", "12:00 AM", "12:00 PM"]
+}
+
+test "a written date reads in the order of its language, with any mark" {
+    // Arrange
+    // Act
+    let us = [reads(t, ENGLISH_US) for t in ["10/16/2026", "10.16.2026", "10 16 2026", " 2026-10-16 ", "10162026", "101626", "10/16", "\u{FF11}\u{FF10}/16/2026", "10/16/26", "3/4/70", "3/4/46", "3/4/47"]]
+    let ar = [reads(t, SPANISH_AR) for t in ["16/10/2026", "16-10-2026", "16102026", "16.10.", "2026-10-16"]]
+    // Assert
+    assert us == ["2026-10-16", "2026-10-16", "2026-10-16", "2026-10-16", "2026-10-16", "2026-10-16", "2026-10-16", "2026-10-16", "2026-10-16", "1970-03-04", "2046-03-04", "1947-03-04"]
+    assert ar == ["2026-10-16", "2026-10-16", "2026-10-16", "2026-10-16", "2026-10-16"]
+}
+
+test "a written date can name its month, whole or in part, and its day" {
+    // Arrange
+    // Act
+    let us = [reads(t, ENGLISH_US) for t in ["October 16, 2026", "Oct 16 2026", "octo 16", "OCTOBER 16", "Friday, October 16, 2026", "16 oct 2026", "Fri, Oct 16, 2026"]]
+    let ar = [reads(t, SPANISH_AR) for t in ["16 de octubre de 2026", "16 oct. 2026", "viernes, 16 de octubre de 2026", "16 octubre"]]
+    // Assert
+    for x in us { assert x == "2026-10-16" }
+    for x in ar { assert x == "2026-10-16" }
+    assert reads("16 sep 2026", ENGLISH_GB) == "2026-09-16"
+}
+
+test "a short name that is a month and a day of the week is the one that the date needs" {
+    // Arrange
+    // Act
+    let seen = [reads("3 mar 2026", SPANISH_AR), reads("mar 16 jun 2026", SPANISH_AR), reads("mar, 3 mar 2026", SPANISH_AR)]
+    // Assert
+    assert seen == ["2026-03-03", "2026-06-16", "2026-03-03"]
+}
+
+test "a text that is not a real date gives nothing" {
+    // Arrange
+    let bad = ["", "02/30/2026", "13/13/2026", "Octber 16", "tomorrow", "1/2/3/4", "2026", "ju 4 2026", "Oct Nov 3", "October", "99999999999999999999/1/1", "10/0/2026"]
+    // Act
+    let seen = [reads(b, ENGLISH_US) for b in bad]
+    // Assert
+    for x in seen { assert x == "none" }
+}
+
+test "a written time reads on the two clocks" {
+    // Arrange
+    // Act
+    let good = [time_reads("7:05 PM", ENGLISH_US), time_reads("19:05", ENGLISH_US), time_reads("7:05p.m.", SPANISH_AR), time_reads("7:05 p. m.", SPANISH_AR), time_reads("12:00 am", ENGLISH_GB), time_reads("12:30:15 pm", ENGLISH_US), time_reads("PM 7:05", ENGLISH_US)]
+    let bad = [time_reads("13:00 PM", ENGLISH_US), time_reads("0:30 AM", ENGLISH_US), time_reads("25:00", ENGLISH_US), time_reads("7:5", ENGLISH_US), time_reads("7", ENGLISH_US), time_reads("7:05 xm", ENGLISH_US), time_reads("", ENGLISH_US), time_reads("1 2:30", ENGLISH_US)]
+    // Assert
+    assert good == ["19:05:00", "19:05:00", "19:05:00", "19:05:00", "00:00:00", "12:30:15", "19:05:00"]
+    for x in bad { assert x == "none" }
+}
+
+test "a tag of a system finds its language" {
+    // Arrange
+    // Act
+    let seen = [if locale_of(t) is .Some(l) { l.tag.clone() } else { "none".clone() } for t in ["es-AR", "es_AR.UTF-8", "EN-us", "en_GB@euro", "de-DE", "not a locale!", ""]]
+    // Assert
+    assert seen == ["es-AR", "es-AR", "en-US", "en-GB", "none", "none", "none"]
+}
+
+test "each day of several years reads back from each form that shows it" {
+    // Arrange
+    let good = true
+    for locale in [ENGLISH_US, ENGLISH_GB, SPANISH_AR] {
+        for pattern in [locale.full.clone(), locale.long.clone(), locale.medium.clone(), locale.numeric.clone()] {
+            let d = day("2023-12-25")
+            // Act
+            while d.year < 2029 {
+                good = good && parse_date(format_date(d, locale, pattern), locale, NOW) == .Some(d)
+                d = d.add_days(1)
+            }
+        }
+    }
+    // Assert
+    assert good
+}
+
+test "each minute of the day reads back from the form that shows it" {
+    // Arrange
+    let good = true
+    // Act
+    for locale in [ENGLISH_US, ENGLISH_GB, SPANISH_AR] {
+        for m in 0..1440u64 {
+            let t = DayTime { hour: m / 60, minute: m % 60, second: m % 59 }
+            good = good && parse_time(format_time(t, locale, true), locale) == .Some(t) && parse_iso_time(t.iso(true)) == .Some(t)
+        }
+    }
+    // Assert
+    assert good
+}

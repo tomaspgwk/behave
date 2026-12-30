@@ -1,0 +1,165 @@
+/// Days of the calendar and times of the day, without a time zone.
+namespace behave
+
+/// A day of the Gregorian calendar, from the year 1 to 9999. `Date.of` makes only real ones.
+@derive(Eq, std.Ord, std.Hash, std.Show, Copy)
+pub struct Date { pub year: u64, pub month: u64, pub day: u64 }
+
+@derive(Eq, std.Ord, std.Hash, std.Show, Copy)
+pub struct DayTime { pub hour: u64 = 0, pub minute: u64 = 0, pub second: u64 = 0 }
+
+@derive(Eq, std.Ord, std.Hash, std.Show, Copy)
+pub struct DateTime { pub date: Date, pub time: DayTime = DayTime {} }
+
+pub const FIRST_DATE: Date = Date { year: 1, month: 1, day: 1 }
+pub const LAST_DATE: Date = Date { year: 9999, month: 12, day: 31 }
+
+/// No day when there is no such date, as February 30.
+pub fn Date.of(year: u64, month: u64, day: u64) -> Option<Date> {
+    if year < 1 || year > 9999 || day < 1 || day > days_in_month(year, month) { .None } else { .Some(Date { year, month, day }) }
+}
+
+/// The day of an instant in a place that is `offset_min` minutes after UTC.
+pub fn Date.at_unix(seconds: i64, offset_min: i64) -> Date { Date.from_number(std.i64.div_floor(seconds + offset_min * 60, 86400)) }
+
+/// The days from January 1 of 1970.
+pub fn Date.number(d: Date) -> i64 {
+    let y = d.year.to_i64() - (if d.month <= 2 { 1 } else { 0 })
+    let era = std.i64.div_floor(y, 400)
+    let of_era = y - era * 400
+    let of_year = (153 * ((d.month.to_i64() + 9) % 12) + 2) / 5 + d.day.to_i64() - 1
+    era * 146097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719468
+}
+
+/// The day with a number, or the first or the last one when it is out of the calendar.
+pub fn Date.from_number(number: i64) -> Date {
+    if number <= FIRST_DATE.number() { return FIRST_DATE }
+    if number >= LAST_DATE.number() { return LAST_DATE }
+    let n = number + 719468
+    let era = n / 146097
+    let of_era = n - era * 146097
+    let y = (of_era - of_era / 1460 + of_era / 36524 - of_era / 146096) / 365
+    let of_year = of_era - (365 * y + y / 4 - y / 100)
+    let m = (5 * of_year + 2) / 153
+    let month = if m < 10 { m + 3 } else { m - 9 }
+    let year = y + era * 400 + (if month <= 2 { 1 } else { 0 })
+    Date { year: year.to_u64(), month: month.to_u64(), day: (of_year - (153 * m + 2) / 5 + 1).to_u64() }
+}
+
+/// Zero for a month that does not exist.
+pub fn days_in_month(year: u64, month: u64) -> u64 {
+    match month {
+        2 => if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) { 29 } else { 28 }
+        4 | 6 | 9 | 11 => 30
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31
+        _ => 0
+    }
+}
+
+pub fn Date.add_days(d: Date, days: i64) -> Date { Date.from_number(d.number() + days) }
+
+/// Keeps the day when the month has it: January 31 and a month is the last day of February.
+pub fn Date.add_months(d: Date, months: i64) -> Date {
+    let at = d.year.to_i64() * 12 + d.month.to_i64() - 1 + months
+    if at < 12 { return FIRST_DATE }
+    if at >= 120000 { return LAST_DATE }
+    let (year, month) = ((at / 12).to_u64(), (at % 12 + 1).to_u64())
+    Date { year, month, day: std.num.min(d.day, days_in_month(year, month)) }
+}
+
+pub fn Date.add_years(d: Date, years: i64) -> Date { d.add_months(years * 12) }
+
+/// More than zero when `to` is later.
+pub fn Date.days_to(d: Date, to: Date) -> i64 { to.number() - d.number() }
+
+/// More than zero when `to` is in a later month.
+pub fn Date.months_to(d: Date, to: Date) -> i64 { (to.year.to_i64() - d.year.to_i64()) * 12 + to.month.to_i64() - d.month.to_i64() }
+
+/// From 0 for Sunday to 6.
+pub fn Date.weekday(d: Date) -> u64 { std.i64.rem_floor(d.number() + 4, 7).to_u64() }
+
+/// The first day of its week, for weeks that start on `week_start`.
+pub fn Date.first_of_week(d: Date, week_start: u64) -> Date { d.add_days(-((d.weekday() + 7 - week_start % 7) % 7).to_i64()) }
+
+pub fn Date.last_of_week(d: Date, week_start: u64) -> Date { d.add_days(((week_start % 7 + 13 - d.weekday()) % 7).to_i64()) }
+
+pub fn Date.first_of_month(d: Date) -> Date { Date { day: 1, ..d } }
+
+pub fn Date.last_of_month(d: Date) -> Date { Date { day: days_in_month(d.year, d.month), ..d } }
+
+pub fn Date.same_month(d: Date, other: Date) -> bool { d.year == other.year && d.month == other.month }
+
+/// The minimum wins when the limits are not in order.
+pub fn Date.clamp(d: Date, min: Option<Date>, max: Option<Date>) -> Date {
+    if min is .Some(m) && d < m { return m }
+    if max is .Some(m) && d > m { return m }
+    d
+}
+
+/// The weeks of a month, with the days around it. `six` keeps the same height for each month.
+pub fn month_grid(month: Date, week_start: u64, six: bool) -> Vec<[Date; 7]> {
+    let start = month.first_of_month()
+    let first = start.number() - ((start.weekday() + 7 - week_start % 7) % 7).to_i64()
+    let weeks = if six { 6 } else { (month.last_of_month().number() - first) / 7 + 1 }
+    let out: Vec<[Date; 7]> = []
+    for w in 0..weeks {
+        let week = [start; 7]
+        for i in 0..7u64 { week[i] = Date.from_number(first + w * 7 + i.to_i64()) }
+        out.push(week)
+    }
+    out
+}
+
+/// "2026-10-16".
+pub fn Date.iso(d: Date) -> str { "${padded(d.year, 4)}-${padded(d.month, 2)}-${padded(d.day, 2)}" }
+
+pub fn parse_iso_date(text: str) -> Option<Date> {
+    let p = text.split("-")
+    if p.len() != 3 { return .None }
+    Date.of(digits(p[0], 4)?, digits(p[1], 2)?, digits(p[2], 2)?)
+}
+
+pub fn DayTime.of(hour: u64, minute: u64, second: u64) -> Option<DayTime> {
+    if hour > 23 || minute > 59 || second > 59 { .None } else { .Some(DayTime { hour, minute, second }) }
+}
+
+/// "16:05", or "16:05:09" with `seconds`.
+pub fn DayTime.iso(t: DayTime, seconds: bool) -> str {
+    let out = "${padded(t.hour, 2)}:${padded(t.minute, 2)}"
+    if seconds { out.push(":${padded(t.second, 2)}") }
+    out
+}
+
+/// "16:05" or "16:05:09". A part of a second is good, and is lost.
+pub fn parse_iso_time(text: str) -> Option<DayTime> {
+    let p = text.split(":")
+    if p.len() < 2 || p.len() > 3 { return .None }
+    let second: u64 = 0
+    if p.len() == 3 {
+        let s = p[2].split(".")
+        if s.len() > 2 || (s.len() == 2 && !all_digits(s[1])) { return .None }
+        second = digits(s[0], 2)?
+    }
+    DayTime.of(digits(p[0], 2)?, digits(p[1], 2)?, second)
+}
+
+pub fn DateTime.iso(t: DateTime, seconds: bool) -> str { "${t.date.iso()}T${t.time.iso(seconds)}" }
+
+pub fn parse_iso_date_time(text: str) -> Option<DateTime> {
+    let p = text.split("T")
+    if p.len() != 2 { return .None }
+    .Some(DateTime { date: parse_iso_date(p[0])?, time: parse_iso_time(p[1])? })
+}
+
+fn padded(n: u64, width: u64) -> str {
+    let text = "$n"
+    if text.len() < width { "${std.text.repeat("0", width - text.len())}$text" } else { text }
+}
+
+/// A number with an exact count of ASCII digits.
+priv fn digits(text: str, count: u64) -> Option<u64> {
+    if text.len() != count || !all_digits(text) { return .None }
+    .Some(std.num.parse_u64(text) ?? 0)
+}
+
+priv fn all_digits(text: str) -> bool { text.len() > 0 && std.text.skip_bytes(text, 0, |b| b >= '0' && b <= '9') == text.len() }
