@@ -1,0 +1,514 @@
+namespace behave
+
+/// A select with its value. The second entry is off.
+struct Fruits { s: Select = Select {}, l: ListSource, value: Vec<u64> = [], rule: SelectRule = SelectRule {}, last: SelectDone = SelectDone {}, layers: Layers = Layers {}, now_ms: u64 = 0, picks: u64 = 0 }
+
+priv fn fruits(rule: SelectRule, move value: Vec<u64>) -> Fruits {
+    Fruits { l: ListSource { entries: [Entry { text: "Apple" }, Entry { text: "Avocado", off: true }, Entry { text: "Banana" }, Entry { text: "Blueberry" }] }, value: move value, rule }
+}
+
+fn Fruits.does(mut f: Fruits, event: SelectEvent) {
+    f.last = f.s.hear(event, f.l, f.value, f.rule, f.now_ms)
+    if f.last.value is .Some(v) {
+        f.value = v.clone()
+        f.picks += 1
+    }
+}
+
+fn Fruits.all(mut f: Fruits, events: [SelectEvent]) { for e in events { f.does(e.clone()) } }
+
+priv fn select_go(step: RovingStep) -> SelectEvent { .List(.Go { step, mods: ui.Mods {} }) }
+priv fn select_enter() -> SelectEvent { .List(.Enter(ui.Mods {})) }
+priv fn select_press(at: u64) -> SelectEvent { .List(.Press { at, mods: ui.Mods {} }) }
+
+test "an arrow opens the list on the selected entry, and Home and End on the ends" {
+    // Arrange
+    let (none, some, off) = (fruits(SelectRule {}, []), fruits(SelectRule {}, [2]), fruits(SelectRule {}, [1]))
+    // Act
+    none.does(.Open(.Selected))
+    some.does(.Open(.Selected))
+    off.does(.Open(.Selected))
+    let last = fruits(SelectRule {}, [2])
+    last.does(.Open(.Last))
+    let first = fruits(SelectRule {}, [2])
+    first.does(.Open(.First))
+    // Assert
+    assert [none.s.nav.at, some.s.nav.at, off.s.nav.at, last.s.nav.at, first.s.nav.at] == [.Some(0u64), .Some(2u64), .Some(0u64), .Some(3u64), .Some(0u64)]
+    assert some.last.popup == .Opened(true) && some.last.show == .Some(2) && some.s.popup.by is .Key
+}
+
+test "Enter selects the entry, closes the list and gives the focus back" {
+    // Arrange
+    let f = fruits(SelectRule {}, [])
+    // Act
+    f.all([.Toggle, select_go(.Next), select_enter()])
+    // Assert
+    assert f.value == [2u64] && f.last.popup == .Closed { why: .Button, focus: true } && f.last.focus && f.s.nav.at is .None
+}
+
+test "the entry that is already selected closes the list without a new value" {
+    // Arrange
+    let f = fruits(SelectRule {}, [2])
+    // Act
+    f.all([.Toggle, select_enter()])
+    // Assert
+    assert f.picks == 0 && !f.s.popup.open
+}
+
+test "the Escape and the Tab close without a new value, and the Page keys go to the ends" {
+    // Arrange
+    let f = fruits(SelectRule {}, [])
+    f.all([.Toggle, select_go(.PageNext)])
+    let end = f.s.nav.at
+    // Act
+    f.does(.Close(.Escape))
+    let escape = f.last.focus
+    f.all([.Toggle, .Close(.FocusOut)])
+    // Assert
+    assert end == .Some(3) && escape && f.last.popup == .Closed { why: .FocusOut, focus: true } && f.value.is_empty()
+}
+
+test "Option with Up selects one value and closes, and with many values it only closes" {
+    // Arrange
+    let (one, many) = (fruits(SelectRule {}, []), fruits(SelectRule { many: true }, []))
+    // Act
+    one.all([.Toggle, .Accept])
+    many.all([.Toggle, .Accept])
+    // Assert
+    assert one.value == [0u64] && many.value.is_empty() && !one.s.popup.open && !many.s.popup.open
+}
+
+test "with many values an entry goes in and out, and the list stays open" {
+    // Arrange
+    let f = fruits(SelectRule { many: true }, [])
+    // Act
+    f.all([.Toggle, select_press(2), select_press(0), select_press(2), select_press(1)])
+    // Assert
+    assert f.value == [0u64] && f.s.popup.open && f.picks == 3
+}
+
+test "the letters on the closed control select an entry, and a space goes on with the search" {
+    // Arrange
+    let f = fruits(SelectRule {}, [])
+    // Act
+    f.does(.Type("b"))
+    let first = f.value.clone()
+    f.does(.Type("l"))
+    let second = f.value.clone()
+    f.does(.Space)
+    let search = f.s.popup.open
+    f.now_ms = 1000
+    f.all([.Close(.Escape), .Space])
+    // Assert
+    assert first == [2u64] && second == [3u64] && search && f.s.popup.open && f.s.nav.at == .Some(3)
+}
+
+test "a space in the text of an entry is a letter of the search on the closed control" {
+    // Arrange
+    let f = fruits(SelectRule {}, [])
+    f.l = list_source(["Red", "Red wine"])
+    // Act
+    for t in ["r", "e", "d"] { f.does(.Type(t.clone())) }
+    f.does(.Space)
+    // Assert
+    assert f.value == [1u64] && !f.s.popup.open
+}
+
+test "the letters do not select with many values or in a control that is only to read" {
+    // Arrange
+    let (many, read) = (fruits(SelectRule { many: true }, []), fruits(SelectRule { read_only: true }, []))
+    // Act
+    many.does(.Type("b"))
+    read.does(.Type("b"))
+    // Assert
+    assert many.value.is_empty() && read.value.is_empty()
+}
+
+test "a control that is only to read opens and keeps its value, and one that is off does not open" {
+    // Arrange
+    let (read, off) = (fruits(SelectRule { read_only: true }, [0]), fruits(SelectRule { off: true }, [0]))
+    // Act
+    read.all([.Toggle, select_go(.Next), select_enter(), .Clear])
+    off.all([.Toggle, .Clear])
+    // Assert
+    assert read.value == [0u64] && read.s.popup.open && read.s.nav.at == .Some(2) && off.value == [0u64] && !off.s.popup.open
+}
+
+test "a press that is short selects nothing, and one that goes to an entry selects it" {
+    // Arrange
+    let at = Spot { x: 10.0, y: 10.0 }
+    let (short, far, long) = (fruits(SelectRule {}, []), fruits(SelectRule {}, []), fruits(SelectRule {}, []))
+    let down = SelectEvent.Down { spot: at, area: Area { w: 100.0, h: 20.0 } }
+    // Act
+    short.all([down.clone(), .Up { spot: Spot { x: 11.0, y: 11.0 }, at: .Some(2), inside: false }])
+    far.all([down.clone(), .Drag(.Some(3)), .Up { spot: Spot { x: 10.0, y: 60.0 }, at: .Some(3), inside: false }])
+    long.does(down)
+    long.now_ms = 200
+    long.does(.Up { spot: at, at: .Some(2), inside: false })
+    // Assert
+    assert short.value.is_empty() && short.s.popup.open && short.s.popup.control.w == 100.0
+    assert far.value == [3u64] && !far.s.popup.open && long.value == [2u64]
+}
+
+test "a press on the open control closes the list, and its end selects nothing" {
+    // Arrange
+    let f = fruits(SelectRule {}, [])
+    let down = SelectEvent.Down { spot: Spot {}, area: Area {} }
+    // Act
+    f.all([down.clone(), .Up { spot: Spot {}, at: .None, inside: true }, down, .Up { spot: Spot { x: 50.0, y: 50.0 }, at: .Some(2), inside: false }])
+    // Assert
+    assert !f.s.popup.open && f.value.is_empty()
+}
+
+test "a search gives the highlight to the first match, and the text goes away when the list closes" {
+    // Arrange
+    let f = fruits(SelectRule { search: true }, [0])
+    f.all([.Toggle, .Write("b")])
+    let (first, shown) = (f.s.nav.at, f.s.shown(f.l, f.rule))
+    // Act
+    f.all([select_go(.Next), select_enter()])
+    let leaving = (f.s.looks_for(), f.s.shown(f.l, f.rule))
+    let query = f.last.query.clone()
+    f.does(.Toggle)
+    // Assert
+    assert first == .Some(2) && shown == [2u64, 3u64] && f.value == [3u64]
+    assert leaving == ("b", [2u64, 3u64]) && query == .Some("") && f.s.looks_for() == "" && f.s.nav.at == .Some(3)
+}
+
+test "a letter in the search field never jumps to an entry" {
+    // Arrange
+    let f = fruits(SelectRule { search: true }, [])
+    // Act
+    f.all([.Toggle, .List(.Type("b"))])
+    // Assert
+    assert f.s.nav.at == .Some(0)
+}
+
+test "the results of a server give the highlight to the first, unless the user moved it" {
+    // Arrange
+    let rule = SelectRule { search: true, filter: .None }
+    let (f, moved, empty) = (fruits(rule, []), fruits(rule, []), fruits(rule, []))
+    f.all([.Toggle, .Write("b")])
+    moved.all([.Toggle, .Write("b"), select_go(.Next)])
+    empty.all([.Toggle, .Write("zz")])
+    empty.l.entries = []
+    empty.does(.Refresh)
+    let nothing = empty.s.nav.at
+    // Act
+    for l in ["Bread", "Butter", "Beer"] { empty.l.entries.push(Entry { text: l.clone() }) }
+    f.l.entries[0].off = true
+    f.does(.Refresh)
+    moved.l.entries[0].off = true
+    moved.does(.Refresh)
+    empty.does(.Refresh)
+    // Assert
+    assert f.s.nav.at == .Some(2) && moved.s.nav.at == .Some(2) && nothing is .None && empty.s.nav.at == .Some(0)
+    moved.l.entries.push(Entry { text: "Beet" })
+    moved.all([select_go(.Last), .Refresh])
+    assert moved.s.nav.at == .Some(4)
+}
+
+test "the recent entries show until the user writes" {
+    // Arrange
+    let f = fruits(SelectRule { search: true }, [])
+    f.l.first = .Some([3, 0])
+    f.does(.Toggle)
+    let recent = (f.s.shown(f.l, f.rule), f.s.nav.at)
+    // Act
+    f.does(.Write("an"))
+    // Assert
+    assert recent == ([3u64, 0u64], .Some(3u64)) && f.s.shown(f.l, f.rule) == [2u64]
+}
+
+test "the line that selects all takes what the search shows, and keeps the others" {
+    // Arrange
+    let f = fruits(SelectRule { many: true, search: true, all: true }, [0])
+    f.all([.Toggle, .Write("b"), select_go(.Back)])
+    let line = (f.s.nav.at, f.s.all(f.l, f.value, f.rule))
+    // Act
+    f.does(select_enter())
+    let all = (f.value.clone(), f.s.all(f.l, f.value, f.rule).all)
+    f.does(select_enter())
+    // Assert
+    assert line == (.Some(f.l.all_line()), SelectionAll { all: false, some: false, off: false })
+    assert all == ([0u64, 2u64, 3u64], true) && f.value == [0u64] && f.s.popup.open
+}
+
+test "the highlight stays on the line that selects all when more entries come" {
+    // Arrange
+    let f = fruits(SelectRule { many: true, all: true }, [])
+    f.all([.Toggle, select_go(.Back)])
+    // Act
+    f.l.entries.push(Entry { text: "Cherry" })
+    f.does(.Refresh)
+    // Assert
+    assert f.s.nav.at == .Some(f.l.all_line())
+}
+
+test "the button that takes out the value gives the focus to the control" {
+    // Arrange
+    let (f, none) = (fruits(SelectRule {}, [2]), fruits(SelectRule {}, []))
+    // Act
+    f.does(.Clear)
+    none.does(.Clear)
+    // Assert
+    assert f.value.is_empty() && f.last.focus && none.picks == 0
+}
+
+test "a list that cannot close refuses the Escape, and an entry closes it" {
+    // Arrange
+    let f = fruits(SelectRule { closable: false }, [])
+    // Act
+    f.all([.Toggle, .Close(.Escape)])
+    let refused = f.last.popup
+    f.does(select_enter())
+    // Assert
+    assert refused == .Refused(.Escape) && !f.s.popup.open && f.value == [0u64]
+}
+
+test "the highlight follows the entries that go to another place" {
+    // Arrange
+    let f = fruits(SelectRule {}, [])
+    f.all([.Toggle, select_go(.Last)])
+    // Act
+    f.s.relist { i => if i == 0 { .None } else { .Some(i - 1) } }
+    // Assert
+    assert f.s.nav.at == .Some(2)
+}
+
+test "the selected entry goes over the control only when there is space" {
+    // Arrange
+    let view = Area { w: 400.0, h: 300.0 }
+    // Act
+    let (fits, high) = (place_over(Area { x: 20.0, y: 100.0, w: 90.0, h: 20.0 }, 90.0, 120.0, 50.0, view), place_over(Area { y: 10.0, w: 90.0, h: 20.0 }, 90.0, 120.0, 50.0, view))
+    // Assert
+    assert fits == .Some(Area { x: 20.0, y: 60.0, w: 90.0, h: 120.0 }) && high is .None
+}
+
+test "an arrow of a long list moves it while the pointer is on it, until the end" {
+    // Arrange
+    let a = SelectArrow {}
+    // Act
+    let steps = [a.hear(true, 100.0, 0), a.hear(true, 92.0, 40), a.hear(true, 5.0, 100), a.hear(true, 0.0, 116)]
+    // Assert
+    assert steps == [8.0f32, 20.0f32, 5.0f32, 0.0f32] && a.wakes_at() is .None
+}
+
+// Every order of the events of a select
+
+@derive(Eq, std.Show)
+priv struct Bowl { s: Select = Select {}, value: Vec<u64> = [], server: bool = false, moves: u64, wrong: str = "" }
+
+impl std.Hash for Bowl { fn hash(b: Self) -> u64 { "$b".hash() } }
+
+@derive(Eq, std.Show, Copy)
+priv enum BowlAct { Toggle, Next, Enter, Point { at: u64 }, Letter, Write { short: bool }, Escape, Server }
+
+/// `keep_query` leaves the text of the search after the list closes.
+priv struct BowlModel { rule: SelectRule, keep_query: bool = false }
+
+impl verify.Named<BowlAct> for BowlModel {
+    fn action_name(_m: Self, a: BowlAct) -> str { match a { .Toggle => "toggle", .Next => "next", .Enter => "enter", .Point(_) => "point", .Letter => "letter", .Write(_) => "write", .Escape => "escape", .Server => "server" } }
+}
+
+priv fn bowl_source(server: bool) -> ListSource {
+    let l = ListSource { entries: [Entry { text: "a" }, Entry { text: "ab", off: true }, Entry { text: "b" }] }
+    if server { l.entries = [Entry { text: "a", off: true }, Entry { text: "ab" }] }
+    l
+}
+
+impl verify.Model<Bowl, BowlAct> for BowlModel {
+    fn init(_m: Self, mut out: Vec<Bowl>) { out.push(Bowl { moves: 6 }) }
+
+    fn actions(m: Self, s: Bowl, mut out: Vec<BowlAct>) {
+        if s.moves == 0 { return }
+        out.push(.Toggle)
+        out.push(.Server)
+        if !s.s.popup.open {
+            out.push(.Letter)
+            return
+        }
+        for a in [BowlAct.Next, .Enter, .Escape] { out.push(a) }
+        for at in s.s.shown(bowl_source(s.server), m.rule) { out.push(.Point(at)) }
+        if m.rule.search { for short in [true, false] { out.push(.Write(short)) } }
+    }
+
+    fn step(m: Self, old: Bowl, act: BowlAct) -> Option<Bowl> {
+        let s = Bowl { moves: old.moves - 1, wrong: "", ..old.clone() }
+        if act is .Server {
+            s.server = !s.server
+            if s.server { s.s.relist { i => if i == 2 { .None } else { .Some(i) } } }
+        }
+        let l = bowl_source(s.server)
+        s.value = [i for i in s.value if i < l.entries.len()]
+        let event: SelectEvent = match act {
+            .Toggle => .Toggle
+            .Next => select_go(.Next)
+            .Enter => select_enter()
+            .Point(at) => .List(.Point(.Some(at)))
+            .Letter => .Type("a")
+            .Write(short) => .Write(if short { "a" } else { "ab" })
+            .Escape => .Close(.Escape)
+            .Server => .Refresh
+        }
+        let query = s.s.query.clone()
+        let done = s.s.hear(event, l, s.value, m.rule, 0)
+        if m.keep_query && !s.s.popup.open { s.s.query = move query }
+        if done.value is .Some(v) { s.value = v.clone() }
+        if act is .Enter && old.s.nav.at is .None && done.value is .Some(_) { s.wrong = "only_the_highlight_is_used" }
+        if done.value is .Some(v) { for i in v { if l.entries[i].off && !old.value.contains(i) { s.wrong = "an_entry_that_is_off_is_not_selected" } } }
+        if act is .Escape && done.value is .Some(_) { s.wrong = "the_escape_selects_nothing" }
+        if (done.popup is .Closed { .. }) != (old.s.popup.open && !s.s.popup.open) { s.wrong = "the_answer_says_each_change" }
+        .Some(s)
+    }
+
+    fn check(m: Self, s: Bowl, mut out: Vec<verify.FailureId>) {
+        if !s.wrong.is_empty() { out.push(verify.FailureId.invariant("state", .Custom(s.wrong.clone()))) }
+        let l = bowl_source(s.server)
+        if !s.s.popup.open && (s.s.nav.at is .Some(_) || s.s.query != "") { out.push(verify.FailureId.invariant("state", .Custom("a_closed_list_has_nothing"))) }
+        if s.s.nav.at is .Some(at) { if !s.s.shown(l, m.rule).contains(at) { out.push(verify.FailureId.invariant("state", .Custom("the_highlight_is_on_a_line_that_shows"))) } }
+        if !m.rule.many && s.value.len() > 1 { out.push(verify.FailureId.invariant("state", .Custom("one_value"))) }
+    }
+}
+
+test "model: a select with a search has no highlight out of its list, and no text when it is closed" {
+    let spec = verify.spec<BowlModel, Bowl, BowlAct>(BowlModel { rule: SelectRule { search: true } })
+    let space = spec.explore(.{ name: "select", deadlock: false })
+    assert space.states_len() > 300
+}
+
+test "model: a select with many values and the line that selects all" {
+    let spec = verify.spec<BowlModel, Bowl, BowlAct>(BowlModel { rule: SelectRule { many: true, all: true } })
+    let space = spec.explore(.{ name: "select", deadlock: false })
+    assert space.states_len() > 300
+}
+
+test "model: the check finds a search that stays after a select closes" {
+    let broken = verify.spec<BowlModel, Bowl, BowlAct>(BowlModel { rule: SelectRule { search: true }, keep_query: true })
+    let proof = broken.try_explore(.{ name: "select", deadlock: false }).verdict
+    verify.breaks("the_query_stays", proof, op: .Some("state")).assert_caught()
+}
+
+// The select in a window
+
+@derive(Eq)
+priv enum FruitsMsg { Hear(SelectEvent), Layer(LayersEvent), Other }
+
+priv const FRUITS_LIST: Area = Area { x: 0.0, y: 60.0, w: 100.0, h: 120.0 }
+
+fn fruits_at(shown: [u64], y: f32, top: f32) -> Option<u64> {
+    let i = ((y - top) / 20.0).to_i64()
+    if y < top || i.to_u64() >= shown.len() { .None } else { .Some(shown[i.to_u64()]) }
+}
+
+impl ui.App<FruitsMsg> for Fruits {
+    fn draw(f: Self, mut v: ui.View<FruitsMsg>) {
+        let shown = f.s.shown(f.l, f.rule)
+        let top: f32 = if f.rule.search { 30.0 } else { 0.0 }
+        v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.col("page", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+                v.row("control", ui.Box { w: .Fixed(100.0), h: .Fixed(30.0) }) { mut v => v.label("Fruit") }
+                on_select(mut v, f.s, f.rule, FRUITS_LIST, { (_x: f32, y: f32) -> Option<u64> => fruits_at(shown, y, top) }) { move e => .Hear(move e) }
+                v.button_box("other", "Other", .Fixed(100.0), .Fixed(20.0), ui.StyleId.none(), .Other)
+            }
+            if f.s.popup.open {
+                on_layer(mut v, "layer", f.layers, "fruit", ui.Style {}, { e => .Layer(e) }) { mut v =>
+                    float_at(mut v, "place", FRUITS_LIST) { mut v =>
+                        v.col("panel", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+                            if f.rule.search {
+                                v.field("search", "Search", f.s.looks_for(), ui.FieldSpec { h: .Fixed(30.0) }) { move t => .Hear(.Write(move t)) }
+                                on_select_field(mut v, f.rule) { move e => .Hear(move e) }
+                            }
+                            v.col("list", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+                                for i in shown {
+                                    v.row_ix(i, ui.Box { h: .Fixed(20.0) }) { mut v => v.rect("mark", ui.Box { w: .Fixed(5.0), h: .Fixed(5.0) }) }
+                                }
+                            }
+                            on_select_list(mut v, f.s, f.rule, { (_x: f32, y: f32) -> Option<u64> => fruits_at(shown, y, 0.0) }) { move e => .Hear(move e) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    fn on(mut f: Self, msg: FruitsMsg, mut cmds: ui.Cmds<FruitsMsg>) {
+        match msg {
+            .Hear(e) => f.does(e.clone())
+            .Layer(e) => {
+                let done = f.layers.hear(e)
+                if !done.close.is_empty() { f.does(.Close(if e is .Escape { .Escape } else { .PressOut })) }
+            }
+            .Other => {}
+        }
+        let place = ui.key("root").child("layer").child("place").child("at").child("panel")
+        match f.last.popup {
+            .Opened(_) => {
+                f.layers.push(Layer { area: FRUITS_LIST, ..PopupKind.List.layer("fruit", "") })
+                cmds.focus(if f.rule.search { place.child("search") } else { place.child("list") })
+            }
+            .Closed { .. } => {
+                let _ = f.layers.close("fruit", false)
+                f.layers.gone("fruit")
+            }
+            _ => {}
+        }
+        if f.last.focus { cmds.focus(ui.key("root").child("page").child("control")) }
+        f.last = SelectDone {}
+    }
+}
+
+priv fn fruits_control() -> ui.Id { ui.key("root").child("page").child("control") }
+priv fn fruits_list() -> ui.Id { ui.key("root").child("layer").child("place").child("at").child("panel").child("list") }
+
+test "in a window the keys open a select, select an entry and give the focus back" {
+    // Arrange
+    let t = stage_of<Fruits, FruitsMsg>(fruits(SelectRule {}, []))
+    // Act
+    t.keys([.Tab, .Down])
+    let open = (t.app.s.popup.open, t.scene.focused() == fruits_list())
+    t.keys([.Down, .Enter])
+    let picked = (t.app.value.clone(), t.scene.focused() == fruits_control())
+    t.put(.Commit { text: "a" })
+    t.keys([.Enter, .Escape])
+    // Assert
+    assert open == (true, true) && picked == ([2u64], true) && t.app.value == [0u64] && !t.app.s.popup.open && t.scene.focused() == fruits_control()
+}
+
+test "in a window a click opens a select and another one selects" {
+    // Arrange
+    let t = stage_of<Fruits, FruitsMsg>(fruits(SelectRule {}, []))
+    // Act
+    t.click(fruits_control(), 10.0, 10.0)
+    let open = t.app.s.popup.open
+    t.click(fruits_list(), 10.0, 50.0)
+    let picked = t.app.value.clone()
+    t.click(fruits_control(), 10.0, 10.0)
+    t.click(fruits_list(), 10.0, 30.0)
+    let off = t.app.s.popup.open
+    t.put(.Move { x: 300.0, y: 300.0 })
+    t.put(.Down { x: 300.0, y: 300.0 })
+    t.put(.Up { x: 300.0, y: 300.0 })
+    // Assert
+    assert open && picked == [2u64] && off && !t.app.s.popup.open && t.app.value == [2u64]
+}
+
+test "in a window one movement of the hand opens a select and selects an entry" {
+    // Arrange
+    let t = stage_of<Fruits, FruitsMsg>(fruits(SelectRule {}, []))
+    // Act
+    t.pull(fruits_control(), 10.0, 10.0, 10.0, 130.0)
+    // Assert
+    assert t.app.value == [3u64] && !t.app.s.popup.open
+}
+
+test "in a window the search field of a select has the focus and the arrows move the highlight" {
+    // Arrange
+    let t = stage_of<Fruits, FruitsMsg>(fruits(SelectRule { search: true }, []))
+    // Act
+    t.keys([.Tab, .Enter])
+    t.put(.Commit { text: "b" })
+    let shown = t.app.s.shown(t.app.l, t.app.rule)
+    t.keys([.Down, .Home, .Enter])
+    // Assert
+    assert shown == [2u64, 3u64] && t.app.value == [3u64] && t.scene.focused() == fruits_control()
+}
