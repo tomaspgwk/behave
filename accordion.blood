@@ -1,0 +1,103 @@
+/// Panels in a column, each with its button. The value of the application is the places of the open
+/// ones, in the order in which they opened.
+namespace behave
+
+/// The motion of each panel.
+@derive(Eq, std.Show)
+pub struct Accordion { pub panels: Vec<Presence> = [] }
+
+@derive(Eq, std.Show, Copy)
+pub struct AccordionRule {
+    /// Some can be open together. Without it, one that opens closes the other.
+    pub many: bool = false
+    /// Without it, and without `many`, one panel is always open.
+    pub closes: bool = true
+    /// The user cannot change it.
+    pub off: bool = false
+    /// The time of the motion of a panel.
+    pub motion_ms: u64 = 0
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum AccordionEvent {
+    /// The user presses the button of a panel.
+    Press { at: u64 }
+    /// The application changes one, also when it is off for the user.
+    Open { at: u64 }
+    Close { at: u64 }
+    /// Each panel that is on. Only with `AccordionRule.many`.
+    OpenAll
+    CloseAll
+    Tick
+}
+
+@derive(Eq, std.Show)
+pub enum AccordionDone {
+    Nothing
+    /// Keep this value and call `Accordion.fit`, or do nothing to refuse the change.
+    Value { open: Vec<u64> }
+    /// The motion of these ended: now the application can scroll to them.
+    Still { panels: Vec<u64> }
+}
+
+pub fn Accordion.hear(mut s: Accordion, event: AccordionEvent, open: [u64], entries: [Entry], rule: AccordionRule, now_ms: u64) -> AccordionDone {
+    let next: Vec<u64> = match event {
+        .Press(at) => {
+            if at >= entries.len() || rule.off || entries[at].off { return .Nothing }
+            if has_id(open, at) { accordion_without(open, at, rule) } else { accordion_with(open, at, rule) }
+        }
+        .Open(at) => if at < entries.len() { accordion_with(open, at, rule) } else { return .Nothing }
+        .Close(at) => accordion_without(open, at, rule)
+        .OpenAll => {
+            if !rule.many { return .Nothing }
+            let all = open.to_vec()
+            for i in 0..entries.len() { if !rule.off && !entries[i].off && !all.contains(i) { all.push(i) } }
+            all
+        }
+        .CloseAll => [i for i in open if accordion_stays(open, i, rule) || rule.off || (i < entries.len() && entries[i].off)]
+        .Tick => {
+            let panels: Vec<u64> = []
+            for i in 0..s.panels.len() { if s.panels[i].moving && !(s.panels[i].tick(now_ms) is .Nothing) { panels.push(i) } }
+            return if panels.is_empty() { .Nothing } else { .Still(panels) }
+        }
+    }
+    if open == next.view_of() { .Nothing } else { .Value(next) }
+}
+
+/// Moves the panels to the value. Call it after each change of the value or of the entries, and one
+/// time at the start: a panel that is open at the start has no motion.
+pub fn Accordion.fit(mut s: Accordion, open: [u64], count: u64, rule: AccordionRule, now_ms: u64) {
+    while s.panels.len() > count { let _ = s.panels.pop() ?? return }
+    for i in 0..count {
+        let on = has_id(open, i)
+        if i >= s.panels.len() { s.panels.push(if on { Presence.there() } else { Presence {} }) } else { let _ = s.panels[i].set(on, rule.motion_ms, now_ms) }
+    }
+}
+
+/// Whether a press does nothing on this panel, because one must be open. Tell it as a button that is
+/// off.
+pub fn accordion_stays(open: [u64], at: u64, rule: AccordionRule) -> bool { !rule.many && !rule.closes && has_id(open, at) }
+
+/// When the state needs a `Tick`.
+pub fn Accordion.wakes_at(s: Accordion) -> Option<u64> {
+    let at: Option<u64> = .None
+    for p in s.panels { at = sooner(at, p.wakes_at()) }
+    at
+}
+
+/// Makes the open container, or the leaf just drawn, the button of a panel. Draw the panel with
+/// `collapsible_panel` and `Accordion.panels`.
+pub fn on_accordion<Msg>(mut v: ui.View<Msg>, at: u64, open: [u64], entries: [Entry], rule: AccordionRule, send: |AccordionEvent| -> Msg) {
+    let off = rule.off || entries[at].off || accordion_stays(open, at, rule)
+    on_disclosure(mut v, entries[at].text, has_id(open, at), off, send(.Press(at)))
+}
+
+priv fn accordion_with(open: [u64], at: u64, rule: AccordionRule) -> Vec<u64> {
+    if has_id(open, at) { return open.to_vec() }
+    if !rule.many { return [at] }
+    let all = open.to_vec()
+    all.push(at)
+    all
+}
+
+priv fn accordion_without(open: [u64], at: u64, rule: AccordionRule) -> Vec<u64> { if accordion_stays(open, at, rule) { open.to_vec() } else { [i for i in open if i != at] } }
