@@ -58,6 +58,12 @@ pub fn Lasso.hear(mut s: Lasso, event: LassoEvent, areas: [Area], value: [u64], 
     }
 }
 
+/// Follows the entries after the list changes during a drag. `place` says where an entry is now.
+pub fn Lasso.relist(mut s: Lasso, place: |u64| -> Option<u64>) {
+    s.value = relisted(s.value, place)
+    s.base = relisted(s.base, place)
+}
+
 /// Puts the behavior on the node just closed, which is the surface. The entries on it take their own
 /// presses, thus only a press on the empty space starts a rectangle. Escape ends it.
 pub fn on_lasso<Msg>(mut v: ui.View<Msg>, s: Lasso, send: |LassoEvent| -> Msg) {

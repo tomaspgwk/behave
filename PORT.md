@@ -8,6 +8,15 @@ Paths are from `packages/core/src/foundation` of the original. "No counterpart" 
 
 An entry has no key of its own here: its identity is its place in the `[Entry]` of the application. When the list changes, the application gives the new place of each old entry to `relist`. A value from another run of the application, or from a server, goes through that same map.
 
+All the states of the lists that have the place of an entry or of a cell have `relist`, except these:
+
+| State | Reason |
+| --- | --- |
+| `Virtual` | `Virtual.fill` gets the identity of each line, and the heights and the last jump go with it. |
+| `Typeahead` | It keeps only letters. The place where it starts is a parameter. |
+| `AsyncOptions`, `LoadMore`, `ListCount`, `Stick` | They keep numbers of pages, texts and distances, and no place. |
+| `Sort` | The row in the hand has the point where it was, thus a new place is not sufficient. Call `Sort.give_up` before the list changes. `Arrange`, `Transfer` and `TreeSort` have ids of the application. |
+
 The original keeps one element for each item, thus it can give the focus to an item. In `ui` each node with a click is one more stop of `Tab`. For this reason a list is one node: it gets the pointer and the keys, and a function of the application says which entry is at a place of it. The entries draw the highlight.
 
 ### focus

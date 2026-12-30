@@ -113,6 +113,12 @@ pub fn ScrollPicker.show(mut s: ScrollPicker, at: u64, centers: [f32]) {
     s.middle = centers[at]
 }
 
+/// Follows the option after the list changes. `place` says where an option is now. Call `show` after
+/// it, for the new centers.
+pub fn ScrollPicker.relist(mut s: ScrollPicker, place: |u64| -> Option<u64>) {
+    if s.at is .Some(at) { s.at = place(at) }
+}
+
 /// The center with the motion of a list that stops. Under the hand it has no motion.
 pub fn ScrollPicker.glide<Msg>(s: ScrollPicker, mut v: ui.View<Msg>, key: str) -> f32 {
     let busy = s.rest is .Some(_) || s.held is .Some(_)

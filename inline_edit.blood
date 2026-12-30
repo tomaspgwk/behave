@@ -68,6 +68,13 @@ pub fn InlineEdit.hear(mut s: InlineEdit, event: InlineEvent, was: str, good: |s
     }
 }
 
+/// Follows the entry after the list changes. `place` says where an entry is now. When the entry is
+/// gone, its text goes with it.
+pub fn InlineEdit.relist(mut s: InlineEdit, place: |u64| -> Option<u64>) {
+    let .Some(at) = s.at else { return }
+    if place(at) is .Some(to) { s.at = .Some(to) } else { s = InlineEdit {} }
+}
+
 /// Whether the focus goes back to where the edit started.
 pub fn InlineEnd.goes_back(by: InlineEnd) -> bool { !(by is .Blur) }
 

@@ -33,6 +33,21 @@ test "a press that does not go far, or that Escape ends, changes nothing" {
     assert near == [99u64] && ended == [99u64]
 }
 
+test "a drag that goes on after the list changes keeps the entries that it had" {
+    // Arrange
+    let s = Lasso {}
+    let _ = s.hear(.Press { x: 0.0, y: 50.0, adds: true }, lasso_cards(), [0, 1], { _ => true })
+    let _ = s.hear(.Pull { x: 40.0, y: 90.0 }, lasso_cards(), [0, 1], { _ => true })
+    let more: Vec<Area> = [Area { x: 200.0, w: 5.0, h: 5.0 }]
+    for a in lasso_cards() { more.push(a) }
+    // Act
+    s.relist { i => if i == 1 { .None } else { .Some(i + 1) } }
+    let still = s.clone()
+    let _ = s.hear(.Pull { x: 41.0, y: 90.0 }, more, [1], { _ => true })
+    // Assert
+    assert still.hear(.Drop, more, [1], { _ => true }) == .Value([1, 3]) && s.hear(.Drop, more, [1], { _ => true }) == .Value([1, 3])
+}
+
 @derive(Eq, Copy)
 priv enum LassoMsg { Hear(LassoEvent), Card }
 priv struct LassoApp { s: Lasso = Lasso {}, value: Vec<u64> = [], cards: u64 = 0, changes: u64 = 0 }

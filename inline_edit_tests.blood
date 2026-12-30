@@ -34,6 +34,18 @@ test "a text that is not good keeps the entry open, and Escape closes it" {
     assert bad == (.Nothing, InlineEdit { at: .Some(1), text: "" }) && escaped.0 == .Close(.Escape)
 }
 
+test "the text goes to its entry when the list changes, and goes away with it" {
+    // Arrange
+    let s = inline_after([.Start(1), .Change("Plum")]).1
+    let gone = s.clone()
+    // Act
+    s.relist { i => .Some(i + 1) }
+    gone.relist { _i => .None }
+    let saved = s.hear(.End(.Enter), "Pear", { _ => true })
+    // Assert
+    assert saved == .Save { at: 2, text: "Plum", by: .Enter } && gone == InlineEdit {}
+}
+
 test "the focus goes back, but not when it is already in another place" {
     // Arrange, Act
     let seen = [by.goes_back() for by in [InlineEnd.Enter, .Tab, .Escape, .Blur]]
@@ -57,16 +69,17 @@ test "Enter, F2, a letter and a double click open an entry, and a shortcut does 
 // Every order of the events of an edit
 
 @derive(Eq, std.Hash, std.Show)
-priv struct InlineState { s: InlineEdit = InlineEdit {}, texts: Vec<str> = ["a", "b"], moves: u64, escaped: bool = false, wrong: bool = false }
+priv struct InlineState { s: InlineEdit = InlineEdit {}, texts: Vec<str> = ["a", "b"], moves: u64, escaped: bool = false, wrong: bool = false, own: Option<u64> = .None, lost: bool = false }
 
 @derive(Eq, std.Show, Copy)
-priv enum InlineAct { Start { at: u64 }, Letter { at: u64 }, Change { bad: bool }, End { by: InlineEnd } }
+priv enum InlineAct { Start { at: u64 }, Letter { at: u64 }, Change { bad: bool }, End { by: InlineEnd }, Turn }
 
-/// `stay_open` keeps the entry open after Escape, and the blur of its field saves it.
-priv struct InlineModel { stay_open: bool = false }
+/// `stay_open` keeps the entry open after Escape, and the blur of its field saves it. `forget_relist`
+/// does not say that the entries changed their places.
+priv struct InlineModel { stay_open: bool = false, forget_relist: bool = false }
 
 impl verify.Named<InlineAct> for InlineModel {
-    fn action_name(_m: Self, a: InlineAct) -> str { match a { .Start(_) => "start", .Letter(_) => "letter", .Change(_) => "change", .End(_) => "end" } }
+    fn action_name(_m: Self, a: InlineAct) -> str { match a { .Start(_) => "start", .Letter(_) => "letter", .Change(_) => "change", .End(_) => "end", .Turn => "turn" } }
 }
 
 impl verify.Model<InlineState, InlineAct> for InlineModel {
@@ -78,6 +91,7 @@ impl verify.Model<InlineState, InlineAct> for InlineModel {
             out.push(.Start(at))
             out.push(.Letter(at))
         }
+        out.push(.Turn)
         for bad in [false, true] { out.push(.Change(bad)) }
         for by in [InlineEnd.Enter, .Tab, .Blur, .Escape] { out.push(.End(by)) }
     }
@@ -85,7 +99,15 @@ impl verify.Model<InlineState, InlineAct> for InlineModel {
     fn step(m: Self, old: InlineState, act: InlineAct) -> Option<InlineState> {
         let s = old.clone()
         s.moves -= 1
+        s.wrong = false
+        if act is .Turn {
+            s.texts = [s.texts[1].clone(), s.texts[0].clone()]
+            if s.own is .Some(at) { s.own = .Some(1 - at) }
+            if !m.forget_relist { s.s.relist { i => .Some(1 - i) } }
+            return .Some(s)
+        }
         let event: InlineEvent = match act {
+            .Turn => return .None
             .Start(at) => .Start(at)
             .Letter(at) => .Type { at, text: "x" }
             .Change(bad) => .Change(if bad { "" } else { "new" })
@@ -97,8 +119,9 @@ impl verify.Model<InlineState, InlineAct> for InlineModel {
         if m.stay_open && act is .End(.Escape) { s.s = move before }
         if act is .End(.Escape) { s.escaped = true }
         if act is .Start(_) | .Letter(_) | .Change(_) { s.escaped = false }
-        s.wrong = false
+        if act is .Start(at) | .Letter(at) { s.own = .Some(at) }
         if done is .Save { at, text, .. } {
+            s.lost = s.own != .Some(at)
             s.wrong = s.escaped || text.is_empty() || text == s.texts[at]
             s.texts[at] = text.clone()
         }
@@ -108,6 +131,7 @@ impl verify.Model<InlineState, InlineAct> for InlineModel {
     fn check(_m: Self, s: InlineState, mut out: Vec<verify.FailureId>) {
         if s.wrong { out.push(verify.FailureId.invariant("state", .Custom("only_a_new_and_good_text_is_saved"))) }
         for t in s.texts { if t.is_empty() { out.push(verify.FailureId.invariant("state", .Custom("no_text_is_lost"))) } }
+        if s.lost { out.push(verify.FailureId.invariant("state", .Custom("the_text_goes_to_the_entry_that_opened"))) }
         if s.s.at is .None && !s.s.text.is_empty() { out.push(verify.FailureId.invariant("state", .Custom("a_closed_edit_has_no_text"))) }
     }
 }
@@ -116,6 +140,12 @@ test "model: an edit saves only a new and good text, and never after Escape" {
     let spec = verify.spec<InlineModel, InlineState, InlineAct>(InlineModel {})
     let space = spec.explore(.{ name: "inline", deadlock: false })
     assert space.states_len() > 100
+}
+
+test "model: the check finds an edit that does not follow its list" {
+    let broken = verify.spec<InlineModel, InlineState, InlineAct>(InlineModel { forget_relist: true })
+    let proof = broken.try_explore(.{ name: "inline", deadlock: false }).verdict
+    verify.breaks("the_list_is_not_followed", proof, op: .Some("state")).assert_caught()
 }
 
 test "model: the check finds an edit that stays open after Escape" {
