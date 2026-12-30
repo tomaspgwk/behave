@@ -1,0 +1,180 @@
+namespace behave
+
+priv const VIEW: Area = Area { w: 1000.0, h: 800.0 }
+priv const BESIDE: PlaceWant = PlaceWant {}
+
+priv fn button_at(x: f32, y: f32) -> Area { Area { x, y, w: 80.0, h: 30.0 } }
+
+test "a window opens below its control, on its first line" {
+    // Arrange
+    let control = button_at(100.0, 100.0)
+    // Act
+    let p = place_beside(control, 200.0, 300.0, VIEW, BESIDE, false)
+    // Assert
+    assert p == Place { area: Area { x: 100.0, y: 134.0, w: 200.0, h: 300.0 }, side: .Bottom, align: .Start, room_w: 984.0, room_h: 658.0 }
+}
+
+test "a window goes above when there is no space below" {
+    // Arrange
+    let control = button_at(100.0, 700.0)
+    // Act
+    let p = place_beside(control, 200.0, 300.0, VIEW, BESIDE, false)
+    // Assert
+    assert p.side is .Top && p.area.y == 396.0 && p.room_h == 688.0
+}
+
+test "a window stays below when no side has space and below has more" {
+    // Arrange
+    let control = button_at(100.0, 300.0)
+    // Act
+    let p = place_beside(control, 200.0, 700.0, VIEW, BESIDE, false)
+    // Assert
+    assert p.side is .Bottom && !p.inside
+}
+
+test "a window moves along its control to stay in the view" {
+    // Arrange
+    let control = Area { x: 950.0, y: 100.0, w: 40.0, h: 30.0 }
+    // Act
+    let p = place_beside(control, 200.0, 300.0, VIEW, BESIDE, false)
+    // Assert
+    assert p.area.x == 792.0
+}
+
+test "a submenu goes to the left when there is no space at the right" {
+    // Arrange
+    let entry = Area { x: 850.0, y: 100.0, w: 120.0, h: 30.0 }
+    // Act
+    let p = place_beside(entry, 200.0, 300.0, VIEW, PlaceWant { side: .Right, gap: 0.0 }, false)
+    // Assert
+    assert p.side is .Left && p.area.x == 650.0
+}
+
+test "the start is at the right when the text goes from right to left" {
+    // Arrange
+    let control = button_at(500.0, 100.0)
+    // Act
+    let below = place_beside(control, 200.0, 300.0, VIEW, BESIDE, true)
+    let start = place_beside(control, 200.0, 300.0, VIEW, PlaceWant { side: .Start }, true)
+    let end = place_beside(control, 200.0, 300.0, VIEW, PlaceWant { side: .End }, true)
+    // Assert
+    assert below.area.x == 380.0 && start.side is .Right && end.side is .Left
+}
+
+test "a window goes away with a control that scrolls out of the view" {
+    // Arrange
+    let left = button_at(-600.0, 100.0)
+    let above = Area { y: -2000.0, w: 1000.0, h: 800.0 }
+    // Act
+    let a = place_beside(left, 200.0, 300.0, VIEW, BESIDE, false)
+    let b = place_beside(above, 200.0, 300.0, VIEW, BESIDE, false)
+    // Assert
+    assert a.area.x == -520.0 && b.area.y == -1196.0 && !in_view(left, VIEW) && !in_view(above, VIEW)
+}
+
+test "a window goes on a large control when no side has space" {
+    // Arrange
+    let page = VIEW
+    // Act
+    let p = place_beside(page, 200.0, 300.0, VIEW, BESIDE, false)
+    // Assert
+    assert p.inside && p.area.x == 8.0 && p.area.y == 492.0 && p.side is .Bottom && p.room_h == 784.0
+}
+
+test "a window that is on its control stays there when only its size changes" {
+    // Arrange
+    let control = Area { y: 100.0, w: 1000.0, h: 600.0 }
+    let tall = place_beside(control, 200.0, 500.0, VIEW, BESIDE, false)
+    // Act
+    let grown = place_beside(control, 200.0, 620.0, VIEW, PlaceWant { inside: tall.inside }, false)
+    let new = place_beside(control, 200.0, 620.0, VIEW, BESIDE, false)
+    // Assert
+    assert tall.inside && grown.inside && !new.inside
+}
+
+test "a shift past the end of the control stays when it fits" {
+    // Arrange
+    let control = button_at(100.0, 100.0)
+    // Act
+    let p = place_beside(control, 200.0, 300.0, VIEW, PlaceWant { shift: 200.0 }, false)
+    // Assert
+    assert p.area.x == 300.0
+}
+
+test "a window stays in the part of the application that it can use" {
+    // Arrange
+    let view = Area { x: 640.0, y: 200.0, w: 640.0, h: 400.0 }
+    // Act
+    let below = place_beside(button_at(1100.0, 300.0), 200.0, 300.0, view, BESIDE, false)
+    let above = place_beside(button_at(1100.0, 500.0), 200.0, 300.0, view, BESIDE, false)
+    // Assert
+    assert below.area.x == 1072.0 && below.side is .Bottom && below.room_h == 258.0
+    assert above.area.y == 196.0 && above.side is .Top
+}
+
+test "an arrow points to the middle of the control, and stops before the corners" {
+    // Arrange
+    let below = Place { area: Area { x: 100.0, y: 200.0, w: 200.0, h: 80.0 }, side: .Bottom, align: .Start, room_w: 0.0, room_h: 0.0 }
+    let beside = Place { side: .Right, ..below }
+    // Act
+    let middle = below.arrow(Area { x: 150.0, y: 150.0, w: 40.0, h: 20.0 }, 10.0, 6.0)
+    let first = below.arrow(Area { x: 0.0, y: 150.0, w: 20.0, h: 20.0 }, 10.0, 6.0)
+    let last = below.arrow(Area { x: 400.0, y: 150.0, w: 20.0, h: 20.0 }, 10.0, 6.0)
+    let down = beside.arrow(Area { x: 20.0, y: 220.0, w: 40.0, h: 20.0 }, 10.0, 6.0)
+    // Assert
+    assert middle == PlaceArrow { at: 65.0, short: false } && down == PlaceArrow { at: 25.0, short: false }
+    assert first == PlaceArrow { at: 6.0, short: true } && last == PlaceArrow { at: 184.0, short: true }
+}
+
+test "a window grows from the edge of its control" {
+    // Arrange
+    let control = button_at(100.0, 100.0)
+    let below = place_beside(control, 200.0, 100.0, VIEW, BESIDE, false)
+    let mirror = place_beside(control, 80.0, 100.0, VIEW, BESIDE, true)
+    let beside = place_beside(control, 200.0, 100.0, VIEW, PlaceWant { side: .Right, align: .Center }, false)
+    let over = place_beside(VIEW, 200.0, 100.0, VIEW, BESIDE, false)
+    // Act
+    let points = [below.grows_from(control, false), mirror.grows_from(control, true), beside.grows_from(control, false), over.grows_from(VIEW, false)]
+    // Assert
+    assert points[0] == (0.0, -0.04) && points[1] == (1.0, -0.04) && points[2] == (-0.02, 0.5) && points[3].1 == 0.0
+}
+
+test "each window with space is in the view, and does not cover its control" {
+    verify.property(seed: 11, trials: 800) { mut t =>
+        // Arrange
+        let control = Area { x: t.uint_span(0, 900).to_f32(), y: t.uint_span(0, 700).to_f32(), w: t.uint_span(1, 100).to_f32(), h: t.uint_span(1, 100).to_f32() }
+        let (w, h) = (t.uint_span(1, 400).to_f32(), t.uint_span(1, 300).to_f32())
+        let side = [PlaceSide.Top, .Bottom, .Left, .Right, .Start, .End][t.uint_span(0, 5)]
+        let align = [PlaceAlign.Start, .Center, .End][t.uint_span(0, 2)]
+        let want = PlaceWant { side, align }
+        let rtl = t.uint_span(0, 1) == 1
+        // Act
+        let p = place_beside(control, w, h, VIEW, want, rtl)
+        // Assert
+        let a = p.area
+        let across = a.x + a.w <= control.x || control.x + control.w <= a.x
+        let along = a.y + a.h <= control.y || control.y + control.h <= a.y
+        let fits = (if p.side.vertical() { h <= p.room_h } else { w <= p.room_w }) && !p.inside
+        !fits || ((across || along) && a.x >= 0.0 && a.y >= 0.0 && a.x + a.w <= 1000.0 && a.y + a.h <= 800.0)
+    }
+}
+
+priv fn floating(s: Place, mut v: ui.View<bool>) {
+    v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.button_box("page", "Page", .Fill, .Fill, ui.StyleId.none(), false)
+        float_at(mut v, "window", s.area) { mut v => v.button_box("entry", "Entry", .Fill, .Fill, ui.StyleId.none(), true) }
+    }
+}
+
+test "the scene draws a window at its place" {
+    // Arrange
+    let state = place_beside(button_at(100.0, 100.0), 200.0, 100.0, VIEW, BESIDE, false)
+    let scene = ui.Scene.open<bool>(64, 1000.0, 800.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(state, mut shell, ui.OutlineText {}, floating)
+    // Act
+    let id = ui.key("root").child("window").child("at").child("entry")
+    let shown = scene.slab.shown.find(id)
+    // Assert
+    assert shown is .Some(i) && area_of(scene.slab.shown.presented[i]) == state.area
+}

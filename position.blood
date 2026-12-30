@@ -1,0 +1,181 @@
+/// The place of a window that opens beside a control: its side, its line, and what it does when
+/// there is no space.
+namespace behave
+
+/// `Start` and `End` are the left and the right, and change with the direction of the text.
+@derive(Eq, std.Hash, std.Show, Copy)
+pub enum PlaceSide { Top, Bottom, Left, Right, Start, End }
+
+/// The part of the control with which the window lines up.
+@derive(Eq, std.Hash, std.Show, Copy)
+pub enum PlaceAlign { Start, Center, End }
+
+@derive(Eq, std.Show, Copy)
+pub struct PlaceWant {
+    pub side: PlaceSide = .Bottom
+    pub align: PlaceAlign = .Start
+    /// The space between the control and the window.
+    pub gap: f32 = 4.0
+    /// How far the window goes along the control, from its line to the center.
+    pub shift: f32 = 0.0
+    /// The space that stays free at the edges of the view.
+    pub margin: f32 = 8.0
+    /// The last `Place.inside`, when only the size of the window changed. Without it, a window that
+    /// gets its size from the room can go in and out of the control in each frame.
+    pub inside: bool = false
+}
+
+@derive(Eq, std.Show, Copy)
+pub struct Place {
+    pub area: Area
+    /// Never `Start` or `End`.
+    pub side: PlaceSide
+    pub align: PlaceAlign
+    /// The largest size that the window can have on this side.
+    pub room_w: f32
+    pub room_h: f32
+    /// It is over the control, because no side has space and the control is large.
+    pub inside: bool = false
+}
+
+/// An arrow of a window: how far it is from the start of the edge, and whether it had to stop
+/// before the middle of the control.
+@derive(Eq, std.Show, Copy)
+pub struct PlaceArrow { pub at: f32, pub short: bool }
+
+/// The side on the screen.
+pub fn PlaceSide.real(s: PlaceSide, rtl: bool) -> PlaceSide {
+    match s { .Start => if rtl { .Right } else { .Left }, .End => if rtl { .Left } else { .Right }, _ => s }
+}
+
+pub fn PlaceSide.opposite(s: PlaceSide) -> PlaceSide {
+    match s { .Top => .Bottom, .Bottom => .Top, .Left => .Right, .Right => .Left, .Start => .End, .End => .Start }
+}
+
+/// Whether the window is above or below its control.
+pub fn PlaceSide.vertical(s: PlaceSide) -> bool { s is .Top | .Bottom }
+
+/// Where a window of `w` by `h` goes. `anchor` is the control, or a point with no size. `view` is
+/// the part of the window of the application that it can use.
+pub fn place_beside(anchor: Area, w: f32, h: f32, view: Area, want: PlaceWant, rtl: bool) -> Place {
+    let first = want.side.real(rtl)
+    let line = want.align.real(first, rtl)
+    let side = first
+    let at = put_beside(anchor, w, h, side, line, want)
+    let over = past_view(side, at, view, want.margin)
+    if over > 0.0 {
+        let other = put_beside(anchor, w, h, side.opposite(), line, want)
+        if past_view(side.opposite(), other, view, want.margin) < over {
+            side = side.opposite()
+            at = other
+        }
+    }
+    let room_h = match side {
+        .Bottom => view.y + view.h - want.margin - (anchor.y + anchor.h + want.gap)
+        .Top => anchor.y - want.gap - want.margin - view.y
+        _ => view.h - want.margin * 2.0
+    }
+    let room_w = match side {
+        .Right => view.x + view.w - want.margin - (anchor.x + anchor.w + want.gap)
+        .Left => anchor.x - want.gap - want.margin - view.x
+        _ => view.w - want.margin * 2.0
+    }
+    let (low_x, high_x) = (view.x + want.margin, view.x + view.w - w - want.margin)
+    let (low_y, high_y) = (view.y + want.margin, view.y + view.h - h - want.margin)
+    let inside = false
+    if past_view(side, at, view, want.margin) > 0.0 {
+        if side.vertical() && h > 0.0 && (anchor.h >= h || want.inside) {
+            inside = true
+            at.y = held_between(held_between(at.y, low_y, high_y), anchor.y, anchor.y + anchor.h - h)
+            room_h = view.h - want.margin * 2.0
+        } else if !side.vertical() && w > 0.0 && (anchor.w >= w || want.inside) {
+            inside = true
+            at.x = held_between(held_between(at.x, low_x, high_x), anchor.x, anchor.x + anchor.w - w)
+            room_w = view.w - want.margin * 2.0
+        }
+    }
+    // The window stays in the view, but not farther than the end of its control: it goes away with
+    // a control that scrolls out. A shift that is alone past the control stays.
+    if side.vertical() {
+        let x = held_between(at.x, low_x, high_x)
+        if x != at.x { at.x = held_between(x, anchor.x - w, anchor.x + anchor.w) }
+    } else {
+        let y = held_between(at.y, low_y, high_y)
+        if y != at.y { at.y = held_between(y, anchor.y - h, anchor.y + anchor.h) }
+    }
+    Place { area: at, side, align: want.align, room_w: std.f32.max(room_w, 0.0), room_h: std.f32.max(room_h, 0.0), inside }
+}
+
+/// Where an arrow of length `size` goes along the edge that looks at the control. It stays `margin`
+/// away from the corners.
+pub fn Place.arrow(p: Place, anchor: Area, size: f32, margin: f32) -> PlaceArrow {
+    let wide = p.side.vertical()
+    let middle = if wide { anchor.x + anchor.w / 2.0 - p.area.x } else { anchor.y + anchor.h / 2.0 - p.area.y }
+    let ideal = middle - size / 2.0
+    let most = (if wide { p.area.w } else { p.area.h }) - size - margin
+    let at = std.f32.max(std.f32.min(ideal, most), margin)
+    PlaceArrow { at: std.f32.round(at), short: std.f32.abs(at - ideal) > 0.5 }
+}
+
+/// The point from which the window grows, as parts of its size, for `anchor_x` and `anchor_y` of
+/// `ui.Style`.
+pub fn Place.grows_from(p: Place, anchor: Area, rtl: bool) -> (f32, f32) {
+    let line = p.align.real(p.side, rtl)
+    let (x, y) = if p.side.vertical() {
+        let x = match line { .Center => anchor.x + anchor.w / 2.0, .Start => anchor.x, .End => anchor.x + anchor.w } - p.area.x
+        let y = if p.inside { if p.side is .Bottom { 0.0 } else { p.area.h } } else { (if p.side is .Bottom { anchor.y + anchor.h } else { anchor.y }) - p.area.y }
+        (x, y)
+    } else {
+        let y = match line { .Center => anchor.y + anchor.h / 2.0, .Start => anchor.y, .End => anchor.y + anchor.h } - p.area.y
+        let x = if p.inside { if p.side is .Right { 0.0 } else { p.area.w } } else { (if p.side is .Right { anchor.x + anchor.w } else { anchor.x }) - p.area.x }
+        (x, y)
+    }
+    (if p.area.w > 0.0 { x / p.area.w } else { 0.5 }, if p.area.h > 0.0 { y / p.area.h } else { 0.5 })
+}
+
+/// Whether some part of a control is in the view. When it is not, close its window: see
+/// `PopupWhy.AnchorGone`.
+pub fn in_view(anchor: Area, view: Area) -> bool {
+    anchor.x <= view.x + view.w && anchor.x + anchor.w >= view.x && anchor.y <= view.y + view.h && anchor.y + anchor.h >= view.y
+}
+
+/// Draws `body` at `at`, in an open `stack` that starts at the corner of the window.
+@inline
+pub fn float_at<Msg>(mut v: ui.View<Msg>, key: str, at: Area, body: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: std.f32.max(at.x, 0.0), top: std.f32.max(at.y, 0.0) } }) { mut v =>
+        v.col("at", ui.Box { w: .Fixed(at.w), h: .Fixed(at.h) }) { mut v => body(mut v) }
+    }
+}
+
+/// The line on the screen: `Start` along the top or the bottom follows the text.
+priv fn PlaceAlign.real(a: PlaceAlign, side: PlaceSide, rtl: bool) -> PlaceAlign {
+    if !rtl || !side.vertical() { return a }
+    match a { .Start => .End, .End => .Start, .Center => .Center }
+}
+
+priv fn put_beside(anchor: Area, w: f32, h: f32, side: PlaceSide, line: PlaceAlign, want: PlaceWant) -> Area {
+    let x = match side {
+        .Right => anchor.x + anchor.w + want.gap
+        .Left => anchor.x - w - want.gap
+        _ => match line { .Start => anchor.x + want.shift, .Center => anchor.x + anchor.w / 2.0 - w / 2.0 + want.shift, .End => anchor.x + anchor.w - w - want.shift }
+    }
+    let y = match side {
+        .Bottom => anchor.y + anchor.h + want.gap
+        .Top => anchor.y - h - want.gap
+        _ => match line { .Start => anchor.y + want.shift, .Center => anchor.y + anchor.h / 2.0 - h / 2.0 + want.shift, .End => anchor.y + anchor.h - h - want.shift }
+    }
+    Area { x, y, w, h }
+}
+
+/// How far the window is out of the view on its side.
+priv fn past_view(side: PlaceSide, at: Area, view: Area, margin: f32) -> f32 {
+    match side {
+        .Bottom => at.y + at.h - (view.y + view.h - margin)
+        .Top => view.y + margin - at.y
+        .Right => at.x + at.w - (view.x + view.w - margin)
+        _ => view.x + margin - at.x
+    }
+}
+
+/// The lower limit wins when there is no space for both.
+priv fn held_between(x: f32, low: f32, high: f32) -> f32 { std.f32.min(std.f32.max(x, low), std.f32.max(low, high)) }
