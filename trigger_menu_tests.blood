@@ -52,7 +52,7 @@ fn Chat.caret(mut c: Chat, at: u64) {
 fn Chat.press(mut c: Chat, key: ui.KeyIn) { if c.s.key(key, ui.Mods {}, c.rule) is .Some(e) { c.does(e) } }
 
 /// The texts that the list shows, or nothing when it is closed.
-fn Chat.shows(c: Chat) -> Vec<str> { if c.s.popup.open { [c.s.source(c.lists).entries[i].text.clone() for i in c.s.shown(c.lists)] } else { [] } }
+fn Chat.shows(c: Chat) -> Vec<str> { if c.s.popup.open && c.s.source(c.lists) is .Some(l) { [l.entries[i].text.clone() for i in c.s.shown(c.lists)] } else { [] } }
 
 test "a trigger opens its list, the query filters it, and Enter writes the entry" {
     // Arrange

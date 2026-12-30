@@ -101,6 +101,7 @@ behave.on_split(mut v, s.side, RANGE, 16.0) { e => .SizeSide(e) }
 - The functions with a composite (`on_arrange`, `on_transfer`, `on_tree_sort`, `on_spans`, `on_preview`) go on the container. The application gives them the areas of the entries, because `ui` does not tell them. The entries MUST NOT have a handler of their own, but a button in an entry gets its click.
 - The application keeps the present text of a note (`Sort.note`, `Arrange.note`) and gives it as `said`.
 - When the data changes during a drag, call `follow` (`Arrange`, `Transfer`, `TreeSort`, `Spans`).
+- When the entries of a list change, call `relist` with the new place of each one. For thousands of entries, also call `ListSource.fold` after each change, and send the heights of a frame together with `VirtualEvent.Sizes`.
 - After `SortDone.Land`, send `Settle` after `LAND_MS`. Without it, the row stays above the list.
 
 ## Test

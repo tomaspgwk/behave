@@ -58,6 +58,8 @@ pub struct Combobox {
     /// How many times the list closed.
     pub session: u64 = 0
     count: u64 = 0
+    /// The last search. Its answer is in `shown`.
+    found: ListFound = ListFound {}
 }
 
 @derive(Eq, std.Show, Copy)
@@ -124,6 +126,7 @@ pub struct ComboboxDone {
 pub fn Combobox.hear(mut s: Combobox, event: ComboboxEvent, l: ListSource, value: [u64], rule: ComboboxRule, now_ms: u64) -> ComboboxDone {
     if rule.off { return ComboboxDone {} }
     s.nav.move_lines(mut s.placed, mut s.count, l)
+    if s.popup.open { s.look(l, value, rule) }
     let was = s.typed.clone() ?? ""
     let on_chips = event is .Chip(_)
     let done = s.apply(event, l, value, rule, now_ms)
@@ -150,7 +153,7 @@ pub fn Combobox.view(s: Combobox, value: [u64], rule: ComboboxRule) -> ComboboxV
 /// The places to draw, in their order, with the lines `ListSource.all_line` and `create_line`.
 pub fn Combobox.shown(s: Combobox, l: ListSource, value: [u64], rule: ComboboxRule) -> Vec<u64> {
     let view = s.view(value, rule)
-    let found = l.find(view.query, view.blank, rule.filter)
+    let found = s.found.shown(l, view.query, view.blank, rule.filter)
     let out: Vec<u64> = if rule.many && rule.all { [l.all_line()] } else { [] }
     out.append_copy(found)
     if s.can_create(l, view.query, rule) { out.push(l.create_line()) }
@@ -335,6 +338,7 @@ priv fn Combobox.open(mut s: Combobox, start: ListStart, by: PopupBy, l: ListSou
     if rule.inside { done.focus = .Field }
     s.leaving = .None
     s.chip = .None
+    s.look(l, value, rule)
     let mode = rule.mode()
     let wants = mode is .Always || (mode is .Selected && s.target(l, value, rule) is .Some(_))
     if wants { done.show = s.settle(l, value, rule, false) } else if start is .First && !(mode is .Never) && s.typed is .Some(t) && !t.is_empty() {
@@ -432,7 +436,7 @@ priv fn Combobox.can_create(s: Combobox, l: ListSource, query: str, rule: Combob
     let .Some(least) = rule.create else { return false }
     let text = std.text.trim_view(query)
     if rule.read_only || text.is_empty() || std.text.char_count(text) < least { return false }
-    l.named(text, [i for i in 0..l.entries.len()]) is .None
+    !s.found.has_name(l, query, rule.filter)
 }
 
 priv fn Combobox.go_chip(mut s: Combobox, go: ComboboxChip, value: [u64], rule: ComboboxRule) -> ComboboxDone {
@@ -466,7 +470,10 @@ priv fn Combobox.moves(mut s: Combobox, event: ListEvent, l: ListSource, value: 
     ComboboxDone { show: done.show, last: done.last }
 }
 
+priv fn Combobox.look(mut s: Combobox, l: ListSource, value: [u64], rule: ComboboxRule) { s.found.look(l, s.view(value, rule).query, rule.filter) }
+
 priv fn Combobox.settle(mut s: Combobox, l: ListSource, value: [u64], rule: ComboboxRule, fresh: bool) -> Option<u64> {
+    s.look(l, value, rule)
     let target = s.target(l, value, rule)
     s.nav.settle(mut s.placed, target, s.shown(l, value, rule), fresh)
 }

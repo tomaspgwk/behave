@@ -36,6 +36,8 @@ pub struct Command {
     pub waits: Vec<u64> = []
     /// The command that failed, until it runs again.
     pub failed: Option<u64> = .None
+    /// The last search. Its answer is in `shown`.
+    found: ListFound = ListFound {}
 }
 
 @derive(Eq, std.Show)
@@ -73,6 +75,7 @@ pub struct CommandDone {
 }
 
 pub fn Command.hear(mut s: Command, event: CommandEvent, d: CommandData, rule: CommandRule, now_ms: u64) -> CommandDone {
+    s.look(d, rule)
     let was = s.query.clone()
     let done = match event {
         .Write(text) => {
@@ -119,12 +122,13 @@ pub fn Command.shown(s: Command, d: CommandData, rule: CommandRule) -> Vec<u64> 
     let l = d.list
     let blank = std.text.trim_view(s.query).is_empty()
     let page = s.page()
-    if d.inside.is_empty() || (blank && page is .None && l.first is .Some(_)) { return l.find(s.query, blank && page is .None, rule.filter) }
+    if d.inside.is_empty() || (blank && page is .None && l.first is .Some(_)) { return s.found.shown(l, s.query, blank && page is .None, rule.filter) }
+    let asked = l.asked(s.query, rule.filter, d.among(page))
+    if asked is .Some(_) && s.found.of == asked { return s.found.places.clone() }
     let here = [i for i in 0..l.entries.len() if d.page_of(i) == page]
-    let part = ListSource { entries: [l.entries[i].clone() for i in here] }
-    if !l.more.words.is_empty() { part.more.words = [if i < l.more.words.len() { l.more.words[i].clone() } else { [] } for i in here] }
-    if !l.more.groups.is_empty() { part.more.groups = [if i < l.more.groups.len() { l.more.groups[i] } else { 0 } for i in here] }
-    [here[i] for i in part.find(s.query, false, rule.filter)]
+    if blank { return here }
+    let .Some(mode) = rule.filter else { return here }
+    if asked is .Some(_) && l.folded is .Some(f) { f.find(s.query, here, mode) } else { MatchFold.of(l.entries, l.more).find(s.query, here, mode) }
 }
 
 /// The command whose page is on the screen. `None`: the first page.
@@ -166,6 +170,16 @@ pub fn on_command_list<Msg: std.Storable>(mut v: ui.View<Msg>, s: Command, rule:
     })
 }
 
+priv fn Command.look(mut s: Command, d: CommandData, rule: CommandRule) {
+    if d.inside.is_empty() { return s.found.look(d.list, s.query, rule.filter) }
+    let asked = d.list.asked(s.query, rule.filter, d.among(s.page()))
+    if asked is .None || s.found.of == asked { return }
+    s.found = ListFound { places: s.shown(d, rule), of: asked }
+}
+
+/// A number for the commands of a page.
+priv fn CommandData.among(d: CommandData, page: Option<u64>) -> u64 { [d.inside.hash(), page.hash()].hash() }
+
 priv fn CommandData.page_of(d: CommandData, i: u64) -> Option<u64> { if i < d.inside.len() { d.inside[i] } else { .None } }
 
 priv fn CommandRule.list(r: CommandRule) -> ListRule { ListRule { keys: RovingRule { loops: r.loops, page: 10 }, select: SelectionRule { kind: .None }, field: true, mac: r.mac } }
@@ -192,6 +206,7 @@ priv fn Command.back(mut s: Command, d: CommandData, rule: CommandRule) -> Comma
 }
 
 priv fn Command.settle(mut s: Command, d: CommandData, rule: CommandRule, fresh: bool) -> Option<u64> {
+    s.look(d, rule)
     let shown = s.shown(d, rule)
     let target: Option<Option<u64>> = if rule.auto { .Some(d.list.first_on(shown)) } else { .None }
     let placed = ListPlaced {}

@@ -56,47 +56,51 @@ pub struct ListDone {
 
 /// Applies an event. `shown` has the places of the entries that show, in their order: a query can
 /// hide some of them. `value` is the present selection.
-pub fn ListNav.hear(mut s: ListNav, event: ListEvent, entries: [Entry], shown: [u64], value: [u64], rule: ListRule, now_ms: u64) -> ListDone {
+pub fn ListNav.hear(mut s: ListNav, event: ListEvent, entries: [Entry], shown: [u64], value: [u64], rule: ListRule, now_ms: u64) -> ListDone { s.hear_with(event, entries, 0, shown, value, rule, now_ms) }
+
+/// The same for a list with `lines` places after the entries, which are always on and have no text.
+fn ListNav.hear_with(mut s: ListNav, event: ListEvent, entries: [Entry], lines: u64, shown: [u64], value: [u64], rule: ListRule, now_ms: u64) -> ListDone {
+    let n = entries.len() + lines
     match event {
         .Go { step, mods } => {
             let more = mods.shift && rule.select.kind is .Many
             let keys = RovingRule { loops: rule.keys.loops && !more, ..rule.keys }
             let old = s.at
             let from = list_place(shown, old)
-            let .Some(to) = open_step(shown.len(), from, step, keys, { i => !entries[shown[i]].off }) else { return ListDone {} }
+            let .Some(to) = open_step(shown.len(), from, step, keys, { i => list_on(entries, shown[i]) }) else { return ListDone {} }
             let at = shown[to]
             s.at = .Some(at)
             let done = ListDone { show: .Some(at), last: s.on_last(entries, shown, rule) }
-            if more { done.value = s.select(.Range { to: at, from: old, adds: rule.adds(mods) }, entries, shown, value, rule) } else if rule.follows && !rule.far(mods) { done.value = s.select(.Only(at), entries, shown, value, rule) }
+            if more { done.value = s.select(.Range { to: at, from: old, adds: rule.adds(mods) }, entries, n, shown, value, rule) } else if rule.follows && !rule.far(mods) { done.value = s.select(.Only(at), entries, n, shown, value, rule) }
             done
         }
-        .Type(text) => s.typed(text, entries, shown, value, rule, now_ms)
+        .Type(text) => s.typed(text, entries, n, shown, value, rule, now_ms)
         .Point(at) => {
-            if at is .Some(i) { if i >= entries.len() || (rule.keys.skip_off && entries[i].off) { return ListDone {} } }
+            if at is .Some(i) { if i >= n || (rule.keys.skip_off && !list_on(entries, i)) { return ListDone {} } }
             s.at = at
             ListDone { last: s.on_last(entries, shown, rule) }
         }
         .Press { at, mods } => {
-            if at >= entries.len() || entries[at].off { return ListDone {} }
+            if at >= n || !list_on(entries, at) { return ListDone {} }
             s.at = .Some(at)
-            s.use_entry(at, .None, mods, entries, shown, value, rule)
+            s.use_entry(at, .None, mods, entries, n, shown, value, rule)
         }
         .Enter(mods) => {
             let (at, anchor) = (s.at ?? return ListDone {}, s.selection.anchor)
-            s.use_entry(at, anchor, mods, entries, shown, value, rule)
+            s.use_entry(at, anchor, mods, entries, n, shown, value, rule)
         }
         .Space(mods) => {
             if s.typeahead.active(now_ms) {
                 let old = s.at
-                let done = s.typed(" ", entries, shown, value, rule, now_ms)
+                let done = s.typed(" ", entries, n, shown, value, rule, now_ms)
                 if done.show is .Some(_) { return done }
                 s.at = old
                 s.typeahead.stop()
             }
             let (at, anchor) = (s.at ?? return ListDone {}, s.selection.anchor)
-            s.use_entry(at, anchor, mods, entries, shown, value, rule)
+            s.use_entry(at, anchor, mods, entries, n, shown, value, rule)
         }
-        .All => ListDone { value: s.select(.All, entries, shown, value, rule) }
+        .All => ListDone { value: s.select(.All, entries, n, shown, value, rule) }
     }
 }
 
@@ -181,31 +185,33 @@ priv fn ListRule.far(_r: ListRule, mods: ui.Mods) -> bool { mods.cmd || mods.ctr
 /// Whether a range keeps what is selected out of it.
 priv fn ListRule.adds(r: ListRule, mods: ui.Mods) -> bool { !r.follows || r.far(mods) }
 
-priv fn ListNav.select(mut s: ListNav, event: SelectionEvent, entries: [Entry], shown: [u64], value: [u64], rule: ListRule) -> Option<Vec<u64>> {
-    if s.selection.hear(event, value, shown, rule.select, { i => i < entries.len() && !entries[i].off }) is .Value(next) { .Some(next.clone()) } else { .None }
+priv fn ListNav.select(mut s: ListNav, event: SelectionEvent, entries: [Entry], n: u64, shown: [u64], value: [u64], rule: ListRule) -> Option<Vec<u64>> {
+    if s.selection.hear(event, value, shown, rule.select, { i => i < n && list_on(entries, i) }) is .Value(next) { .Some(next.clone()) } else { .None }
 }
 
-priv fn ListNav.use_entry(mut s: ListNav, at: u64, from: Option<u64>, mods: ui.Mods, entries: [Entry], shown: [u64], value: [u64], rule: ListRule) -> ListDone {
-    if list_place(shown, .Some(at)) is .None || entries[at].off { return ListDone {} }
+priv fn ListNav.use_entry(mut s: ListNav, at: u64, from: Option<u64>, mods: ui.Mods, entries: [Entry], n: u64, shown: [u64], value: [u64], rule: ListRule) -> ListDone {
+    if list_place(shown, .Some(at)) is .None || !list_on(entries, at) { return ListDone {} }
     let event: SelectionEvent = if rule.select.kind is .Many {
         if mods.shift { .Range { to: at, from, adds: rule.adds(mods) } } else if rule.adds(mods) { .Toggle(at) } else { .Only(at) }
     } else { .Only(at) }
-    ListDone { value: s.select(event, entries, shown, value, rule), used: .Some(at), last: s.on_last(entries, shown, rule) }
+    ListDone { value: s.select(event, entries, n, shown, value, rule), used: .Some(at), last: s.on_last(entries, shown, rule) }
 }
 
-priv fn ListNav.typed(mut s: ListNav, text: str, entries: [Entry], shown: [u64], value: [u64], rule: ListRule, now_ms: u64) -> ListDone {
-    let .Some(at) = s.typeahead.hear_in(text, entries, shown, s.at, now_ms) else { return ListDone {} }
+priv fn ListNav.typed(mut s: ListNav, text: str, entries: [Entry], n: u64, shown: [u64], value: [u64], rule: ListRule, now_ms: u64) -> ListDone {
+    let .Some(at) = s.typeahead.hear_in(text, entries, [i for i in shown if i < entries.len()], s.at, now_ms) else { return ListDone {} }
     s.at = .Some(at)
     let done = ListDone { show: .Some(at), last: s.on_last(entries, shown, rule) }
-    if rule.follows { done.value = s.select(.Only(at), entries, shown, value, rule) }
+    if rule.follows { done.value = s.select(.Only(at), entries, n, shown, value, rule) }
     done
 }
 
 priv fn ListNav.on_last(s: ListNav, entries: [Entry], shown: [u64], rule: ListRule) -> bool {
     let n = shown.len()
-    let last = open_step(n, .None, .Last, rule.keys) { i => !entries[shown[i]].off }
+    let last = open_step(n, .None, .Last, rule.keys) { i => list_on(entries, shown[i]) }
     if last is .Some(i) { s.at == .Some(shown[i]) } else { false }
 }
+
+priv fn list_on(entries: [Entry], i: u64) -> bool { i >= entries.len() || !entries[i].off }
 
 priv fn list_place(shown: [u64], at: Option<u64>) -> Option<u64> {
     let .Some(at) = at else { return .None }

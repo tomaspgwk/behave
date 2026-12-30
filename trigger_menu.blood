@@ -88,6 +88,8 @@ pub struct TriggerMenu {
     dismissed: Vec<TriggerDismissed> = []
     /// The next edit is the one that the menu asked for.
     writes: Option<TriggerWrites> = .None
+    /// The last search. Its answer is in `shown`.
+    found: ListFound = ListFound {}
 }
 
 @derive(Eq, std.Hash, std.Show, Copy)
@@ -167,6 +169,7 @@ pub fn TriggerMenu.hear(mut s: TriggerMenu, event: TriggerMenuEvent, lists: [Tri
     let done = TriggerMenuDone {}
     if rule.off { return done }
     let old = s.level.clone()
+    s.look(lists)
     match event {
         .Edit { diff, by_hand } => {
             let moved: Vec<TriggerDismissed> = []
@@ -218,7 +221,7 @@ pub fn TriggerMenu.hear(mut s: TriggerMenu, event: TriggerMenuEvent, lists: [Tri
             _ if !s.popup.open => {}
             .Point(at) => if at is .Some(_) { s.points(at, lists, now_ms) }
             .Go { step, .. } => {
-                let l = s.source(lists)
+                let .Some(l) = trigger_source(lists, s.seen()) else { return done }
                 let went = s.nav.hear(.Go { step, mods: ui.Mods {} }, l.entries, s.shown(lists), [], rule.list(), now_ms)
                 s.moved = true
                 done.show = went.show
@@ -239,20 +242,16 @@ pub fn TriggerMenu.hear(mut s: TriggerMenu, event: TriggerMenuEvent, lists: [Tri
     done
 }
 
-/// What the list shows: the entries of the trigger, or the ones of the present argument. An argument
-/// that is any text has none.
-pub fn TriggerMenu.source(s: TriggerMenu, lists: [TriggerList]) -> ListSource {
-    let .Some(level) = s.seen() else { return ListSource {} }
-    if level.list >= lists.len() { return ListSource {} }
-    let entry = level.entry ?? return lists[level.list].list.clone()
-    if trigger_argument(lists[level.list], entry, level.values.len()) is .Some(a) && a.list is .Some(l) { l.clone() } else { ListSource {} }
-}
+/// What the list shows: the entries of the trigger, or the ones of the present argument. Nothing for
+/// an argument that is any text.
+pub fn TriggerMenu.source(s: TriggerMenu, lists: [TriggerList]) -> Option<view ListSource> { trigger_source(lists, s.seen()) }
 
 /// The places to draw, in their order, in the entries of `TriggerMenu.source`.
 pub fn TriggerMenu.shown(s: TriggerMenu, lists: [TriggerList]) -> Vec<u64> {
     let .Some(level) = s.seen() else { return [] }
     if level.list >= lists.len() { return [] }
-    let found = s.source(lists).find(level.query, level.query.is_empty(), lists[level.list].filter)
+    let .Some(l) = trigger_source(lists, s.seen()) else { return [] }
+    let found = s.found.shown(l, level.query, level.query.is_empty(), lists[level.list].filter)
     found.slice(0, std.num.min(found.len(), lists[level.list].most))
 }
 
@@ -362,7 +361,7 @@ priv fn TriggerMenu.is_argument(s: TriggerMenu) -> bool { s.argument() is .Some(
 priv fn TriggerMenu.seen(s: TriggerMenu) -> Option<TriggerLevel> { if s.level is .Some(_) { s.level.clone() } else { s.last.clone() } }
 
 priv fn TriggerMenu.points(mut s: TriggerMenu, at: Option<u64>, lists: [TriggerList], now_ms: u64) {
-    let l = s.source(lists)
+    let .Some(l) = trigger_source(lists, s.seen()) else { return }
     let _ = s.nav.hear(.Point(at), l.entries, s.shown(lists), [], ListRule { select: SelectionRule { kind: .None }, field: true }, now_ms)
     s.moved = true
 }
@@ -390,10 +389,17 @@ priv fn TriggerMenu.enter(mut s: TriggerMenu, move level: TriggerLevel, lists: [
     s.settle(lists, rule, now_ms, mut done)
 }
 
+priv fn TriggerMenu.look(mut s: TriggerMenu, lists: [TriggerList]) {
+    let .Some(level) = s.level.clone() else { return }
+    if trigger_source(lists, s.level) is .Some(l) { s.found.look(l, level.query, lists[level.list].filter) }
+}
+
 /// Opens the list or closes it, and gives the highlight to its first match.
 priv fn TriggerMenu.settle(mut s: TriggerMenu, lists: [TriggerList], rule: TriggerMenuRule, now_ms: u64, mut done: TriggerMenuDone) {
-    let (l, shown) = (s.source(lists), if s.level is .Some(_) { s.shown(lists) } else { [] })
-    let shows = s.has_list(lists) && (!shown.is_empty() || l.status is .Loading || rule.shows_empty)
+    s.look(lists)
+    let l = trigger_source(lists, s.level)
+    let shown: Vec<u64> = if l is .Some(_) { s.shown(lists) } else { [] }
+    let shows = if l is .Some(l) { !shown.is_empty() || l.status is .Loading || rule.shows_empty } else { false }
     if shows && !s.popup.open { done.popup = s.popup.open_list(.Key, false, now_ms) }
     if !shows && s.popup.open { done.popup = s.popup.hear(.Close(.Code), rule.popup(), now_ms) }
     if !shows {
@@ -404,17 +410,10 @@ priv fn TriggerMenu.settle(mut s: TriggerMenu, lists: [TriggerList], rule: Trigg
     let old = s.nav.at
     let kept = list_place(shown, old) is .Some(_)
     if !kept || (rule.auto && !s.moved) {
-        s.nav.at = if rule.auto { l.first_on(shown) } else { .None }
+        s.nav.at = if rule.auto && l is .Some(l) { l.first_on(shown) } else { .None }
         s.moved = false
     }
     if s.nav.at != old { done.show = s.nav.at }
-}
-
-priv fn TriggerMenu.has_list(s: TriggerMenu, lists: [TriggerList]) -> bool {
-    let .Some(level) = s.level else { return false }
-    if level.list >= lists.len() { return false }
-    let entry = level.entry ?? return true
-    trigger_argument(lists[level.list], entry, level.values.len()) is .Some(a) && a.list is .Some(_)
 }
 
 priv fn TriggerMenu.reopen(mut s: TriggerMenu, lists: [TriggerList], text: str, caret: Option<u64>, rule: TriggerMenuRule, now_ms: u64, mut done: TriggerMenuDone) {
@@ -557,6 +556,17 @@ priv fn TriggerLevel.shifted(l: TriggerLevel, diff: TextDiff) -> TriggerLevel {
 priv fn trigger_level(m: TriggerMatch) -> TriggerLevel { TriggerLevel { list: m.rule, start: m.start, opens: m.from, from: m.from, query: m.query.clone() } }
 
 priv fn trigger_rules(lists: [TriggerList]) -> Vec<TriggerRule> { [t.rule.clone() for t in lists] }
+
+/// The list that a level shows.
+priv fn trigger_source(lists: [TriggerList], level: Option<TriggerLevel>) -> Option<view ListSource> {
+    let .Some(level) = level else { return .None }
+    if level.list >= lists.len() { return .None }
+    let entry = level.entry ?? return .Some(lists[level.list].list)
+    let which = level.values.len()
+    if entry >= lists[level.list].items.len() || which >= lists[level.list].items[entry].arguments.len() { return .None }
+    if lists[level.list].items[entry].arguments[which].list is .Some(l) { return .Some(l) }
+    .None
+}
 
 priv fn trigger_argument(t: TriggerList, entry: u64, which: u64) -> Option<TriggerArgument> { if entry < t.items.len() && which < t.items[entry].arguments.len() { .Some(t.items[entry].arguments[which].clone()) } else { .None } }
 

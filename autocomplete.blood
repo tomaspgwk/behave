@@ -32,6 +32,8 @@ pub struct Autocomplete {
     seen: str = ""
     /// The focus that comes back to the field does not open the list.
     comes_back: bool = false
+    /// The last search. Its answer is in `shown`.
+    found: ListFound = ListFound {}
 }
 
 @derive(Eq, std.Show)
@@ -84,6 +86,7 @@ pub struct AutocompleteDone {
 /// Applies an event. `text` is the present text of the field, before a `Write`.
 pub fn Autocomplete.hear(mut s: Autocomplete, event: AutocompleteEvent, l: ListSource, text: str, rule: AutocompleteRule, now_ms: u64) -> AutocompleteDone {
     if rule.off { return AutocompleteDone {} }
+    if s.popup.open { s.found.look(l, s.query, rule.filter) }
     let was = s.query.clone()
     let outside: Option<u64> = .None
     if text != s.seen {
@@ -101,7 +104,7 @@ pub fn Autocomplete.hear(mut s: Autocomplete, event: AutocompleteEvent, l: ListS
 }
 
 /// The places to draw, in their order.
-pub fn Autocomplete.shown(s: Autocomplete, l: ListSource, rule: AutocompleteRule) -> Vec<u64> { l.find(s.query, s.query.is_empty(), rule.filter) }
+pub fn Autocomplete.shown(s: Autocomplete, l: ListSource, rule: AutocompleteRule) -> Vec<u64> { s.found.shown(l, s.query, s.query.is_empty(), rule.filter) }
 
 pub fn Autocomplete.wakes_at(s: Autocomplete) -> Option<u64> { s.popup.wakes_at() }
 
@@ -216,6 +219,7 @@ priv fn Autocomplete.write(mut s: Autocomplete, next: str, grows: bool, l: ListS
     s.query = next.clone()
     s.by_hand = true
     s.comes_back = false
+    s.found.look(l, s.query, rule.filter)
     let done = AutocompleteDone { text: .Some(AutocompleteText { text: next.clone() }) }
     if rule.inline && grows && s.completion(l, rule) is .Some(at) {
         let rest = l.entries[at].text[autocomplete_start(l.entries[at].text, next) ?? 0..].clone()
@@ -228,6 +232,7 @@ priv fn Autocomplete.write(mut s: Autocomplete, next: str, grows: bool, l: ListS
 
 priv fn Autocomplete.open(mut s: Autocomplete, start: ListStart, l: ListSource, rule: AutocompleteRule, now_ms: u64) -> AutocompleteDone {
     if s.popup.open || rule.read_only { return AutocompleteDone {} }
+    s.found.look(l, s.query, rule.filter)
     let done = AutocompleteDone { popup: s.popup.open_list(if start is .Plain { .Press } else { .Key }, false, now_ms) }
     if start is .First && s.by_hand && !s.query.is_empty() { done.show = s.settle(l, rule, true) } else if !(start is .Plain) {
         done.show = s.moves(.Go { step: if start is .Last { .Last } else { .First }, mods: ui.Mods {} }, l, rule, now_ms).show
@@ -261,6 +266,7 @@ priv fn Autocomplete.moves(mut s: Autocomplete, event: ListEvent, l: ListSource,
 /// A new text gives the highlight to its best match. Other changes of the list keep the one that
 /// there is, while its entry shows.
 priv fn Autocomplete.settle(mut s: Autocomplete, l: ListSource, rule: AutocompleteRule, fresh: bool) -> Option<u64> {
+    s.found.look(l, s.query, rule.filter)
     let shown = s.shown(l, rule)
     let typing = rule.auto || rule.inline
     let target: Option<Option<u64>> = if typing && s.by_hand && !s.query.is_empty() {

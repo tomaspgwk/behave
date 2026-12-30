@@ -40,6 +40,8 @@ pub struct Select {
     /// The press that opened the list, while the button is down.
     pub hand: Option<SelectHand> = .None
     count: u64 = 0
+    /// The last search. Its answer is in `shown`.
+    found: ListFound = ListFound {}
 }
 
 @derive(Eq, std.Show)
@@ -94,6 +96,7 @@ priv const SELECT_DRAG_PX: f32 = 4.0
 pub fn Select.hear(mut s: Select, event: SelectEvent, l: ListSource, value: [u64], rule: SelectRule, now_ms: u64) -> SelectDone {
     if rule.off { return SelectDone {} }
     s.nav.move_lines(mut s.placed, mut s.count, l)
+    if s.popup.open { s.look(l, rule) }
     match event {
         .Down { spot, area } => {
             let _ = s.popup.hear(.Focus { from: LIST_CONTROL, area }, PopupKind.List.rules(), now_ms)
@@ -142,6 +145,7 @@ pub fn Select.hear(mut s: Select, event: SelectEvent, l: ListSource, value: [u64
         .Write(text) => {
             if !s.popup.open || text == s.query { return SelectDone {} }
             s.query = text.clone()
+            s.look(l, rule)
             let shown = s.shown(l, rule)
             SelectDone { show: s.nav.settle(mut s.placed, .Some(l.first_on(shown)), shown, true), query: .Some(text.clone()) }
         }
@@ -164,7 +168,7 @@ pub fn Select.hear(mut s: Select, event: SelectEvent, l: ListSource, value: [u64
 /// The places to draw, in their order. The line that selects all is `ListSource.all_line`.
 pub fn Select.shown(s: Select, l: ListSource, rule: SelectRule) -> Vec<u64> {
     let query = s.looks_for()
-    let found = l.find(query, rule.search && std.text.trim_view(query).is_empty(), if rule.search { rule.filter } else { .None })
+    let found = s.found.shown(l, query, rule.search && std.text.trim_view(query).is_empty(), if rule.search { rule.filter } else { .None })
     if !rule.many || !rule.all { return found }
     let out: Vec<u64> = [l.all_line()]
     out.append_copy(found)
@@ -259,6 +263,8 @@ priv fn SelectRule.list(r: SelectRule) -> ListRule {
     let kind: SelectionKind = if r.read_only { .None } else if r.many { .Many } else { .One }
     ListRule { keys: RovingRule { loops: r.loops, page: 1 }, select: SelectionRule { kind }, field: r.search, mac: r.mac }
 }
+
+priv fn Select.look(mut s: Select, l: ListSource, rule: SelectRule) { if rule.search { s.found.look(l, s.looks_for(), rule.filter) } }
 
 priv fn Select.open(mut s: Select, start: SelectStart, by: PopupBy, l: ListSource, value: [u64], rule: SelectRule, now_ms: u64) -> SelectDone {
     let done = SelectDone { popup: s.popup.open_list(by, true, now_ms) }

@@ -2,7 +2,7 @@
 /// not count.
 namespace behave
 
-@derive(Eq, std.Show, Copy)
+@derive(Eq, std.Hash, std.Show, Copy)
 pub enum MatchMode {
     /// The text has the query in any place.
     Contains
@@ -29,20 +29,54 @@ pub struct MatchMore {
     pub groups: Vec<u64> = []
 }
 
+/// The texts of the entries and their words, without their case and their accents. This is most of the
+/// work of a filter, thus a long list does it only one time.
+@derive(Eq, std.Show)
+pub struct MatchFold {
+    pub texts: Vec<str>
+    pub words: Vec<Vec<str>> = []
+    pub groups: Vec<u64> = []
+    /// A number that is another one when the texts, the words or the groups are other ones.
+    pub stamp: u64
+}
+
+pub fn MatchFold.of(entries: [Entry], more: MatchMore) -> MatchFold {
+    let texts = [fold_letters(e.text) for e in entries]
+    let words = [[fold_letters(w) for w in line] for line in more.words]
+    let stamp = [texts.hash(), words.hash(), more.groups.hash()].hash()
+    MatchFold { texts: move texts, words: move words, groups: more.groups.clone(), stamp }
+}
+
 /// The places of the entries that match, in their order. A fuzzy query puts the best ones first.
 pub fn match_entries(entries: [Entry], query: str, mode: MatchMode, more: MatchMore) -> Vec<u64> {
-    let needle = folded_trim(query)
-    if needle.is_empty() { return [i for i in 0..entries.len()] }
-    let scores: Vec<f32> = Vec.with_capacity<f32>(entries.len())
-    for i in 0..entries.len() {
-        let best = needle_score(entries[i].text, needle, mode)
-        if i < more.words.len() {
-            for word in more.words[i] { best = std.num.max(best, needle_score(word, needle, mode) * WORD_PART) }
+    if fold_text(query).is_empty() { return [i for i in 0..entries.len()] }
+    MatchFold.of(entries, more).find(query, [i for i in 0..entries.len()], mode)
+}
+
+/// The same for only the entries of `among`, in their order.
+pub fn MatchFold.find(f: MatchFold, query: str, among: [u64], mode: MatchMode) -> Vec<u64> {
+    let needle = fold_text(query)
+    if needle.is_empty() { return among.to_vec() }
+    let letters = text_letters(needle)
+    let scores: Vec<f32> = Vec.with_capacity<f32>(among.len())
+    for i in among {
+        let best = needle_score(f.texts[i], needle, letters, mode)
+        if i < f.words.len() {
+            for word in f.words[i] { best = std.num.max(best, needle_score(word, needle, letters, mode) * WORD_PART) }
         }
         scores.push(best)
     }
-    if mode is .Fuzzy { return ranked(scores, more.groups) }
-    [i for i in 0..scores.len() if scores[i] > 0.0]
+    if !(mode is .Fuzzy) { return [among[k] for k in 0..scores.len() if scores[k] > 0.0] }
+    let groups: Vec<u64> = if f.groups.is_empty() { [] } else { [if i < f.groups.len() { f.groups[i] } else { 0 } for i in among] }
+    [among[k] for k in ranked(scores, groups)]
+}
+
+/// The first entry of `among` whose text is the query.
+pub fn MatchFold.named(f: MatchFold, query: str, among: [u64]) -> Option<u64> {
+    let text = fold_text(query)
+    if text.is_empty() { return .None }
+    for i in among { if i < f.texts.len() && std.text.trim_view(f.texts[i]) == text { return .Some(i) } }
+    .None
 }
 
 /// The places of the scores above zero, from the best to the worst. Equal scores keep their order,
@@ -74,8 +108,8 @@ pub fn ranked(scores: [f32], groups: [u64]) -> Vec<u64> {
 /// How well a text matches a query, from 0 (it does not) to 1 (it is the same text). The order is: the
 /// same text, its start, the start of one of its words, any part of it, and its letters in order.
 pub fn fuzzy_score(text: str, query: str) -> f32 {
-    let needle = folded_trim(query)
-    if needle.is_empty() { 1.0 } else { needle_score(text, needle, .Fuzzy) }
+    let needle = fold_text(query)
+    if needle.is_empty() { 1.0 } else { needle_score(fold_letters(text), needle, text_letters(needle), .Fuzzy) }
 }
 
 /// The parts of a text that match. A fuzzy query prefers a full match at the start of a word.
@@ -119,11 +153,7 @@ pub fn match_pieces(text: str, ranges: [MatchRange]) -> Vec<MatchPiece> {
 }
 
 /// A text without its case, its accents and the space around it, to compare it.
-pub fn fold_text(text: str) -> str {
-    let out: str = ""
-    for c in folded_trim(text) { out.push_scalar(c) }
-    out
-}
+pub fn fold_text(text: str) -> str { fold_letters(std.text.trim_view(text)) }
 
 /// A word that is not in the text counts a little less than the text.
 priv const WORD_PART: f32 = 0.95
@@ -131,12 +161,17 @@ priv const WORD_PART: f32 = 0.95
 /// The coverage of the text by the query: "Set" is before "Settings" for "set".
 priv const COVER_PART: f32 = 0.09
 
-priv fn needle_score(text: str, needle: [u32], mode: MatchMode) -> f32 {
-    let hay = if mode is .Fuzzy { folded_trim(text) } else { [fold_char(c) for c in std.text.chars(text)] }
+/// The score of a folded text. `letters` are the ones of the needle.
+priv fn needle_score(text: str, needle: str, letters: [u32], mode: MatchMode) -> f32 {
     match mode {
-        .Contains => if letters_from(hay, needle, 0) is .Some(_) { 1.0 } else { 0.0 }
-        .Starts => if letters_at(hay, needle, blank_before(hay)) { 1.0 } else { 0.0 }
+        .Contains => if text.contains(needle) { 1.0 } else { 0.0 }
+        .Starts => {
+            let i: u64 = 0
+            while i < text.len() && text.byte(i) <= 32 { i += 1 }
+            if text[i..].starts_with(needle) { 1.0 } else { 0.0 }
+        }
         .Fuzzy => {
+            let (hay, needle) = (text_letters(std.text.trim_view(text)), letters)
             let .Some(i) = letters_from(hay, needle, 0) else { return letters_score(hay, needle) }
             if hay.len() == needle.len() { return 1.0 }
             let cover = COVER_PART * needle.len().to_f32() / hay.len().to_f32()
@@ -211,6 +246,25 @@ priv fn blank_before(hay: [u32]) -> u64 {
     let i: u64 = 0
     while i < hay.len() && hay[i] <= BLANK { i += 1 }
     i
+}
+
+/// A text without its case and its accents.
+priv fn fold_letters(text: str) -> str {
+    let out = std.text.Builder.new()
+    out.reserve(text.len())
+    if std.text.is_ascii(text) { out.push_str(std.text.ascii_lower_str(text)) } else {
+        for c in std.text.chars(text) { let _ = out.push_scalar(fold_char(c)) }
+    }
+    out.finish()
+}
+
+priv fn text_letters(text: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c in std.text.chars(text) {
+        let n: u32 = c
+        out.push(n)
+    }
+    out
 }
 
 priv fn folded_trim(text: str) -> Vec<u32> { [fold_char(c) for c in std.text.chars(std.text.trim_view(text))] }
