@@ -101,6 +101,10 @@ behave.on_split(mut v, s.side, RANGE, 16.0) { e => .SizeSide(e) }
 - The functions with a composite (`on_arrange`, `on_transfer`, `on_tree_sort`, `on_spans`, `on_preview`) go on the container. The application gives them the areas of the entries, because `ui` does not tell them. The entries MUST NOT have a handler of their own, but a button in an entry gets its click.
 - The application keeps the present text of a note (`Sort.note`, `Arrange.note`) and gives it as `said`.
 - When the data changes during a drag, call `follow` (`Arrange`, `Transfer`, `TreeSort`, `Spans`).
+- `Sort` has no `follow`: when its list changes during a drag, call `Sort.stop`, or `Sort.give_up` while the button is down.
+- `Connect.follow` gets the new places of the ports when they change while the user has a line.
+- `Floating.follow` gets the new place of the control when the page scrolls or the layout changes.
+- A menu button or a select keeps the only `on_input` of its node. Put `on_tooltip` on a node around it, which is one more stop of `Tab`.
 - After `SortDone.Land`, send `Settle` after `LAND_MS`. Without it, the row stays above the list.
 
 ## Test
