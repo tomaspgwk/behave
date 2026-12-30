@@ -54,8 +54,54 @@ test "the end of the line goes to the nearest port in reach that can take it" {
     let free_end = s.held
     let _ = s.hear(.Pull(Spot { x: 288.0, y: 62.0 }), wires(), to_input)
     // Assert
-    assert free_end == .Some(ConnectHold { from: 0, at: Spot { x: 200.0, y: 70.0 } }) && s.held == .Some(ConnectHold { from: 0, to: .Some(1), at: Spot { x: 300.0, y: 50.0 } })
+    assert free_end == .Some(ConnectHold { from: 0, at: Spot { x: 200.0, y: 70.0 }, home: Spot { x: 100.0, y: 50.0 } }) && s.held == .Some(ConnectHold { from: 0, to: .Some(1), at: Spot { x: 300.0, y: 50.0 }, home: Spot { x: 100.0, y: 50.0 } })
     assert s.role(0, to_input) == .Some(ConnectRole.Source) && s.role(1, to_input) == .Some(ConnectRole.Target) && s.role(2, to_input) == .Some(ConnectRole.Candidate) && s.role(3, to_input) is .None
+}
+
+/// The keyboard has a line from the port `from` to the port 1.
+priv fn wire_to_one(from: u64) -> Connect {
+    let s = Connect {}
+    let _ = s.hear(.Start(from), wires(), to_input)
+    let _ = s.hear(.Go(.Right), wires(), to_input)
+    s
+}
+
+test "a line follows its ports when one before them goes away" {
+    // Arrange
+    let s = wire_to_one(3)
+    let ports = [wires()[1], wires()[3]]
+    // Act
+    s.follow(ports) { i => match i { 1 => .Some(0), 3 => .Some(1), _ => .None } }
+    let done = s.hear(.Drop, ports) { _, to => to == 0 }
+    // Assert
+    assert done == ConnectDone.Connect { from: 1, to: 0 }
+}
+
+test "a line without its first port ends, and one without its second port waits for another" {
+    // Arrange
+    let (first, second) = (wire_to_one(0), wire_to_one(0))
+    let ports = wires()
+    // Act
+    first.follow(ports[1..4]) { i => if i > 0 { .Some(i - 1) } else { .None } }
+    second.follow(ports[0..1]) { i => if i == 0 { .Some(0) } else { .None } }
+    let end = if second.held is .Some(h) { (h.to, h.at) } else { (Option.Some(9u64), Spot {}) }
+    // Assert
+    assert first.held is .None && first.note == .Some(ConnectNote.Cancel(0)) && end == (.None, Spot { x: 100.0, y: 50.0 })
+}
+
+test "ports that change without a word do not get a line that is not for them" {
+    // Arrange
+    let ports = wires()
+    // Without the port 1, the port 2 has its place in the list, and the port 3 is the last one.
+    let less = [ports[0], ports[2], ports[3]]
+    let (short, shifted, moved, lost) = (wire_to_one(0), wire_to_one(0), wire_to_one(0), wire_to_one(3))
+    // Act
+    let _ = short.hear(.Go(.Down), ports[0..1], { _, _ => true })
+    let wrong = shifted.hear(.Drop, less, { _, _ => true })
+    let near = moved.hear(.Drop, [p.moved(Spot { x: 2.0 }) for p in ports], { _, _ => true })
+    let other = lost.hear(.Drop, less, { _, _ => true })
+    // Assert
+    assert short.held is .Some(_) && wrong is .Nothing && other is .Nothing && lost.held is .None && near == ConnectDone.Connect { from: 0, to: 1 }
 }
 
 priv struct Wires { connect: Connect = Connect {}, made: Vec<(u64, u64)> = [] }
@@ -113,30 +159,51 @@ test "the keys connect two ports, and a lost focus lets the line go" {
 
 // Every order of the pointer and of the keys
 
+/// `home` is where the line started.
 @derive(Eq, std.Show)
-priv struct WireWorld { connect: Connect, down: bool, turns: u64, bad: bool }
+priv struct WireWorld { connect: Connect, home: Spot, down: bool, less: bool, turns: u64, bad: bool }
 
 impl std.Hash for WireWorld { fn hash(w: Self) -> u64 { shown_hash(w) } }
 
-priv struct ConnectModel { turns: u64 = 6, any_port: bool = false }
+priv struct ConnectModel { turns: u64 = 6, any_port: bool = false, no_home: bool = false }
 
-impl verify.Named<ConnectEvent> for ConnectModel { fn action_name(_m: Self, e: ConnectEvent) -> str { std.text.show(e) } }
+/// `Less` takes the first port out of the list, and nobody tells the state.
+@derive(Eq, std.Show, Copy)
+priv enum WireAct { Hear { event: ConnectEvent }, Less }
 
-impl verify.Model<WireWorld, ConnectEvent> for ConnectModel {
-    fn init(m: Self, mut out: Vec<WireWorld>) { out.push(WireWorld { connect: Connect {}, down: false, turns: m.turns, bad: false }) }
+/// The name of a port, as it was in the full list.
+priv fn WireWorld.name(w: WireWorld, port: u64) -> u64 { if w.less { port + 1 } else { port } }
+priv fn WireWorld.ports(w: WireWorld) -> Vec<Area> { if w.less { wires()[1..4].to_vec() } else { wires() } }
 
-    fn actions(_m: Self, w: WireWorld, mut out: Vec<ConnectEvent>) {
+impl verify.Named<WireAct> for ConnectModel { fn action_name(_m: Self, e: WireAct) -> str { std.text.show(e) } }
+
+impl verify.Model<WireWorld, WireAct> for ConnectModel {
+    fn init(m: Self, mut out: Vec<WireWorld>) { out.push(WireWorld { connect: Connect {}, home: Spot {}, down: false, less: false, turns: m.turns, bad: false }) }
+
+    fn actions(_m: Self, w: WireWorld, mut out: Vec<WireAct>) {
         if w.turns == 0 { return }
-        if w.down { for at in [Spot { x: 200.0, y: 60.0 }, Spot { x: 289.0, y: 60.0 }, Spot { x: 100.0, y: 60.0 }] { out.push(.Pull(at)) } } else { for from in [0u64, 1] { out.push(.Press { from, at: Spot {} }) } }
-        for e in [ConnectEvent.Drop, .Cancel, .Start(0), .Start(1), .Go(.Down), .Go(.Right), .Go(.Left)] { out.push(e) }
+        if w.down { for at in [Spot { x: 200.0, y: 60.0 }, Spot { x: 289.0, y: 60.0 }, Spot { x: 100.0, y: 60.0 }] { out.push(.Hear(.Pull(at))) } } else { for from in [0u64, 1] { out.push(.Hear(.Press { from, at: Spot {} })) } }
+        for e in [ConnectEvent.Drop, .Cancel, .Start(0), .Start(1), .Go(.Down), .Go(.Right), .Go(.Left)] { out.push(.Hear(e)) }
+        if !w.less { out.push(.Less) }
     }
 
-    fn step(m: Self, old: WireWorld, e: ConnectEvent) -> Option<WireWorld> {
+    fn step(m: Self, old: WireWorld, act: WireAct) -> Option<WireWorld> {
         let w = old.clone()
         w.turns -= 1
+        let e = match act {
+            .Less => {
+                w.less = true
+                return .Some(w)
+            }
+            .Hear(event) => event
+        }
         if e is .Press { .. } { w.down = true }
         if e is .Drop { w.down = false }
-        if w.connect.hear(e, wires(), { from, to => m.any_port || to_input(from, to) }) is .Connect { from, to } { w.bad = from == to || !to_input(from, to) }
+        if m.no_home && w.connect.held is .Some(h) { if h.from < w.ports().len() { w.connect.held = .Some(ConnectHold { home: w.ports()[h.from].middle(), ..h }) } }
+        let now = w.clone()
+        let done = w.connect.hear(e, w.ports(), { from, to => m.any_port || to_input(now.name(from), now.name(to)) })
+        if done is .Connect { from, to } { w.bad = from == to || !to_input(now.name(from), now.name(to)) || w.home != w.ports()[from].middle() }
+        if w.connect.held is .Some(h) { if e is .Press { .. } | .Start(_) { w.home = h.home } }
         .Some(w)
     }
 
@@ -144,17 +211,23 @@ impl verify.Model<WireWorld, ConnectEvent> for ConnectModel {
         must(!w.bad, "a_line_goes_to_another_port_that_can_take_it", mut out)
         if w.connect.held is .Some(h) {
             must(w.down || h.keys, "no_line_stays_with_a_hand_that_left", mut out)
-            if h.to is .Some(to) { must(to != h.from && h.at == wires()[to].middle(), "the_line_ends_at_its_port", mut out) }
+            // After `Less`, the next event puts the line right.
+            if h.to is .Some(to) { must(to != h.from && (w.less || h.at == wires()[to].middle()), "the_line_ends_at_its_port", mut out) }
         }
     }
 }
 
 test "model: no order of the pointer and of the keys connects two ports that cannot be" {
-    let space = verify.spec<ConnectModel, WireWorld, ConnectEvent>(ConnectModel {}).explore(.{ name: "connect", deadlock: false })
+    let space = verify.spec<ConnectModel, WireWorld, WireAct>(ConnectModel {}).explore(.{ name: "connect", deadlock: false })
     assert space.states_len() > 100
 }
 
 test "model: the check finds a line that goes to any port" {
-    let proof = verify.spec<ConnectModel, WireWorld, ConnectEvent>(ConnectModel { any_port: true, turns: 4 }).try_explore(.{ name: "connect", deadlock: false }).verdict
+    let proof = verify.spec<ConnectModel, WireWorld, WireAct>(ConnectModel { any_port: true, turns: 4 }).try_explore(.{ name: "connect", deadlock: false }).verdict
     verify.breaks("any_port_is_good", proof, op: .Some("state")).assert_caught()
+}
+
+test "model: the check finds a line that goes on from another port" {
+    let proof = verify.spec<ConnectModel, WireWorld, WireAct>(ConnectModel { no_home: true, turns: 5 }).try_explore(.{ name: "connect", deadlock: false }).verdict
+    verify.breaks("the_first_port_is_another_one", proof, op: .Some("state")).assert_caught()
 }
