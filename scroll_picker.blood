@@ -48,6 +48,7 @@ priv const PICKER_KEEPS: f32 = 0.998
 pub fn ScrollPicker.hear(mut s: ScrollPicker, event: ScrollPickerEvent, entries: [Entry], centers: [f32], view: f32, now_ms: u64) -> ScrollPickerDone {
     let n = std.num.min(entries.len(), centers.len())
     if n == 0 { return .Nothing }
+    let (entries, centers) = (entries[0..n], centers[0..n])
     match event {
         .Wheel(by) => {
             if s.held is .Some(_) { return .Nothing }

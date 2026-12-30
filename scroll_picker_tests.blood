@@ -103,6 +103,18 @@ test "a value of the application does not take the list from the hand" {
     assert held == 50.0 && s.middle == 180.0 && s.at == .Some(4)
 }
 
+test "an option without a center yet cannot be selected, and a center without an option neither" {
+    // Arrange
+    let (more, less) = (picker_at(4), picker_at(1))
+    let many = [Entry { text: "$i" } for i in 0..9u64]
+    // Act
+    let seen = [more.hear(e, many, PICKER_CENTERS, 120.0, 0) for e in [ScrollPickerEvent.Go(.Next), .Go(.Last), .Go(.PageNext), .Go(.Back)]]
+    let end = [less.hear(e, many[0..2], PICKER_CENTERS, 120.0, 0) for e in [ScrollPickerEvent.Go(.Last), .Wheel(90.0)]]
+    // Assert
+    assert seen == [ScrollPickerDone.Nothing, .Nothing, .Nothing, .Select(3)] && more.middle == 140.0
+    assert end == [ScrollPickerDone.Nothing, .Nothing] && less.middle == 60.0
+}
+
 // Every order of the events of a picker
 
 @derive(Eq, std.Hash, std.Show)
