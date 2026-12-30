@@ -134,3 +134,20 @@ test "in the scene a time on a clock of 12 hours takes its half with a letter" {
     // Assert
     assert t.app.value == .Some(DateValue { time: .Some(DayTime { hour: 19, minute: 30 }) }) && t.app.text() == "07:30 PM"
 }
+
+test "in the scene a date over another one is the new one, and a day that its month does not have is the last one" {
+    // Arrange
+    let t = stage_of<DueDate, DueMsg>(DueDate { value: .Some(november(15)), locale: SPANISH_AR })
+    let root = ui.key("root")
+    let field = root.child("date").child("field")
+    // Act
+    t.put(.Focus { id: field })
+    for c in "31/12/2026".chars() { t.put(.Commit { text: std.text.from_scalar(c) }) }
+    t.put(.Focus { id: root.child("after") })
+    let new = (t.app.value, t.app.text())
+    t.put(.Focus { id: field })
+    for c in "31/11".chars() { t.put(.Commit { text: std.text.from_scalar(c) }) }
+    t.put(.Focus { id: root.child("after") })
+    // Assert
+    assert new == (DateValue.parse("2026-12-31"), "31/12/2026") && t.app.value == .Some(november(30)) && t.app.text() == "30/11/2026"
+}

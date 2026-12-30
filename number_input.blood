@@ -279,7 +279,7 @@ priv fn NumberInputRules.text_style(r: NumberInputRules, plain: bool) -> NumberS
 }
 
 priv fn NumberInputRules.whole_range(r: NumberInputRules) -> NumberRange {
-    let small = r.range.small ?? round_to(r.range.step / 10.0, decimals_of(r.range.step) + 1)
+    let small = r.range.small ?? round_to(r.range.unit() / 10.0, decimals_of(r.range.unit()) + 1)
     NumberRange { small: .Some(small), ..r.range }
 }
 
@@ -319,10 +319,16 @@ priv fn NumberInput.plain_event(mut s: NumberInput, event: InputEvent, value: Op
 /// Steps from what the person wrote, or from 0. The text follows, also when the value is the same.
 priv fn NumberInput.step(mut s: NumberInput, steps: f64, size: NumberSize, by: NumberInputBy, rules: NumberInputRules, mut done: NumberInputDone) {
     let whole = rules.whole_range()
-    let range = if size is .Small { NumberRange { step: whole.small ?? whole.step, ..whole } } else { whole }
+    let small = whole.small ?? whole.unit()
+    let on_grid = whole.step > 0.0 || rules.range.small is .Some(_)
+    let range = if size is .Small && on_grid { NumberRange { step: small, ..whole } } else { whole }
     if rules.off || rules.read_only || rules.at_limit(done.value, steps > 0.0, range) { return }
     let from = if s.edited { match rules.read(s.input.text()) { .Empty => 0.0, .Number(n) => n, .Other => done.value ?? 0.0 } } else { done.value ?? 0.0 }
-    let to = if size is .Large { range.snap(std.f64.max(std.f64.min(from + steps * (range.large ?? range.step * 10.0), range.max), range.min)) } else { range.step_from(from, steps) }
+    let to = match size {
+        .Large => range.snap(number_limit(added_number(from, steps * range.far()), range.min, range.max))
+        .Small if !on_grid => range.snap(added_number(from, steps * small))
+        _ => range.step_from(from, steps)
+    }
     s.put(.Some(to), by, mut done)
     s.show(rules, done.value)
 }

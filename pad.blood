@@ -5,7 +5,12 @@ namespace behave
 pub struct Pad { pub held: bool = false }
 
 @derive(Eq, std.Show, Copy)
-pub struct PadAxis { pub min: f32 = 0.0, pub max: f32 = 1.0, pub step: f32 = 0.01 }
+pub struct PadAxis {
+    pub min: f32 = 0.0
+    pub max: f32 = 1.0
+    /// Zero: every value is good, and one step goes a hundredth of the axis.
+    pub step: f32 = 0.01
+}
 
 /// `x` goes from left to right, and `y` from the bottom to the top, like a chart.
 @derive(Eq, std.Show, Copy)
@@ -50,7 +55,7 @@ pub fn Pad.hear(mut s: Pad, event: PadEvent, value: Spot, range: PadRange) -> Pa
             s.held = false
             return .Keep(value)
         }
-        .Step(by) => (Spot { x: value.x + by.x * range.x.step, y: value.y + by.y * range.y.step }, true)
+        .Step(by) => (Spot { x: value.x + by.x * range.x.unit(), y: value.y + by.y * range.y.unit() }, true)
         .Page(up) => (Spot { y: value.y + (range.y.max - range.y.min) * (if up { 0.1f32 } else { -0.1f32 }), ..value }, true)
         .End(last) => (Spot { x: if last { range.x.max } else { range.x.min }, ..value }, true)
     }
@@ -102,6 +107,8 @@ fn pad_key(key: ui.KeyIn, mods: ui.Mods, rtl: bool) -> Option<PadEvent> {
 priv fn PadRange.under(r: PadRange, at: Spot) -> Spot { Spot { x: r.x.min + ui.clamp01(at.x) * (r.x.max - r.x.min), y: r.y.min + ui.clamp01(at.y) * (r.y.max - r.y.min) } }
 
 priv fn PadAxis.part(a: PadAxis, value: f32) -> f32 { if a.max == a.min { 0.0 } else { (value - a.min) / (a.max - a.min) } }
+
+priv fn PadAxis.unit(a: PadAxis) -> f32 { if a.step > 0.0 { a.step } else { (a.max - a.min) / 100.0 } }
 
 priv fn PadAxis.near(a: PadAxis, value: f32) -> f32 { near_step(value.to_f64(), a.min.to_f64(), a.max.to_f64(), a.step.to_f64()).to_f32() }
 

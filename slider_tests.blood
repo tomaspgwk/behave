@@ -96,6 +96,19 @@ test "a key that is held keeps its value one time" {
     assert first == .Set([51.0]) && second == .Set([61.0]) && rest == .Keep([61.0]) && again is .Nothing
 }
 
+test "without a step, the keys go a hundredth and a tenth of the line, and the gap counts in hundredths" {
+    // Arrange
+    let s = Slider {}
+    let rule = SliderRule { range: NumberRange { min: 0.0, max: 1.0, step: 0.0 }, gap: 5.0 }
+    // Act
+    let step = s.hear(.Step(.Step { up: true, size: .Step }), [0.3], rule)
+    let large = s.hear(.Step(.Step { up: true, size: .Large }), [0.3], rule)
+    let page = s.hear(.Page(true), [0.7], rule)
+    let back = s.hear(.Page(false), [0.3], rule)
+    // Assert
+    assert step == .Set([0.31]) && large == .Set([0.4]) && page == .Set([0.8]) && back == .Set([0.2]) && rule.moved([0.25, 0.75], 0, 0.9) == [0.7, 0.75]
+}
+
 test "Home and End go to the neighbors" {
     // Arrange
     let s = Slider { at: 1 }

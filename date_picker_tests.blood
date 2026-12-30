@@ -42,6 +42,30 @@ test "a written day is the value when the person leaves the field, and the calen
     assert c.value == b.value && c.text(false) == "03/12/2026"
 }
 
+test "a day written over another one is exactly the new one, with and without marks" {
+    // Arrange
+    let olds = ["2026-11-15", "2026-02-10", "2028-02-29"]
+    let good = true
+    let d = iso_day("2027-12-25")
+    // Act
+    while d.year < 2029 {
+        for locale in [ENGLISH_US, ENGLISH_GB, SPANISH_AR] {
+            let text = format_date(d, locale, locale.numeric)
+            for old in olds {
+                for typed in [text.clone(), text.replace("/", "")] {
+                    let b = trip(.One(parse_iso_date(old)), DatePickerRules {})
+                    b.locale = locale.clone()
+                    b.write(false, typed)
+                    good = good && b.value == .One(.Some(d)) && b.text(false) == text
+                }
+            }
+        }
+        d = d.add_days(1)
+    }
+    // Assert
+    assert good
+}
+
 test "a text that is not a good day stays, and shows as bad until it is one" {
     // Arrange
     let rules = DatePickerRules { calendar: CalendarRules { max: .Some(trip_day(10, 31)), unavailable: [.On(trip_day(10, 24))] } }

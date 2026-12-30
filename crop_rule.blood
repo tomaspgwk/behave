@@ -114,12 +114,14 @@ fn CropRule.shown(r: CropRule, c: Crop) -> Spot {
     Spot { x, y }
 }
 
-/// The smallest region, for its least size and for the largest zoom.
+/// The smallest region, for its least size and for the largest zoom. In a small image it is the
+/// largest one.
 fn CropRule.least(r: CropRule, shown: Spot, ratio: f32) -> Spot {
     let most = std.f32.max(1.0, r.zoom)
     let (w, h) = (std.f32.max(1.0, r.min_w), std.f32.max(1.0, r.min_h))
-    if ratio <= 0.0 { return Spot { x: std.f32.max(w, shown.x / most), y: std.f32.max(h, shown.y / most) } }
-    let wide = std.f32.max(std.f32.max(w, h * ratio), largest_crop(shown, ratio).x / most)
+    let full = largest_crop(shown, ratio)
+    if ratio <= 0.0 { return Spot { x: std.f32.min(full.x, std.f32.max(w, full.x / most)), y: std.f32.min(full.y, std.f32.max(h, full.y / most)) } }
+    let wide = std.f32.min(full.x, std.f32.max(std.f32.max(w, h * ratio), full.x / most))
     Spot { x: wide, y: wide / ratio }
 }
 

@@ -141,6 +141,18 @@ test "the small steps add up without an error, and show" {
     assert a.value == .Some(1.05) && whole == "12%" && percent.value == .Some(0.122) && percent.text() == "12.2%"
 }
 
+test "without a step, the keys go a hundredth, a tenth and a thousandth of the range from the value" {
+    // Arrange
+    let rules = NumberInputRules { range: NumberRange { min: 0.0, max: 1.0, step: 0.0 } }
+    let (step, large, small) = (amount(.Some(0.3), rules), amount(.Some(0.3), rules), amount(.Some(0.1234), rules))
+    // Act
+    step.key(.Up)
+    large.key(.PageUp)
+    small.key(.Up, NUMBER_ALT)
+    // Assert
+    assert step.value == .Some(0.31) && step.text() == "0.31" && large.value == .Some(0.4) && small.value == .Some(0.1244)
+}
+
 test "a percentage steps by the smallest one that it shows" {
     // Arrange
     let a = amount(.None, NumberInputRules { range: NumberRange { step: PERCENT_NUMBER.unit_step() }, style: PERCENT_NUMBER })

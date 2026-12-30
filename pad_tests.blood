@@ -14,6 +14,16 @@ test "a step does not add the error of the decimals, and stays on the surface" {
     assert past is .Keep(to) && to.y == 1.0
 }
 
+test "without a step, a key goes a hundredth of its axis, and ten with Shift" {
+    // Arrange
+    let s = Pad {}
+    let range = PadRange { x: PadAxis { min: 0.0, max: 200.0, step: 0.0 }, y: PadAxis { min: 0.0, max: 1.0, step: 0.0 } }
+    // Act
+    let done = s.hear(.Step(Spot { x: 1.0, y: 10.0 }), Spot { x: 30.5, y: 0.25 }, range)
+    // Assert
+    assert done is .Keep(to) && near_spot(to, Spot { x: 32.5, y: 0.35 })
+}
+
 test "the last step is the last that the axis has" {
     // Arrange
     let s = Pad {}

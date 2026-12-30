@@ -247,10 +247,89 @@ test "each day of several years goes in with its digits" {
     assert good
 }
 
-priv struct SegmentModel { moves: u64 = 5, shape: SegmentShape = DAY_ONLY, forget_leave: bool = false }
+/// Writes a date over an old one, digit by digit from the first part, and leaves it.
+priv fn desk_rewritten(old: str, text: str, locale: Locale) -> SegmentDesk {
+    let d = SegmentDesk.at(if locale.tag == "en-US" { .Month } else { .Day }, old)
+    for c in text.chars() { d.send(.Text { text: std.text.from_scalar(c) }, DAY_ONLY, locale) }
+    d.send(.Focus { field: .None }, DAY_ONLY, locale)
+    d
+}
+
+test "a date that a person writes over another one is exactly the new one" {
+    // Arrange
+    let olds = ["", "2026-11-15", "2026-02-10", "2026-11-30", "2027-01-31", "2028-02-29", "2027-02-28", "2026-12-01", "0001-01-01", "9999-12-31"]
+    let bad: Vec<str> = []
+    let d = iso_day("2027-01-01")
+    // Act
+    while d.year < 2029 {
+        for locale in [ENGLISH_US, ENGLISH_GB, SPANISH_AR] {
+            let text = format_date(d, locale, locale.numeric)
+            for old in olds {
+                for typed in [text.clone(), text.replace("/", "")] {
+                    let desk = desk_rewritten(old, typed, locale)
+                    if desk.iso() != d.iso() || desk.text(DAY_ONLY, locale) != text { bad.push("$old $typed ${desk.iso()}") }
+                }
+            }
+        }
+        d = d.add_days(1)
+    }
+    // Assert
+    assert bad == []
+}
+
+test "a day that its month does not have waits for the month, and the value stays" {
+    // Arrange
+    let d = desk_after(.Day, "2026-11-15", "31", DAY_ONLY, SPANISH_AR)
+    // Act
+    let waiting = (d.text(DAY_ONLY, SPANISH_AR), d.iso())
+    d.send(.Text { text: "/12" }, DAY_ONLY, SPANISH_AR)
+    // Assert
+    assert waiting == ("31/11/2026", "2026-11-15") && d.iso() == "2026-12-31" && d.changes == 1
+}
+
+test "a day that waits is the last one of its month when the month, the year or the date ends" {
+    // Arrange
+    let month = desk_after(.Day, "2026-11-15", "31/04", DAY_ONLY, SPANISH_AR)
+    let year = desk_after(.Day, "2028-11-15", "29/02/2027", DAY_ONLY, SPANISH_AR)
+    let away = desk_after(.Day, "2026-11-15", "31", DAY_ONLY, SPANISH_AR)
+    let enter = away.clone()
+    let time = desk_after(.Day, "2026-11-15T09:30", "31", DATE_CLOCK_12, SPANISH_AR)
+    // Act
+    away.send(.Focus { field: .None }, DAY_ONLY, SPANISH_AR)
+    enter.send(.Finish, DAY_ONLY, SPANISH_AR)
+    time.send(.Focus { field: .Some(.Hour) }, DATE_CLOCK_12, SPANISH_AR)
+    // Assert
+    assert month.iso() == "2026-04-30" && year.iso() == "2027-02-28" && away.iso() == "2026-11-30" && enter.iso() == "2026-11-30" && time.iso() == "2026-11-30T09:30"
+    assert away.text(DAY_ONLY, SPANISH_AR) == "30/11/2026" && enter.text(DAY_ONLY, SPANISH_AR) == "30/11/2026"
+}
+
+test "the arrows take a day that waits to the ends of its month" {
+    // Arrange
+    let up = desk_after(.Day, "2026-11-15", "31", DAY_ONLY, SPANISH_AR)
+    up.send(.Go { forward: false }, DAY_ONLY, SPANISH_AR)
+    let down = up.clone()
+    // Act
+    up.send(.Step { up: true, page: false }, DAY_ONLY, SPANISH_AR)
+    down.send(.Step { up: false, page: false }, DAY_ONLY, SPANISH_AR)
+    // Assert
+    assert up.iso() == "2026-11-01" && down.iso() == "2026-11-30"
+}
+
+@derive(Eq, std.Hash, std.Show, Copy)
+priv enum SegmentFault {
+    None
+    /// The focus moves without the end of its part.
+    ForgetPart
+    /// The focus leaves without the end of the date.
+    ForgetDate
+    /// The day changes when the person goes from it to the month.
+    AdaptEarly
+}
+
+priv struct SegmentModel { moves: u64 = 5, shape: SegmentShape = DAY_ONLY, locale: Locale = ENGLISH_US, fault: SegmentFault = .None }
 
 @derive(Eq, std.Hash, std.Show)
-priv struct SegmentWorld { desk: SegmentDesk, moves: u64 }
+priv struct SegmentWorld { desk: SegmentDesk, moves: u64, day_lost: bool = false }
 
 @derive(Eq, std.Show, Copy)
 priv enum SegmentAct { Digit { n: u64 }, Mark, Letter, Left, Right, Up, Down, Back, Finish, Away, Middle }
@@ -261,7 +340,7 @@ impl verify.Named<SegmentAct> for SegmentModel {
 
 impl verify.Model<SegmentWorld, SegmentAct> for SegmentModel {
     fn init(m: Self, mut out: Vec<SegmentWorld>) {
-        let first: DateField = if m.shape.date { .Month } else { .Hour }
+        let first: DateField = if !m.shape.date { .Hour } else if m.locale.tag == "en-US" { .Month } else { .Day }
         for value in ["", "2028-02-29T23:59"] {
             let desk = SegmentDesk.at(first, value)
             if desk.value is .Some(v) { desk.value = v.cut_to(m.shape) }
@@ -279,8 +358,12 @@ impl verify.Model<SegmentWorld, SegmentAct> for SegmentModel {
         let s = old.clone()
         s.moves -= 1
         let middle: DateField = if m.shape.date { .Day } else { .Minute }
-        if act is .Middle && m.forget_leave {
+        if act is .Middle && m.fault is .ForgetPart {
             s.desk.s.active = .Some(middle)
+            return .Some(s)
+        }
+        if act is .Away && m.fault is .ForgetDate && s.desk.s.typed is .None {
+            s.desk.s.active = .None
             return .Some(s)
         }
         let event: DateSegmentsEvent = match act {
@@ -296,7 +379,15 @@ impl verify.Model<SegmentWorld, SegmentAct> for SegmentModel {
             .Away => .Focus { field: .None }
             .Middle => .Focus { field: .Some(middle) }
         }
-        s.desk.send(event, m.shape, ENGLISH_US)
+        let day = segment_day(s.desk, m)
+        s.desk.send(event, m.shape, m.locale)
+        if old.desk.s.active is .Some(.Day) && s.desk.s.active is .Some(.Month) && act is .Mark | .Left | .Right {
+            if m.fault is .AdaptEarly && s.desk.s.fields is .Some(f) { s.desk.s.fields = .Some(f.with_real_day()) }
+            s.day_lost = segment_day(s.desk, m) != day
+        }
+        if act is .Digit(n) && old.desk.s.active is .Some(.Day) {
+            if old.desk.s.typed is .Some(t) { if t.number * 10 + n >= 1 && t.number * 10 + n <= 31 { s.day_lost = segment_day(s.desk, m) != .Some(t.number * 10 + n) } } else if n <= 3 { s.day_lost = s.desk.s.typed is .None }
+        }
         .Some(s)
     }
 
@@ -307,23 +398,42 @@ impl verify.Model<SegmentWorld, SegmentAct> for SegmentModel {
             if v.date is .Some(day) && Date.of(day.year, day.month, day.day) is .None { out.push(verify.FailureId.invariant("state", .Custom("a_value_is_a_real_date"))) }
             if v.date is .None && m.shape.date || (v.time is .None) != (m.shape.date && m.shape.time is .None) { out.push(verify.FailureId.invariant("state", .Custom("a_value_has_the_parts_of_its_input"))) }
         }
+        if s.day_lost { out.push(verify.FailureId.invariant("state", .Custom("a_day_that_a_person_writes_stays"))) }
+        let f = d.fields ?? DateFields.of(s.desk.value, m.shape)
+        let waits = f.has_false_day()
+        let too_large = f.with_real_day() != f
+        if too_large && !d.is_in_date() { out.push(verify.FailureId.invariant("state", .Custom("a_day_waits_only_while_the_focus_is_in_the_date"))) }
+        if d.typed is .None && !waits && s.desk.value is .Some(_) && f != DateFields.of(s.desk.value, m.shape) { out.push(verify.FailureId.invariant("state", .Custom("the_parts_show_the_value"))) }
         let empty = false
-        for p in d.parts(s.desk.value, m.shape, ENGLISH_US) {
+        for p in d.parts(s.desk.value, m.shape, m.locale) {
             if p.field is .None { continue }
             empty = empty || p.number is .None
-            if p.number is .Some(n) && (n < p.min || n > p.max) && d.typed is .None { out.push(verify.FailureId.invariant("state", .Custom("a_part_is_in_its_limits"))) }
+            if p.number is .Some(n) && (n < p.min || n > p.max) && d.typed is .None && !too_large { out.push(verify.FailureId.invariant("state", .Custom("a_part_is_in_its_limits"))) }
         }
-        if d.typed is .None && empty != (s.desk.value is .None) { out.push(verify.FailureId.invariant("state", .Custom("the_value_is_there_when_all_the_parts_are"))) }
+        if d.typed is .None && !waits && empty != (s.desk.value is .None) { out.push(verify.FailureId.invariant("state", .Custom("the_value_is_there_when_all_the_parts_are"))) }
     }
 }
 
+priv fn segment_day(d: SegmentDesk, m: SegmentModel) -> Option<u64> {
+    for p in d.s.parts(d.value, m.shape, m.locale) { if p.field is .Some(.Day) { return p.number } }
+    .None
+}
+
 test "model: the parts and the value agree in any order of keys" {
+    let day_first = verify.spec<SegmentModel, SegmentWorld, SegmentAct>(SegmentModel { locale: SPANISH_AR }).explore(.{ name: "segments", deadlock: false })
     let days = verify.spec<SegmentModel, SegmentWorld, SegmentAct>(SegmentModel {}).explore(.{ name: "segments", deadlock: false })
     let clock = verify.spec<SegmentModel, SegmentWorld, SegmentAct>(SegmentModel { shape: CLOCK_12 }).explore(.{ name: "segments", deadlock: false })
-    assert days.states_len() > 1000 && clock.states_len() > 1000
+    assert day_first.states_len() > 1000 && days.states_len() > 1000 && clock.states_len() > 1000
 }
 
 test "model: the check finds a focus that moves without the end of its part" {
-    let proof = verify.spec<SegmentModel, SegmentWorld, SegmentAct>(SegmentModel { moves: 3, forget_leave: true }).try_explore(.{ name: "segments", deadlock: false }).verdict
+    let proof = verify.spec<SegmentModel, SegmentWorld, SegmentAct>(SegmentModel { moves: 3, fault: .ForgetPart }).try_explore(.{ name: "segments", deadlock: false }).verdict
     verify.breaks("the_digit_stays_in_the_other_part", proof, op: .Some("state")).assert_caught()
+}
+
+test "model: the check finds a day that its month does not have after the focus left, and one that changes too early" {
+    for fault in [SegmentFault.ForgetDate, .AdaptEarly] {
+        let proof = verify.spec<SegmentModel, SegmentWorld, SegmentAct>(SegmentModel { moves: 4, locale: SPANISH_AR, fault }).try_explore(.{ name: "segments", deadlock: false }).verdict
+        verify.breaks(if fault is .ForgetDate { "the_day_is_not_real" } else { "the_day_is_lost" }, proof, op: .Some("state")).assert_caught()
+    }
 }

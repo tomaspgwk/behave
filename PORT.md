@@ -219,7 +219,7 @@ Paths are from `packages/core/src` of the original. "No counterpart" gives the r
 | Original | behave |
 | --- | --- |
 | `number.ts`, `index.ts` | No counterpart: they only export the other files. |
-| `steps.ts` | `number.blood`: `NumberRange`, `NumberMove`, `NumberScrub`, `decimals_of`, `round_to`, `wrap_number`. The snap points are parameters and not a part of the range, so that the range is `Copy`. |
+| `steps.ts` | `number.blood`: `NumberRange`, `NumberMove`, `NumberScrub`, `decimals_of`, `round_to`, `wrap_number`. The snap points are parameters and not a part of the range, so that the range is `Copy`. Different: without a step, an arrow goes a hundredth of the range and a large step a tenth. The original goes 1. |
 | `steps.ts`: `roundTo` | `round_to` rounds the decimal digits that a person reads, thus 1.005 gives 1.01. `toFixed` rounds the binary value and gives 1.00. |
 | `scale.ts` | `number.blood`: `fraction_of`, `value_at`, `NumberScale`. A scale of the application has no variant: give `fraction_of` the three numbers after its function, with `.Linear`. |
 | `keys.ts` | `number.blood`: `number_key`. It answers nothing with Ctrl or Command, a check that the original leaves to each caller. A key of an input method does not come as a key in `ui`. |
@@ -276,7 +276,7 @@ Paths are from `packages/core/src` of the original. "No counterpart" gives the r
 
 | Original | behave |
 | --- | --- |
-| `form.ts`: order of the first invalid control, reset, component validity | `form.blood`: `Form`, `FormCheck`, `FormProblem`. |
+| `form.ts`: order of the first invalid control, reset, component validity | `form.blood`: `Form`, `FormCheck`, `FormProblem`. `Form.sending` stops a second send before the answer. |
 | `components/field/field.ts`, `field-attrs.ts`, `field-control.ts`: when an error shows | `form.blood`: `Form.shown`. Nothing shows before a try to send, and a refusal of the server shows at once. |
 | Dirty and touched | `form.blood`: `FormCheck.dirty`, `is_form_dirty`, `Form.is_touched`. The original leaves them to the library of the form. The application compares the values, because they are its values. |
 | `form.ts`: hidden inputs, fieldsets, labels, `submitImplicitly`, messages of the browser, text before the hydration | No counterpart: they are of the DOM. `check_key` keeps the rule that Enter on a box sends its form. |
@@ -306,7 +306,7 @@ Paths are from `packages/core/src` of the original. "No counterpart" gives the r
 | `components/calendar/calendar-model.ts` | `calendar_model.blood`: `DateMatch`, `DateSpan`, `DateRangeRules`, `DateRangePick`, `calendar_key`, `month_to_show`, `CalendarGrid`, `months_span`, `toggle_date`. |
 | `calendar-model.ts`: `normalizeValue`, `selectedDates`, `isISOMonth` | No counterpart: the types do not permit a value with a wrong form. A month is the date of its first day. |
 | `components/date-input/date-input-model.ts` | `date_segments.blood`: `SegmentShape`, `DateValue`, `DateFields`, `DateSegment`, `DateSegments.parts`. |
-| `components/date-input/date-input-api.ts`: text, Backspace, paste, focus from part to part | `date_segments.blood`: `DateSegments.hear`, `date_segment_key`. |
+| `components/date-input/date-input-api.ts`: text, Backspace, paste, focus from part to part | `date_segments.blood`: `DateSegments.hear`, `date_segment_key`. Different: a person can write each day up to 31 over an old date. The day waits, and the value stays, until the month, the year or the date is complete. The original changes the day at once to the month of the old date, thus `31/12/2026` over `15/11/2026` gives a different date. |
 | `date-input-api.ts`: `problemOf` | `DateValue.problem` and `DateSegments.is_partial`. The days that nobody can select are `is_date_in`. |
 | `components/otp-input/otp-input-model.ts` | `otp_model.blood`: `OtpPattern`, `otp_code`, `otp_insert`, `otp_erase`, `otp_focus`, `otp_press`, `otp_key`, `otp_slots`. |
 | `otp-input-model.ts`: regular expression as a pattern | `OtpPattern.Only` with the characters. There are no regular expressions in the standard library. |
@@ -320,7 +320,7 @@ Rows for `PORT.md`. The files of the original are in `packages/core/src/foundati
 
 | Original | behave |
 |---|---|
-| `direct-manipulation/area.ts` | `pad.blood` (`area.blood` is another thing) |
+| `direct-manipulation/area.ts` | `pad.blood` (`area.blood` is another thing). Without a step, an arrow goes a hundredth of the axis. |
 | `direct-manipulation/hold.ts` | `hold.blood` |
 | `direct-manipulation/repeat.ts` | `repeat.blood` |
 | `direct-manipulation/move.ts` | `move.blood` |
@@ -842,7 +842,7 @@ For all of them: the value, the reset, the first value and the cancel of a chang
 
 | Original | behave |
 | --- | --- |
-| `slider/slider-values.ts` | `slider.blood`: `SliderRule.ends`, `moved`, `fit`, `part`, and private functions for the press. |
+| `slider/slider-values.ts` | `slider.blood`: `SliderRule.ends`, `moved`, `fit`, `part`, and private functions for the press. Without a step, the gap counts in hundredths of the line. |
 | `slider/slider-api.ts` | `slider.blood`: `Slider.hear`, `on_slider`. |
 | `slider-api.ts`: adjustment of a screen reader through the native input | No counterpart: `ui` has no such input. The node has the range for a screen reader. |
 | `slider/slider.ts`: format of the value | `format_number` and `format_number_range` of `number_text.blood`, with `NumberStyle.for_step`. |
@@ -895,7 +895,7 @@ For all of them: the value, the reset, the first value and the cancel of a chang
 | `image-cropper/image-cropper.ts`, `image-cropper/image-cropper-api.ts` | `image_cropper.blood`: `ImageCropper`, `on_crop`. |
 | `image-cropper-api.ts`: load of the image, and its error | The application loads the image, and then takes `CropRule.start`. |
 | `image-cropper-api.ts`: two fingers | No counterpart: `ui` has one pointer on the desktop. |
-| `image-cropper/image-cropper-geometry.ts` | `crop_rule.blood`: `CropRule`, `CropLayout`. The region never goes out of the image when it goes to whole pixels. |
+| `image-cropper/image-cropper-geometry.ts` | `crop_rule.blood`: `CropRule`, `CropLayout`. The region never goes out of the image when it goes to whole pixels. In an image smaller than the least size, the region is the largest one that fits. |
 | `image-cropper/image-cropper-parts.ts` | `on_crop` for the region, its handles and the frame. The line of the zoom is `on_slider` with `CropEvent.ZoomTo` and `Rest`. The grid, the shape of a circle and the attributes are a look. |
 
 ### waterfall
