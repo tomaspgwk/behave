@@ -1,0 +1,42 @@
+/// A text field that nobody sees, over a control that draws its own text, as the slots of a code. A
+/// paste, a copy and an input method work as in each text field.
+namespace behave
+
+/// What a person did with the text.
+@derive(Eq, std.Show)
+pub enum CaughtText {
+    Write { text: str }
+    Paste { text: str }
+    Erase { backward: bool }
+    /// The selected text is in the clipboard.
+    Cut
+    Undo
+    Redo
+    /// The selected bytes, as after Control with A.
+    Select { range: TextRange }
+}
+
+/// Draws the field, as large as its parent. `text` is what a screen reader says and what a copy
+/// takes, and `selection` has its selected bytes. For the keys and the pointer, use
+/// `on_input_masked` after it, without `.Text`: the field gives the text.
+pub fn catch_text<Msg>(mut v: ui.View<Msg>, key: str, label: str, text: str, selection: TextRange, send: |move CaughtText| -> Msg) {
+    let line = ui.TextField {}
+    line.set(text)
+    line.select(selection.start, selection.end)
+    // The opacity is not zero, because `ui` gives no key to a node that is not on the screen.
+    let unseen = v.style(ui.Style { opacity: 0.001 })
+    v.text_field(key, label, line, ui.FieldSpec { h: .Fill, style: unseen }) { move change => send(caught(change)) }
+}
+
+priv fn caught(change: ui.FieldChange) -> CaughtText {
+    match change.operation {
+        .Type | .Commit => .Write(change.text.clone())
+        .Paste => .Paste(change.text.clone())
+        .Backspace => .Erase(true)
+        .ForwardDelete => .Erase(false)
+        .Cut => .Cut
+        .Undo => .Undo
+        .Redo => .Redo
+        .Select => .Select(TextRange { start: change.selection.start(), end: change.selection.end() })
+    }
+}

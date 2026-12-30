@@ -1,0 +1,224 @@
+namespace behave
+
+/// A code with its value, as an application has it.
+priv struct CodeBox { s: OtpInput = OtpInput {}, value: str = "", rules: OtpInputRules = OtpInputRules { length: 4 }, full: Vec<str> = [], now: u64 = 0, refuses: bool = false }
+
+priv fn CodeBox.send(mut b: CodeBox, event: OtpInputEvent) {
+    let done = b.s.hear(event, b.value, b.rules, b.now)
+    if b.refuses { return }
+    match done {
+        .Nothing => {}
+        .Change(value) => b.value = value.clone()
+        .Full(value) => {
+            b.value = value.clone()
+            b.full.push(value.clone())
+        }
+    }
+}
+
+priv fn CodeBox.write(mut b: CodeBox, text: str) { for c in text.chars() { b.send(.Text(.Write(std.text.from_scalar(c)))) } }
+
+test "a code fills its slots one by one, and is full with the last one" {
+    // Arrange
+    let b = CodeBox {}
+    b.send(.Focus)
+    // Act
+    b.write("12x")
+    let two = [slot.active for slot in b.s.slots(b.value, b.rules)]
+    b.write("34")
+    // Assert
+    assert two == [false, false, true, false] && b.value == "1234" && b.full == ["1234"] && b.s.slots(b.value, b.rules)[3].active
+}
+
+test "a pasted code goes in at once, and a text that is not one does not" {
+    // Arrange
+    let b = CodeBox {}
+    b.send(.Focus)
+    // Act
+    b.send(.Text(.Paste("no code")))
+    let none = b.value.clone()
+    b.send(.Text(.Paste("12-34")))
+    // Assert
+    assert none == "" && b.value == "1234" && b.full == ["1234"]
+}
+
+test "the undo gives back the code before, and the letters of one time go together" {
+    // Arrange
+    let b = CodeBox {}
+    b.send(.Focus)
+    b.write("12")
+    b.now = 5000
+    b.send(.Text(.Erase(true)))
+    // Act
+    b.send(.Text(.Undo))
+    let first = b.value.clone()
+    b.send(.Text(.Undo))
+    let second = b.value.clone()
+    b.send(.Text(.Redo))
+    // Assert
+    assert first == "12" && second == "" && b.value == "12"
+}
+
+test "a code of the application starts the undo again, and the selection goes after it" {
+    // Arrange
+    let b = CodeBox {}
+    b.send(.Focus)
+    b.write("12")
+    // Act
+    b.value = b.rules.clean("7x89")
+    let active = [slot.active for slot in b.s.slots(b.value, b.rules)]
+    b.send(.Text(.Undo))
+    // Assert
+    assert b.value == "789" && active == [false, false, false, true]
+}
+
+test "a code that the application refuses goes back" {
+    // Arrange
+    let b = CodeBox { refuses: true }
+    b.send(.Focus)
+    // Act
+    b.write("1")
+    // Assert
+    assert b.value == "" && b.s.slots(b.value, b.rules)[0].active
+}
+
+test "a code that is off or read only does not change, and is not active without the focus" {
+    // Arrange
+    let off = CodeBox { value: "12", rules: OtpInputRules { length: 4, off: true } }
+    let locked = CodeBox { value: "12", rules: OtpInputRules { length: 4, read_only: true } }
+    // Act
+    off.send(.Focus)
+    off.write("3")
+    locked.send(.Focus)
+    locked.write("3")
+    let on = locked.s.slots(locked.value, locked.rules)[2].active
+    locked.send(.Blur)
+    // Assert
+    assert off.value == "12" && !off.s.focused && locked.value == "12" && on && !locked.s.slots(locked.value, locked.rules)[2].active
+}
+
+test "a part of a code is a problem, and an empty one only when it is necessary" {
+    // Arrange
+    let rules = OtpInputRules { length: 4 }
+    // Act
+    let seen = [rules.problem("12", false), rules.problem("", false), rules.problem("", true), rules.problem("1234", true), rules.problem("12a4", false)]
+    // Assert
+    assert seen == [.Some(.TooShort), .None, .Some(.Missing), .None, .Some(.WrongPattern)]
+}
+
+// The code in a window: slots of 40 by 40
+
+priv enum CodeMsg { Hear { event: OtpInputEvent } }
+
+impl ui.App<CodeMsg> for CodeBox {
+    fn draw(b: Self, mut v: ui.View<CodeMsg>) {
+        v.col("root", ui.Box { h: .Fill }) { mut v =>
+            v.stack("code", ui.Box { w: .Fixed(160.0), h: .Fixed(40.0) }) { mut v =>
+                v.rect("slots", ui.Box { w: .Fill, h: .Fill })
+                otp_field(mut v, "field", "Code", b.s, b.value, b.rules, [Area { x: i.to_f32() * 40.0, w: 40.0, h: 40.0 } for i in 0..4u64]) { move e => .Hear(move e) }
+            }
+        }
+    }
+    fn on(mut b: Self, msg: CodeMsg, mut _cmds: ui.Cmds<CodeMsg>) {
+        let .Hear(e) = msg
+        b.send(e)
+    }
+}
+
+test "in the scene a person writes a code, goes back to a slot, and copies and pastes" {
+    // Arrange
+    let t = stage_of<CodeBox, CodeMsg>(CodeBox {})
+    let field = ui.key("root").child("code").child("field")
+    let cmd = ui.Mods { cmd: true }
+    // Act
+    t.keys([.Tab])
+    for c in ["1", "2", "3"] { t.put(.Commit { text: c.clone() }) }
+    t.click(field, 50.0, 20.0)
+    t.put(.Commit { text: "9" })
+    let changed = (t.app.value.clone(), t.app.s.selection)
+    t.keys([.Left, .Backspace])
+    let erased = t.app.value.clone()
+    t.put(.Key { key: .Char('z'), mods: cmd })
+    let back = t.app.value.clone()
+    t.put(.Key { key: .Char('a'), mods: cmd })
+    t.put(.Key { key: .Char('x'), mods: cmd })
+    let cut = t.app.value.clone()
+    t.put(.Key { key: .Char('v'), mods: cmd })
+    // Assert
+    assert changed == ("193", TextRange { start: 2, end: 3 }) && erased == "13" && back == "193" && cut == "" && t.app.value == "193" && t.scene.focused() == field
+}
+
+// Every order of edits, of the undo and of codes of the application
+
+@derive(Eq, std.Hash, std.Show)
+priv struct CodeWorld { s: OtpInput = OtpInput {}, value: str = "", moves: u64, past: Vec<str> = [], lied: bool = false }
+
+@derive(Eq, std.Show, Copy)
+priv enum CodeAct { One, Two, Whole, Erase, Undo, First, Blur, Focus, Other }
+
+/// `forget` does not keep the code before an erase.
+priv struct CodeModel { forget: bool = false }
+
+priv fn code_rules() -> OtpInputRules { OtpInputRules { length: 3 } }
+
+impl verify.Named<CodeAct> for CodeModel { fn action_name(_m: Self, a: CodeAct) -> str { std.text.show(a) } }
+
+impl verify.Model<CodeWorld, CodeAct> for CodeModel {
+    fn init(_m: Self, mut out: Vec<CodeWorld>) { out.push(CodeWorld { moves: 6 }) }
+
+    fn actions(_m: Self, w: CodeWorld, mut out: Vec<CodeAct>) {
+        if w.moves == 0 { return }
+        for a in [CodeAct.One, .Two, .Whole, .Erase, .Undo, .First, .Blur, .Focus, .Other] { out.push(a) }
+    }
+
+    fn step(m: Self, old: CodeWorld, act: CodeAct) -> Option<CodeWorld> {
+        let w = old.clone()
+        w.moves -= 1
+        if act is .Other {
+            w.value = "9"
+            // The same code is not a new one, thus its undo stays.
+            if old.value != "9" { w.past = [] }
+            return .Some(w)
+        }
+        let event: OtpInputEvent = match act {
+            .One => .Text(.Write("1"))
+            .Two => .Text(.Paste("2 x"))
+            .Whole => .Text(.Paste("12-3"))
+            .Erase => .Text(.Erase(true))
+            .Undo => .Text(.Undo)
+            .First => .Press(0)
+            .Blur => .Blur
+            _ => .Focus
+        }
+        let history = w.s.history.clone()
+        // Each edit is far from the one before, thus each one has its own undo.
+        let done = w.s.hear(event, w.value, code_rules(), (10 - w.moves) * 1000)
+        if m.forget && act is .Erase { w.s.history = move history }
+        let next = match done { .Nothing => w.value.clone(), .Change(v) => v.clone(), .Full(v) => v.clone() }
+        w.lied = (done is .Full(_)) != (!(done is .Nothing) && next.len() == 3)
+        if act is .Undo {
+            let want = if w.past.is_empty() { w.value.clone() } else { w.past.pop() ?? "" }
+            w.lied = w.lied || next != want
+        } else if next != w.value { w.past.push(w.value.clone()) }
+        w.value = move next
+        .Some(w)
+    }
+
+    fn check(_m: Self, w: CodeWorld, mut out: Vec<verify.FailureId>) {
+        let rules = code_rules()
+        let active = w.s.slots(w.value, rules).filter { slot => slot.active }
+        must(!w.lied, "the_undo_gives_the_code_before", mut out)
+        must(rules.clean(w.value) == w.value, "the_code_fits_its_slots", mut out)
+        must(if w.s.focused { active.len() == 1 } else { active.is_empty() }, "one_slot_is_active_with_the_focus", mut out)
+    }
+}
+
+test "model: the undo gives each code back, in any order of edits" {
+    let space = verify.spec<CodeModel, CodeWorld, CodeAct>(CodeModel {}).explore(.{ name: "otp_input", deadlock: false })
+    assert space.states_len() > 500
+}
+
+test "model: the check finds a code that forgets an edit" {
+    let proof = verify.spec<CodeModel, CodeWorld, CodeAct>(CodeModel { forget: true }).try_explore(.{ name: "otp_input", deadlock: false }).verdict
+    verify.breaks("an_edit_has_no_undo", proof, op: .Some("state")).assert_caught()
+}

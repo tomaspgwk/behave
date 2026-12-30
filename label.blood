@@ -1,0 +1,25 @@
+/// The text that names a control: a press on it is for the control.
+namespace behave
+
+@derive(Eq, std.Show, Copy)
+pub enum LabelFor {
+    /// The control gets the focus, as a text field. `Tab` goes past its name.
+    Focus
+    /// The control is a box, a switch or a button, and the label presses it.
+    Press
+}
+
+/// Makes the node just closed the name of a control. With `msg`, the application gives the focus to
+/// the control or presses it. It is also for the space around a text field, with its icons: a
+/// control in the node keeps its own press.
+pub fn on_label<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, kind: LabelFor, off: bool, move msg: Msg) {
+    if off { return }
+    v.on_input_masked(ui.InputMask.of(.Down).with(.Up).with(.Focus), { move e =>
+        match e.kind {
+            .Down { button: .Left, .. } => .Take
+            .Up { button: .Left } => if e.x >= 0.0 && e.y >= 0.0 && e.x <= e.rect.w && e.y <= e.rect.h { .Send(msg.clone()) } else { .Pass }
+            .Focus => if kind is .Focus && !e.mods.shift { .Send(msg.clone()) } else { .Pass }
+            _ => .Pass
+        }
+    })
+}

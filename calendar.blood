@@ -1,0 +1,323 @@
+/// Months of days in which a person selects one day, many days or a range.
+namespace behave
+
+/// The value of the application. Its kind says how many days a person selects.
+@derive(Eq, std.Hash, std.Show)
+pub enum CalendarValue {
+    One { date: Option<Date> }
+    /// In their order.
+    Many { dates: Vec<Date> }
+    Range { span: Option<DateSpan> }
+}
+
+@derive(Eq, std.Show)
+pub struct CalendarRules {
+    pub min: Option<Date> = .None
+    pub max: Option<Date> = .None
+    /// These days can have the focus, but nobody can select them.
+    pub unavailable: Vec<DateMatch> = []
+    /// How many months are on the screen.
+    pub months: u64 = 1
+    /// The months turn all together, and not one by one.
+    pub by_page: bool = false
+    pub grid: CalendarGrid = CalendarGrid {}
+    pub range: DateRangeRules = DateRangeRules {}
+    /// A press on the selected day takes the value away.
+    pub deselects: bool = false
+    pub off: bool = false
+    pub read_only: bool = false
+    pub rtl: bool = false
+}
+
+@derive(Eq, std.Hash, std.Show, Copy)
+pub struct Calendar {
+    /// The first month on the screen, as its first day.
+    pub month: Date
+    /// The last day that had the focus. `Calendar.stop` is the one that has it now.
+    pub focused: Option<Date> = .None
+    pub pick: DateRangePick = DateRangePick {}
+    /// Where the range would end, while a person makes it.
+    pub hover: Option<Date> = .None
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum CalendarEvent {
+    /// `outside`: the cell shows a day of the month before or after its own.
+    Press { date: Date, outside: bool }
+    /// Space or Enter on the day with the focus.
+    Pick
+    /// A key moved the focus.
+    Go { to: Date }
+    /// The pointer is on a day, or on none.
+    Hover { date: Option<Date> }
+    /// Escape.
+    Cancel
+    /// The buttons "Previous" and "Next".
+    Turn { forward: bool }
+    /// A list of months or of years.
+    Month { month: u64 }
+    Year { year: u64 }
+}
+
+@derive(Eq, std.Show)
+pub enum CalendarDone {
+    Nothing
+    Change { value: CalendarValue }
+    /// The person completed a choice, also when the value is the same: a window with the calendar
+    /// can close.
+    Chosen { value: CalendarValue }
+}
+
+/// What a cell shows.
+@derive(Eq, std.Show, Copy)
+pub struct CalendarDay {
+    pub date: Date
+    pub outside: bool
+    pub hidden: bool
+    pub selected: bool
+    pub today: bool
+    /// It has the focus when the calendar has it.
+    pub stop: bool
+    /// A press does not select it.
+    pub off: bool
+    pub unavailable: bool
+    pub range_start: bool
+    pub range_end: bool
+    /// It is between the two ends.
+    pub range_middle: bool
+    /// Its range is not the value yet.
+    pub preview: bool
+}
+
+/// A calendar that shows the first day of the value, or today.
+pub fn Calendar.open(value: CalendarValue, rules: CalendarRules, today: Date) -> Calendar {
+    Calendar { month: (value.first() ?? today.clamp(rules.min, rules.max)).first_of_month() }
+}
+
+pub fn Calendar.hear(mut s: Calendar, event: CalendarEvent, value: CalendarValue, rules: CalendarRules, today: Date) -> CalendarDone {
+    if rules.off { return .Nothing }
+    match event {
+        .Press { date, outside } => {
+            let done = s.choose(date, value, rules)
+            if !rules.is_in(date) { return done }
+            s.focused = .Some(date)
+            if outside { s.show(date, rules) }
+            done
+        }
+        .Pick => {
+            let date = s.stop(value, rules, today)
+            s.focused = .Some(date)
+            s.choose(date, value, rules)
+        }
+        .Go(to) => {
+            let date = to.clamp(rules.min, rules.max)
+            s.focused = .Some(date)
+            s.show(date, rules)
+            if s.pick.start is .Some(_) { s.hover = .Some(date) }
+            .Nothing
+        }
+        .Hover(date) => {
+            if s.pick.start is .Some(_) { s.hover = if date is .Some(_) { date } else { s.focused } }
+            .Nothing
+        }
+        .Cancel => {
+            s.cancel()
+            .Nothing
+        }
+        .Turn(forward) => {
+            if s.turn(rules, forward) is .Some(month) { s.month = month }
+            .Nothing
+        }
+        .Month(month) => {
+            if Date.of(s.month.year, month, 1) is .Some(date) { s.month = rules.month_in(date) }
+            .Nothing
+        }
+        .Year(year) => {
+            if Date.of(year, s.month.month, 1) is .Some(date) { s.month = rules.month_in(date) }
+            .Nothing
+        }
+    }
+}
+
+/// Turns the months until `date` is on the screen, for a value that comes from another place.
+pub fn Calendar.show(mut s: Calendar, date: Date, rules: CalendarRules) { s.month = month_to_show(date, s.month, rules.months, rules.by_page) }
+
+/// Drops the start of a range that has no end.
+pub fn Calendar.cancel(mut s: Calendar) {
+    s.pick.cancel()
+    s.hover = .None
+}
+
+/// The day that has the focus: the last one, or the selected one, or today, or the first one that a
+/// person can select.
+pub fn Calendar.stop(s: Calendar, value: CalendarValue, rules: CalendarRules, today: Date) -> Date {
+    let shown = months_span(s.month, rules.months)
+    if s.focused is .Some(date) && shown.has(date) && rules.is_in(date) { return date }
+    for date in value.dates() { if shown.has(date) && rules.is_on(date) { return date } }
+    if shown.has(today) && rules.is_on(today) { return today }
+    let first = shown.start.clamp(rules.min, rules.max)
+    let date = first
+    while date <= shown.end {
+        if rules.is_on(date) { return date }
+        if date == LAST_DATE { break }
+        date = date.add_days(1)
+    }
+    first
+}
+
+/// The first month after "Previous" or "Next". Nothing: the button is off.
+pub fn Calendar.turn(s: Calendar, rules: CalendarRules, forward: bool) -> Option<Date> {
+    if rules.off { return .None }
+    let last = s.month.add_months(rules.count() - 1)
+    if !forward && rules.min is .Some(min) && min.first_of_month() >= s.month { return .None }
+    if forward && rules.max is .Some(max) && max.first_of_month() <= last { return .None }
+    let by = if rules.by_page { rules.count() } else { 1 }
+    let to = s.month.add_months(if forward { by } else { -by }).first_of_month()
+    if to == s.month { .None } else { .Some(to) }
+}
+
+/// The name of the months on the screen. `pattern` has a month and a year, as `Locale.month_year`.
+/// A screen reader says it after each turn when its node has `describe_live_polite`.
+pub fn Calendar.heading(s: Calendar, rules: CalendarRules, locale: Locale, pattern: str) -> str {
+    format_date_range(s.month, s.month.add_months(rules.count() - 1), locale, pattern)
+}
+
+/// The weeks of the month number `index` on the screen.
+pub fn Calendar.weeks(s: Calendar, rules: CalendarRules, index: u64) -> Vec<[CalendarCell; 7]> { rules.grid.weeks(s.month, index, rules.count().to_u64()) }
+
+pub fn Calendar.day(s: Calendar, cell: CalendarCell, value: CalendarValue, rules: CalendarRules, today: Date) -> CalendarDay {
+    let date = cell.date
+    let making = s.pick.start is .Some(_)
+    let span: Option<DateSpan> = if s.pick.start is .Some(start) && value is .Range(_) { s.pick.preview(s.hover ?? start, rules.range, { d => is_date_in(d, rules.unavailable) }) } else if value is .Range(held) { held } else { .None }
+    let in_range = span is .Some(r) && r.has(date)
+    let range_start = span is .Some(r) && r.start == date
+    let range_end = span is .Some(r) && r.end == date
+    let refused = s.pick.start is .Some(start) && start != date && !rules.takes_span(DateSpan.of(start, date))
+    CalendarDay {
+        date
+        outside: cell.outside
+        hidden: cell.hidden
+        selected: in_range || value.has_day(date)
+        today: date == today
+        stop: !rules.off && !cell.outside && date == s.stop(value, rules, today)
+        off: rules.off || refused || !rules.is_on(date)
+        unavailable: is_date_in(date, rules.unavailable)
+        range_start
+        range_end
+        range_middle: in_range && !range_start && !range_end
+        preview: in_range && making
+    }
+}
+
+/// The cell at a place of the calendar. `areas` has the place of the days of each month, without
+/// the names of the days of the week.
+pub fn Calendar.cell_at(s: Calendar, rules: CalendarRules, areas: [Area], x: f32, y: f32) -> Option<CalendarCell> {
+    for i in 0..areas.len() {
+        let a = areas[i]
+        if !a.holds(Spot { x, y }) || a.w <= 0.0 || a.h <= 0.0 { continue }
+        let weeks = s.weeks(rules, i)
+        let row = std.num.min(((y - a.y) / a.h * weeks.len().to_f32()).to_u64(), weeks.len() - 1)
+        let col = std.num.min(((x - a.x) / a.w * 7.0).to_u64(), 6)
+        let cell = weeks[row][if rules.rtl { 6 - col } else { col }]
+        return if cell.hidden { .None } else { .Some(cell) }
+    }
+    .None
+}
+
+/// The twelve months for a list, with their names. The ones out of the limits are off.
+pub fn Calendar.month_entries(s: Calendar, rules: CalendarRules, names: [str; 12]) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    for i in 0..12u64 {
+        let month = Date { month: i + 1, ..s.month }
+        out.push(Entry { text: names[i].clone(), off: rules.month_in(month) != month })
+    }
+    out
+}
+
+/// The first and the last year for a list: the ones of the limits, or ten around the present one.
+pub fn Calendar.years(s: Calendar, rules: CalendarRules) -> (u64, u64) {
+    let year = s.month.year
+    let first = if rules.min is .Some(min) { min.year } else { std.num.max(year.saturating_sub(10), 1) }
+    let last = if rules.max is .Some(max) { max.year } else { std.num.min(year + 10, LAST_DATE.year) }
+    (std.num.min(year, first), std.num.max(year, last))
+}
+
+/// Whether a person could select this value now, thus a button with it is on.
+pub fn CalendarRules.takes(r: CalendarRules, value: CalendarValue) -> bool {
+    if r.off || r.read_only { return false }
+    for date in value.dates() { if !r.is_on(date) { return false } }
+    if value is .Range(.Some(span)) { r.takes_span(span) } else { true }
+}
+
+/// Whether a person can select a day by itself.
+pub fn CalendarRules.is_on(r: CalendarRules, date: Date) -> bool { r.is_in(date) && !is_date_in(date, r.unavailable) }
+
+/// The selected days in order: for a range, its two ends.
+pub fn CalendarValue.dates(v: CalendarValue) -> Vec<Date> {
+    match v {
+        .One(.Some(date)) => [date]
+        .Many(dates) => dates.clone()
+        .Range(.Some(span)) => [span.start, span.end]
+        _ => []
+    }
+}
+
+pub fn CalendarValue.first(v: CalendarValue) -> Option<Date> {
+    let dates = v.dates()
+    if dates.is_empty() { .None } else { .Some(dates[0]) }
+}
+
+/// The value of the same kind without a day.
+pub fn CalendarValue.emptied(v: CalendarValue) -> CalendarValue { match v { .One(_) => .One(.None), .Many(_) => .Many([]), .Range(_) => .Range(.None) } }
+
+/// Puts the behavior on the node just closed, which has all the months and is one stop of `Tab`.
+/// `areas` is the one of `Calendar.cell_at`. `said` is the full name of `Calendar.stop`. The cells
+/// MUST NOT have a handler of their own.
+pub fn on_calendar<Msg>(mut v: ui.View<Msg>, s: Calendar, value: CalendarValue, rules: CalendarRules, today: Date, areas: [Area], name: str, said: str, send: |CalendarEvent| -> Msg) {
+    let stop = s.stop(value, rules, today)
+    let making = s.pick.start is .Some(_)
+    v.on_input({ move e =>
+        match e.kind {
+            .Down { button: .Left, .. } => if s.cell_at(rules, areas, e.x, e.y) is .Some(c) { .Send(send(.Press { date: c.date, outside: c.outside })) } else { .Take }
+            .Move => if making && s.cell_at(rules, areas, e.x, e.y) is .Some(c) && s.hover != .Some(c.date) { .Send(send(.Hover(.Some(c.date)))) } else { .Pass }
+            .Leave => if making && s.hover is .Some(_) { .Send(send(.Hover(.None))) } else { .Pass }
+            .Key { key, repeat } => {
+                if is_press_key(key) && !has_command(e.mods) { return if repeat { .Take } else { .Send(send(.Pick)) } }
+                if key is .Escape { return if making { .Send(send(.Cancel)) } else { .Pass } }
+                if calendar_key(key, e.mods, stop, rules.grid.week_start, rules.rtl, rules.min, rules.max) is .Some(to) { .Send(send(.Go(to))) } else { .Pass }
+            }
+            _ => .Pass
+        }
+    })
+    v.describe_label(name)
+    v.describe((if rules.off { ui.DISABLED } else { 0 }) | (if rules.read_only { ui.READ_ONLY } else { 0 }), said)
+}
+
+/// Applies a press or Enter to the value.
+priv fn Calendar.choose(mut s: Calendar, date: Date, value: CalendarValue, rules: CalendarRules) -> CalendarDone {
+    if rules.read_only || !rules.is_on(date) { return .Nothing }
+    match value {
+        .One(held) => if rules.deselects && held == .Some(date) { .Change(.One(.None)) } else { .Chosen(.One(.Some(date))) }
+        .Many(dates) => .Change(.Many(toggle_date(dates, date)))
+        .Range(_) => {
+            let span = s.pick.press(date, rules.range, { d => is_date_in(d, rules.unavailable) })
+            s.hover = if s.pick.start is .Some(_) { .Some(date) } else { .None }
+            if span is .Some(r) { .Chosen(.Range(.Some(r))) } else { .Nothing }
+        }
+    }
+}
+
+priv fn CalendarValue.has_day(v: CalendarValue, date: Date) -> bool { match v { .One(held) => held == .Some(date), .Many(dates) => dates.contains(date), .Range(_) => false } }
+
+priv fn CalendarRules.count(r: CalendarRules) -> i64 { std.num.max(r.months, 1).to_i64() }
+
+priv fn CalendarRules.is_in(r: CalendarRules, date: Date) -> bool { date.clamp(r.min, r.max) == date }
+
+priv fn CalendarRules.takes_span(r: CalendarRules, span: DateSpan) -> bool { r.range.takes(span, { d => is_date_in(d, r.unavailable) }) }
+
+/// The month between the ones of the limits.
+priv fn CalendarRules.month_in(r: CalendarRules, month: Date) -> Date {
+    if r.min is .Some(min) && month < min.first_of_month() { return min.first_of_month() }
+    if r.max is .Some(max) && month > max.first_of_month() { return max.first_of_month() }
+    month
+}

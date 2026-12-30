@@ -1,0 +1,38 @@
+namespace behave
+
+test "each shortcut leaves a key for a new line" {
+    // Arrange
+    let cases = [ui.Mods {}, ui.Mods { shift: true }, ui.Mods { cmd: true }, ui.Mods { cmd: true, shift: true }, ui.Mods { opt: true }]
+    // Act
+    let enter = [textarea_submits(.Enter, m, .Enter) for m in cases]
+    let with_mod = [textarea_submits(.Enter, m, .ModEnter) for m in cases]
+    // Assert
+    assert enter == [true, false, false, false, false] && with_mod == [false, false, true, false, false] && !textarea_submits(.Space, ui.Mods {}, .Enter)
+}
+
+@derive(Eq, Copy)
+priv enum TextareaMsg { Send, Pass }
+priv struct TextareaApp { line: ui.TextField = ui.TextField {}, sent: u64 = 0, passed: u64 = 0 }
+
+impl ui.App<TextareaMsg> for TextareaApp {
+    fn draw(a: Self, mut v: ui.View<TextareaMsg>) {
+        v.col("root", ui.Box { h: .Fill }) { mut v =>
+            v.platform_field("text", "Message", a.line.value, a.line.selection, a.line.rev, true, ui.FieldSpec { h: .Fixed(60.0) })
+            on_textarea(mut v, .Enter, .Send)
+            v.key(.Enter, ui.Mods { cmd: true }, .Pass)
+        }
+    }
+    fn on(mut a: Self, msg: TextareaMsg, mut _cmds: ui.Cmds<TextareaMsg>) { if msg is .Send { a.sent += 1 } else { a.passed += 1 } }
+}
+
+test "in the scene Enter in the editor sends the text, and another key goes on" {
+    // Arrange
+    let t = stage_of<TextareaApp, TextareaMsg>(TextareaApp {})
+    t.put(.Focus { id: ui.key("root").child("text") })
+    // Act
+    t.keys([.Enter])
+    t.put(.Key { key: .Enter, mods: ui.Mods { shift: true } })
+    t.put(.Key { key: .Enter, mods: ui.Mods { cmd: true } })
+    // Assert
+    assert t.app.sent == 1 && t.app.passed == 1
+}

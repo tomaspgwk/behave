@@ -1,0 +1,346 @@
+namespace behave
+
+priv const OCTOBER_16: Date = Date { year: 2026, month: 10, day: 16 }
+
+priv fn october(day: u64) -> Date { Date { year: 2026, month: 10, day } }
+priv fn one_day_value(day: Date) -> CalendarValue { .One(.Some(day)) }
+priv fn no_range_value() -> CalendarValue { .Range(.None) }
+
+/// A calendar with a value, as an application has it.
+priv struct DayBook { s: Calendar, value: CalendarValue, rules: CalendarRules, chosen: u64 = 0 }
+
+priv fn day_book(value: CalendarValue, rules: CalendarRules) -> DayBook { DayBook { s: Calendar.open(value, rules, OCTOBER_16), value: value.clone(), rules: rules.clone() } }
+
+priv fn DayBook.send(mut b: DayBook, event: CalendarEvent) {
+    match b.s.hear(event, b.value, b.rules, OCTOBER_16) {
+        .Nothing => {}
+        .Change(value) => b.value = value.clone()
+        .Chosen(value) => {
+            b.value = value.clone()
+            b.chosen += 1
+        }
+    }
+}
+
+priv fn DayBook.press(mut b: DayBook, days: [Date]) { for date in days { b.send(.Press { date, outside: !date.same_month(b.s.month) }) } }
+
+priv fn DayBook.key(mut b: DayBook, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) {
+    if calendar_key(key, mods, b.stop(), b.rules.grid.week_start, b.rules.rtl, b.rules.min, b.rules.max) is .Some(to) { b.send(.Go(to)) }
+}
+
+priv fn DayBook.stop(b: DayBook) -> Date { b.s.stop(b.value, b.rules, OCTOBER_16) }
+priv fn DayBook.day(b: DayBook, date: Date) -> CalendarDay { b.s.day(CalendarCell { date, outside: !date.same_month(b.s.month), hidden: false }, b.value, b.rules, OCTOBER_16) }
+
+test "the first focus is on the value, or on today, or on the first day that a person can select" {
+    // Arrange
+    let closed = CalendarRules { min: .Some(Date { year: 2026, month: 11, day: 3 }), unavailable: [.On(Date { year: 2026, month: 11, day: 3 })] }
+    // Act
+    let seen = [day_book(one_day_value(october(20)), CalendarRules {}).stop(), day_book(.One(.None), CalendarRules {}).stop(), day_book(.One(.None), closed).stop()]
+    // Assert
+    assert seen == [october(20), OCTOBER_16, Date { year: 2026, month: 11, day: 4 }]
+}
+
+test "the keys turn the months only when the focus leaves them" {
+    // Arrange
+    let b = day_book(one_day_value(october(30)), CalendarRules {})
+    // Act
+    b.key(.Right)
+    let same = (b.stop(), b.s.month)
+    b.key(.Right)
+    let next = (b.stop(), b.s.month)
+    b.key(.Up)
+    // Assert
+    assert same == (october(31), october(1)) && next == (Date { year: 2026, month: 11, day: 1 }, Date { year: 2026, month: 11, day: 1 }) && b.stop() == october(25) && b.s.month == october(1)
+}
+
+test "the keys and the buttons stop at the limits" {
+    // Arrange
+    let b = day_book(one_day_value(october(10)), CalendarRules { min: .Some(october(10)), max: .Some(october(20)) })
+    // Act
+    b.key(.Left)
+    let first = b.stop()
+    b.key(.PageDown)
+    // Assert
+    assert first == october(10) && b.stop() == october(20) && b.s.turn(b.rules, true) is .None && b.s.turn(b.rules, false) is .None && b.day(october(21)).off
+}
+
+test "the buttons turn the month, and the focus is always on a day that shows" {
+    // Arrange
+    let b = day_book(.One(.None), CalendarRules {})
+    // Act
+    b.send(.Turn(true))
+    let next = (b.s.heading(b.rules, ENGLISH_US, ENGLISH_US.month_year), b.stop())
+    b.send(.Turn(false))
+    // Assert
+    assert next == ("November 2026", Date { year: 2026, month: 11, day: 1 }) && b.stop() == OCTOBER_16
+}
+
+test "a press selects a day, and a second one takes it away only when the rules say it" {
+    // Arrange
+    let b = day_book(.One(.None), CalendarRules {})
+    let c = day_book(one_day_value(october(20)), CalendarRules { deselects: true })
+    // Act
+    b.press([october(20), october(20)])
+    c.press([october(20)])
+    // Assert
+    assert b.value == one_day_value(october(20)) && b.chosen == 2 && b.day(october(20)).selected && c.value == .One(.None) && c.chosen == 0
+}
+
+test "many days stay in their order" {
+    // Arrange
+    let b = day_book(.Many([]), CalendarRules {})
+    // Act
+    b.press([october(20), october(2)])
+    let two = b.value.clone()
+    b.press([october(20)])
+    // Assert
+    assert two == .Many([october(2), october(20)]) && b.value == .Many([october(2)]) && b.chosen == 0
+}
+
+test "a range shows before its end, is a value after it, and Escape drops its start" {
+    // Arrange
+    let b = day_book(no_range_value(), CalendarRules {})
+    // Act
+    b.press([OCTOBER_16])
+    b.send(.Hover(.Some(october(19))))
+    let before = (b.value.clone(), b.day(october(17)), b.day(october(19)).range_end)
+    b.press([october(19)])
+    let after = b.day(october(17))
+    b.send(.Pick)
+    b.key(.Right)
+    let hover = b.s.hover
+    b.send(.Cancel)
+    // Assert
+    assert before.0 == no_range_value() && before.1.range_middle && before.1.preview && before.2
+    assert after.range_middle && !after.preview && hover == .Some(october(20))
+    assert b.value == .Range(.Some(DateSpan { start: OCTOBER_16, end: october(19) })) && b.s.pick.start is .None && b.day(october(17)).selected
+}
+
+test "the range shows to the day with the focus when the pointer leaves the days" {
+    // Arrange
+    let b = day_book(no_range_value(), CalendarRules {})
+    b.press([OCTOBER_16])
+    b.send(.Hover(.Some(october(19))))
+    // Act
+    b.send(.Hover(.None))
+    // Assert
+    assert b.day(OCTOBER_16).preview && !b.day(october(17)).preview
+}
+
+test "a range that ends before its start turns around" {
+    // Arrange
+    let b = day_book(no_range_value(), CalendarRules {})
+    b.press([october(20)])
+    b.send(.Hover(.Some(october(17))))
+    // Act
+    let ends = (b.day(october(17)).range_start, b.day(october(18)).range_middle, b.day(october(20)).range_end)
+    b.press([october(17)])
+    // Assert
+    assert ends == (true, true, true) && b.value == .Range(.Some(DateSpan { start: october(17), end: october(20) }))
+}
+
+test "while a person makes a range, the days that cannot end it are off" {
+    // Arrange
+    let rules = CalendarRules { range: DateRangeRules { min_days: .Some(3), max_days: .Some(5) }, unavailable: [.On(october(21))] }
+    let b = day_book(no_range_value(), rules)
+    // Act
+    b.press([OCTOBER_16])
+    let on = [b.day(d).off for d in [OCTOBER_16, october(18), october(20)]]
+    let off = [b.day(d).off for d in [october(15), october(17), october(22)]]
+    b.press([october(17)])
+    let kept = b.s.pick.start
+    b.press([october(18)])
+    // Assert
+    assert on == [false, false, false] && off == [true, true, true] && kept == .Some(OCTOBER_16) && !b.day(october(17)).off
+}
+
+test "a press on a day of the next month turns to it, but not after the limit" {
+    // Arrange
+    let first = Date { year: 2026, month: 11, day: 1 }
+    let b = day_book(one_day_value(OCTOBER_16), CalendarRules { unavailable: [.On(first)] })
+    let c = day_book(one_day_value(OCTOBER_16), CalendarRules { max: .Some(october(31)) })
+    // Act
+    b.press([first])
+    c.press([first])
+    // Assert
+    assert b.s.month == first && b.stop() == first && b.value == one_day_value(OCTOBER_16) && c.s.month == october(1) && c.stop() == OCTOBER_16
+}
+
+test "a day that nobody can select has the focus but is not a value" {
+    // Arrange
+    let b = day_book(.One(.None), CalendarRules { unavailable: [.On(october(17))] })
+    // Act
+    b.key(.Right)
+    b.send(.Pick)
+    // Assert
+    assert b.stop() == october(17) && b.value == .One(.None) && b.day(october(17)).unavailable && b.day(october(17)).off
+}
+
+test "a calendar that is off does nothing, and one that nobody can change only moves" {
+    // Arrange
+    let off = day_book(.One(.None), CalendarRules { off: true })
+    let locked = day_book(.One(.None), CalendarRules { read_only: true })
+    // Act
+    off.press([october(20)])
+    locked.press([october(20)])
+    // Assert
+    assert off.value == .One(.None) && off.stop() == OCTOBER_16 && !off.day(OCTOBER_16).stop && off.s.turn(off.rules, true) is .None
+    assert locked.value == .One(.None) && locked.stop() == october(20) && !locked.rules.takes(one_day_value(october(20)))
+}
+
+test "two months show together, and turn one by one or by page" {
+    // Arrange
+    let one = day_book(one_day_value(OCTOBER_16), CalendarRules { months: 2 })
+    let page = day_book(one_day_value(OCTOBER_16), CalendarRules { months: 2, by_page: true })
+    // Act
+    let heading = one.s.heading(one.rules, ENGLISH_US, "MMM y")
+    let outside = [c.hidden for c in one.s.weeks(one.rules, 0)[5]]
+    one.key(.PageDown)
+    let stays = one.s.month
+    one.send(.Turn(true))
+    page.send(.Turn(true))
+    // Assert
+    assert heading == "Oct \u{2013} Nov 2026" && outside == [true, true, true, true, true, true, true]
+    assert stays == october(1) && one.s.month.month == 11 && page.s.month.month == 12
+}
+
+test "the lists have the months and the years of the limits" {
+    // Arrange
+    let b = day_book(one_day_value(OCTOBER_16), CalendarRules { min: .Some(Date { year: 2024, month: 3, day: 1 }), max: .Some(Date { year: 2026, month: 11, day: 5 }) })
+    // Act
+    let months = [m.off for m in b.s.month_entries(b.rules, ENGLISH_US.months)]
+    let years = b.s.years(b.rules)
+    b.send(.Month(12))
+    let last = b.s.month
+    b.send(.Year(2024))
+    b.send(.Month(1))
+    // Assert
+    assert months == [false, false, false, false, false, false, false, false, false, false, false, true] && years == (2024, 2026)
+    assert last == Date { year: 2026, month: 11, day: 1 } && b.s.month == Date { year: 2024, month: 3, day: 1 }
+    assert day_book(one_day_value(OCTOBER_16), CalendarRules {}).s.years(CalendarRules {}) == (2016, 2036)
+}
+
+test "a value of the application is good only when a person could select it" {
+    // Arrange
+    let rules = CalendarRules { max: .Some(october(30)), unavailable: [.On(october(24))], range: DateRangeRules { min_days: .Some(3) } }
+    // Act
+    let seen = [rules.takes(v) for v in [one_day_value(october(23)), one_day_value(october(24)), one_day_value(october(31)), .One(.None), CalendarValue.Range(.Some(DateSpan { start: october(20), end: october(21) })), .Range(.Some(DateSpan { start: october(20), end: october(22) }))]]
+    // Assert
+    assert seen == [true, false, false, true, false, true]
+}
+
+// The calendar in a window: cells of 20 by 20
+
+@derive(Eq, Copy)
+priv enum CalendarMsg { Hear(CalendarEvent) }
+
+impl ui.App<CalendarMsg> for DayBook {
+    fn draw(b: Self, mut v: ui.View<CalendarMsg>) {
+        v.col("root", ui.Box { h: .Fill }) { mut v =>
+            v.rect("days", ui.Box { w: .Fixed(140.0), h: .Fixed(140.0) })
+            on_calendar(mut v, b.s, b.value, b.rules, OCTOBER_16, [Area { y: 20.0, w: 140.0, h: 120.0 }], "October 2026", b.stop().iso()) { e => .Hear(e) }
+        }
+    }
+    fn on(mut b: Self, msg: CalendarMsg, mut _cmds: ui.Cmds<CalendarMsg>) {
+        let .Hear(e) = msg
+        b.send(e)
+    }
+}
+
+test "in the scene the pointer makes a range, and the keys go on from it" {
+    // Arrange
+    let t = stage_of<DayBook, CalendarMsg>(day_book(no_range_value(), CalendarRules {}))
+    let days = ui.key("root").child("days")
+    // Act
+    t.click(days, 110.0, 70.0)
+    let start = t.app.s.pick.start
+    t.put(.Move { x: 30.0, y: 90.0 })
+    let hover = t.app.s.hover
+    t.put(.Move { x: 30.0, y: 300.0 })
+    let left = t.app.s.hover
+    t.click(days, 30.0, 90.0)
+    let made = t.app.value.clone()
+    t.keys([.Right, .Enter, .Down, .Escape, .Space, .Down, .Space])
+    // Assert
+    assert start == .Some(OCTOBER_16) && hover == .Some(october(19)) && left == .Some(OCTOBER_16) && t.scene.focused() == days
+    assert made == .Range(.Some(DateSpan { start: OCTOBER_16, end: october(19) }))
+    assert t.app.value == .Range(.Some(DateSpan { start: october(27), end: Date { year: 2026, month: 11, day: 3 } })) && t.app.s.month.month == 11
+}
+
+test "in the scene the days turn with the text, and the names of the week do nothing" {
+    // Arrange
+    let t = stage_of<DayBook, CalendarMsg>(day_book(.One(.None), CalendarRules { rtl: true }))
+    let days = ui.key("root").child("days")
+    // Act
+    t.click(days, 10.0, 10.0)
+    let head = t.app.value.clone()
+    t.click(days, 10.0, 70.0)
+    // Assert
+    assert head == .One(.None) && t.app.value == one_day_value(october(17))
+}
+
+// Every order of the keys, the presses and the buttons
+
+@derive(Eq, std.Hash, std.Show)
+priv struct CalendarWorld { s: Calendar, value: CalendarValue, moves: u64, went: Option<Date> = .None }
+
+@derive(Eq, std.Show, Copy)
+priv enum CalendarAct { Press { day: u64 }, Send { event: CalendarEvent }, Key { key: ui.KeyIn } }
+
+/// `stand` does not turn the months after a key.
+priv struct CalendarModel { stand: bool = false }
+
+priv fn calendar_model_rules() -> CalendarRules {
+    CalendarRules { min: .Some(october(28)), max: .Some(Date { year: 2026, month: 12, day: 2 }), unavailable: [.On(october(30))], range: DateRangeRules { max_days: .Some(8) } }
+}
+
+impl verify.Named<CalendarAct> for CalendarModel { fn action_name(_m: Self, a: CalendarAct) -> str { std.text.show(a) } }
+
+impl verify.Model<CalendarWorld, CalendarAct> for CalendarModel {
+    fn init(_m: Self, mut out: Vec<CalendarWorld>) { out.push(CalendarWorld { s: Calendar.open(no_range_value(), calendar_model_rules(), OCTOBER_16), value: no_range_value(), moves: 6 }) }
+
+    fn actions(_m: Self, w: CalendarWorld, mut out: Vec<CalendarAct>) {
+        if w.moves == 0 { return }
+        for day in [0u64, 2u64, 5u64] { out.push(.Press(day)) }
+        for e in [CalendarEvent.Pick, .Cancel, .Turn(true), .Turn(false)] { out.push(.Send(e)) }
+        for k in [ui.KeyIn.Down, .Left, .PageDown] { out.push(.Key(k)) }
+    }
+
+    fn step(m: Self, old: CalendarWorld, act: CalendarAct) -> Option<CalendarWorld> {
+        let w = old.clone()
+        let rules = calendar_model_rules()
+        w.moves -= 1
+        let event: CalendarEvent = match act {
+            .Press(day) => {
+                let date = october(28).add_days(day.to_i64())
+                CalendarEvent.Press { date, outside: !date.same_month(w.s.month) }
+            }
+            .Send(e) => e
+            .Key(key) => .Go(calendar_key(key, ui.Mods {}, w.s.stop(w.value, rules, OCTOBER_16), 0, false, rules.min, rules.max) ?? OCTOBER_16)
+        }
+        w.went = if event is .Go(to) { .Some(to) } else { .None }
+        let month = w.s.month
+        if w.s.hear(event, w.value, rules, OCTOBER_16) is .Chosen(value) { w.value = value.clone() }
+        if m.stand && act is .Key(_) { w.s.month = month }
+        .Some(w)
+    }
+
+    fn check(_m: Self, w: CalendarWorld, mut out: Vec<verify.FailureId>) {
+        let rules = calendar_model_rules()
+        let stop = w.s.stop(w.value, rules, OCTOBER_16)
+        must(stop.clamp(rules.min, rules.max) == stop && months_span(w.s.month, 1).has(stop), "the_focus_is_on_the_screen", mut out)
+        must(w.went is .None || w.went == .Some(stop), "a_key_moves_the_focus_to_its_day", mut out)
+        must(w.value == no_range_value() || rules.takes(w.value), "the_value_follows_the_rules", mut out)
+        must(w.s.pick.start is .Some(_) || w.s.hover is .None, "no_range_shows_without_its_start", mut out)
+    }
+}
+
+test "model: the focus is on the screen and the value is good after any order of events" {
+    let space = verify.spec<CalendarModel, CalendarWorld, CalendarAct>(CalendarModel {}).explore(.{ name: "calendar", deadlock: false })
+    assert space.states_len() > 500
+}
+
+test "model: the check finds a calendar whose months do not follow the keys" {
+    let proof = verify.spec<CalendarModel, CalendarWorld, CalendarAct>(CalendarModel { stand: true }).try_explore(.{ name: "calendar", deadlock: false }).verdict
+    verify.breaks("the_months_do_not_turn", proof, op: .Some("state")).assert_caught()
+}

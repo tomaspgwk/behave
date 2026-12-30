@@ -73,21 +73,24 @@ pub fn Repeat.rest(mut s: Repeat) { if s.press is .Some(p) { s.press = .Some(Rep
 pub fn Repeat.wakes_at(s: Repeat) -> Option<u64> { if s.press is .Some(p) { p.next_ms } else { .None } }
 
 /// Puts the behavior on the node just closed, which is a button. Space and Enter press it too.
-pub fn on_repeat<Msg>(mut v: ui.View<Msg>, s: Repeat, name: str, send: |RepeatEvent| -> Msg) {
+pub fn on_repeat<Msg>(mut v: ui.View<Msg>, s: Repeat, name: str, send: |RepeatEvent| -> Msg) { on_repeat_with(mut v, s, name) { (event: RepeatEvent, _mods: ui.Mods) -> Msg => send(event) } }
+
+/// The same, with the modifiers that the person has down, as Shift for a large step.
+pub fn on_repeat_with<Msg>(mut v: ui.View<Msg>, s: Repeat, name: str, send: |RepeatEvent, ui.Mods| -> Msg) {
     let (pressed, by_key, away) = if s.press is .Some(p) { (true, p.by_key, p.away) } else { (false, false, false) }
-    v.on_click(send(.Tap))
+    v.on_click(send(.Tap, ui.Mods {}))
     v.on_input({ move e =>
         match e.kind {
-            .Down { button: .Left, .. } => if by_key { .Take } else { .Send(send(.Press(false))) }
+            .Down { button: .Left, .. } => if by_key { .Take } else { .Send(send(.Press(false), e.mods)) }
             .Move => {
                 let out = e.x < 0.0 || e.y < 0.0 || e.x > e.rect.w || e.y > e.rect.h
-                if pressed && !by_key && out != away { .Send(send(.Over(out))) } else { .Pass }
+                if pressed && !by_key && out != away { .Send(send(.Over(out), e.mods)) } else { .Pass }
             }
-            .Up { .. } => if pressed && !by_key { .Send(send(.Release)) } else { .Pass }
-            .Cancel | .Blur => if pressed { .Send(send(.Cancel)) } else { .Pass }
-            .Key { key: .Escape, .. } => if pressed { .Send(send(.Cancel)) } else { .Pass }
-            .Key { key, repeat } => if !is_press_key(key) || has_command(e.mods) { .Pass } else if pressed || repeat { .Take } else { .Send(send(.Press(true))) }
-            .KeyUp { key } => if by_key && is_press_key(key) { .Send(send(.Release)) } else { .Pass }
+            .Up { .. } => if pressed && !by_key { .Send(send(.Release, e.mods)) } else { .Pass }
+            .Cancel | .Blur => if pressed { .Send(send(.Cancel, e.mods)) } else { .Pass }
+            .Key { key: .Escape, .. } => if pressed { .Send(send(.Cancel, e.mods)) } else { .Pass }
+            .Key { key, repeat } => if !is_press_key(key) || has_command(e.mods) { .Pass } else if pressed || repeat { .Take } else { .Send(send(.Press(true), e.mods)) }
+            .KeyUp { key } => if by_key && is_press_key(key) { .Send(send(.Release, e.mods)) } else { .Pass }
             _ => .Pass
         }
     })
