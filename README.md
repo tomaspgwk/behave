@@ -1,5 +1,7 @@
 # behave
 
+[![BloodPkg](https://bloodpkg.org/badge/tomaspgwk/behave.svg)](https://bloodpkg.org/pkg/tomaspgwk/behave/)
+
 Behavior of controls for the `ui` package of Blood, without a look. The application owns the state and draws the parts. It is for desktop applications, and [Vercel UI SDK](https://github.com/vercel-labs/ui) gave the idea. Blood is pre-alpha, thus each version of `behave` is for one version of Blood.
 
 | behave | Blood |
