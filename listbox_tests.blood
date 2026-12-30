@@ -5,7 +5,7 @@ priv const LISTBOX_MANY: ListboxRule = ListboxRule { list: ListRule { select: Se
 /// A list box with its value. The second entry is off.
 priv struct Toppings { s: Listbox = Listbox {}, entries: Vec<Entry>, shown: Vec<u64> = [0, 1, 2, 3], value: Vec<u64> = [], rule: ListboxRule = ListboxRule {} }
 
-priv fn toppings(rule: ListboxRule, move value: Vec<u64>) -> Toppings {
+priv fn listbox_toppings(rule: ListboxRule, move value: Vec<u64>) -> Toppings {
     Toppings { entries: [Entry { text: "Basil" }, Entry { text: "Olive", off: true }, Entry { text: "Onion" }, Entry { text: "Pepper" }], value: move value, rule }
 }
 
@@ -22,7 +22,7 @@ priv fn listbox_press(at: u64) -> ListboxEvent { .List(.Press { at, mods: ui.Mod
 
 test "the focus goes to the selected entry, and without one to the first that is on" {
     // Arrange
-    let (none, some, off) = (toppings(ListboxRule {}, []), toppings(LISTBOX_MANY, [3, 2]), toppings(ListboxRule {}, [1]))
+    let (none, some, off) = (listbox_toppings(ListboxRule {}, []), listbox_toppings(LISTBOX_MANY, [3, 2]), listbox_toppings(ListboxRule {}, [1]))
     none.entries[0].off = true
     // Act
     none.all([.Focus])
@@ -35,7 +35,7 @@ test "the focus goes to the selected entry, and without one to the first that is
 
 test "the focus comes back to the entry that had it, unless the value changed from outside" {
     // Arrange
-    let t = toppings(LISTBOX_MANY, [0])
+    let t = listbox_toppings(LISTBOX_MANY, [0])
     let _ = t.does(.Focus)
     let _ = t.does(listbox_go(.Last))
     let _ = t.does(.Blur)
@@ -51,7 +51,7 @@ test "the focus comes back to the entry that had it, unless the value changed fr
 
 test "the selection of one value goes with the keys, and waits for Space when it does not follow" {
     // Arrange
-    let (auto, hand) = (toppings(ListboxRule {}, []), toppings(ListboxRule { list: ListRule {} }, []))
+    let (auto, hand) = (listbox_toppings(ListboxRule {}, []), listbox_toppings(ListboxRule { list: ListRule {} }, []))
     // Act
     auto.all([.Focus, listbox_go(.Next)])
     hand.all([.Focus, listbox_go(.Next)])
@@ -63,7 +63,7 @@ test "the selection of one value goes with the keys, and waits for Space when it
 
 test "a press on the selected entry takes it out only when the rule says it" {
     // Arrange
-    let (keeps, clears) = (toppings(ListboxRule {}, [2]), toppings(ListboxRule { clears: true }, [2]))
+    let (keeps, clears) = (listbox_toppings(ListboxRule {}, [2]), listbox_toppings(ListboxRule { clears: true }, [2]))
     // Act
     keeps.all([listbox_press(2)])
     clears.all([listbox_press(2)])
@@ -76,7 +76,7 @@ test "a press on the selected entry takes it out only when the rule says it" {
 
 test "a list that is only to read keeps its value, and one that is off hears nothing" {
     // Arrange
-    let (read, off) = (toppings(ListboxRule { read_only: true }, [0]), toppings(ListboxRule { off: true }, [0]))
+    let (read, off) = (listbox_toppings(ListboxRule { read_only: true }, [0]), listbox_toppings(ListboxRule { off: true }, [0]))
     // Act
     read.all([.Focus, listbox_go(.Next), listbox_press(3)])
     off.all([.Focus, listbox_go(.Next), listbox_press(3)])
@@ -86,7 +86,7 @@ test "a list that is only to read keeps its value, and one that is off hears not
 
 test "a range goes on after the focus went out, and follows the entries that move" {
     // Arrange
-    let t = toppings(LISTBOX_MANY, [])
+    let t = listbox_toppings(LISTBOX_MANY, [])
     let _ = t.does(listbox_press(0))
     let _ = t.does(.Blur)
     // Act
@@ -196,7 +196,7 @@ impl ui.App<ToppingsMsg> for Toppings {
 
 test "the Tab goes in and out of a list box, and comes back to the same entry" {
     // Arrange
-    let t = stage_of<Toppings, ToppingsMsg>(toppings(LISTBOX_MANY, []))
+    let t = stage_of<Toppings, ToppingsMsg>(listbox_toppings(LISTBOX_MANY, []))
     // Act
     t.keys([.Tab, .Tab, .Down, .Space])
     let inside = (t.app.s.nav.at, t.app.value.clone())
@@ -209,7 +209,7 @@ test "the Tab goes in and out of a list box, and comes back to the same entry" {
 
 test "the pointer selects in a list box, and a press below the entries only gives the focus" {
     // Arrange
-    let t = stage_of<Toppings, ToppingsMsg>(toppings(ListboxRule {}, [3]))
+    let t = stage_of<Toppings, ToppingsMsg>(listbox_toppings(ListboxRule {}, [3]))
     let list = ui.key("root").child("list")
     // Act
     t.click(list, 10.0, 90.0)
