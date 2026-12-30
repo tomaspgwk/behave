@@ -23,6 +23,10 @@ pub enum ListAuto {
     Selected
 }
 
+/// Where a key opens the list of a field. `Plain` gives no highlight of its own.
+@derive(Eq, std.Show, Copy)
+pub enum ListStart { Plain, First, Last }
+
 /// The entry that the list gave the highlight to, until the user moves it.
 @derive(Eq, std.Hash, std.Show, Copy)
 pub struct ListPlaced { pub at: Option<Option<u64>> = .None }

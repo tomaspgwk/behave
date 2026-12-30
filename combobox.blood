@@ -63,10 +63,6 @@ pub struct Combobox {
 @derive(Eq, std.Show, Copy)
 pub enum ComboboxChip { Back, Next, Remove, Leave }
 
-/// Where a key opens the list.
-@derive(Eq, std.Show, Copy)
-pub enum ComboboxStart { Plain, First, Last }
-
 @derive(Eq, std.Show)
 pub enum ComboboxEvent {
     /// The user changed the text of the field.
@@ -81,7 +77,7 @@ pub enum ComboboxEvent {
     Press
     /// The button beside the field, or the one that has the window.
     Toggle
-    Open { start: ComboboxStart }
+    Open { start: ListStart }
     List { event: ListEvent }
     /// The hand goes down on the list, on an entry or on none.
     Touch { at: Option<u64> }
@@ -333,7 +329,7 @@ priv fn Combobox.write(mut s: Combobox, text: str, l: ListSource, value: [u64], 
     done
 }
 
-priv fn Combobox.open(mut s: Combobox, start: ComboboxStart, by: PopupBy, l: ListSource, value: [u64], rule: ComboboxRule, now_ms: u64) -> ComboboxDone {
+priv fn Combobox.open(mut s: Combobox, start: ListStart, by: PopupBy, l: ListSource, value: [u64], rule: ComboboxRule, now_ms: u64) -> ComboboxDone {
     if s.popup.open || rule.read_only { return ComboboxDone {} }
     let done = ComboboxDone { popup: s.popup.open_list(by, rule.inside, now_ms) }
     if rule.inside { done.focus = .Field }
