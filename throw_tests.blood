@@ -21,13 +21,8 @@ test "the sides are the edge and the corner, which follows the direction of the 
 
 test "a press is a throw after some points, and only on an axis with a side" {
     // Arrange
-    let (near, down, wrong, across) = (Throw {}, Throw {}, Throw {}, Throw {})
-    for s in [0u64] {
-        let _ = near.hear(.Down(Spot {}), [ThrowTo.Down], s)
-        let _ = down.hear(.Down(Spot {}), [ThrowTo.Down], s)
-        let _ = wrong.hear(.Down(Spot {}), [ThrowTo.Down], s)
-        let _ = across.hear(.Down(Spot {}), [ThrowTo.Down, .Right], s)
-    }
+    let near = Throw { press: .Some(Spot {}) }
+    let (down, wrong, across) = (near.clone(), near.clone(), near.clone())
     // Act
     let first = near.hear(.Move(Spot { x: 3.0, y: 2.0 }), [ThrowTo.Down], 10)
     let second = down.hear(.Move(Spot { y: 20.0 }), [ThrowTo.Down], 10)

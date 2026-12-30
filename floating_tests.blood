@@ -120,10 +120,8 @@ test "a name shows at once after another name, when the tips are warm" {
     let (cold, warm) = (Tips {}, Tips { warm_ms: 400 })
     let (a, b) = (Tip { text: "a", area: FLOAT_A }, Tip { text: "b", area: FLOAT_B })
     // Act
-    for s in [0u64] {
-        cold.point_at(.Some(a.clone()), s)
-        warm.point_at(.Some(a.clone()), s)
-    }
+    cold.point_at(.Some(a.clone()), 0)
+    warm.point_at(.Some(a.clone()), 0)
     let soon = warm.clone_of()
     soon.point_at(.Some(b.clone()), 100)
     cold.point_at(.Some(b.clone()), 1000)

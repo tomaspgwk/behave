@@ -189,15 +189,15 @@ test "the ends of an area that only goes across are the left and the right" {
 
 // The scene
 
-priv struct ScrollApp { outer: ScrollArea = ScrollArea {}, s: ScrollArea = ScrollArea {}, clicks: u64 = 0 }
+priv struct ScrollAreaApp { outer: ScrollArea = ScrollArea {}, s: ScrollArea = ScrollArea {}, clicks: u64 = 0 }
 
 @derive(Eq, std.Show, Copy)
-priv enum ScrollMsg { Outer { event: ScrollEvent }, Inner { event: ScrollEvent }, Click }
+priv enum ScrollAreaMsg { Outer { event: ScrollEvent }, Inner { event: ScrollEvent }, Click }
 
 priv const SCROLL_OUTER: ScrollBox = ScrollBox { w: 400.0, h: 400.0, all_w: 400.0, all_h: 600.0 }
 
-impl ui.App<ScrollMsg> for ScrollApp {
-    fn draw(a: Self, mut v: ui.View<ScrollMsg>) {
+impl ui.App<ScrollAreaMsg> for ScrollAreaApp {
+    fn draw(a: Self, mut v: ui.View<ScrollAreaMsg>) {
         let r = ScrollRules { show: .Always }
         v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             scroll_view(mut v, "outer", a.outer, SCROLL_OUTER, r, ui.Style {}) { mut v =>
@@ -216,7 +216,7 @@ impl ui.App<ScrollMsg> for ScrollApp {
         }
     }
 
-    fn on(mut a: Self, m: ScrollMsg, mut _cmds: ui.Cmds<ScrollMsg>) {
+    fn on(mut a: Self, m: ScrollAreaMsg, mut _cmds: ui.Cmds<ScrollAreaMsg>) {
         match m {
             .Outer(event) => a.outer.hear(event, SCROLL_OUTER, ScrollRules {}, 0)
             .Inner(event) => a.s.hear(event, SCROLL_INNER, ScrollRules {}, 0)
@@ -229,7 +229,7 @@ priv fn scroll_by(dx: f32, dy: f32) -> ui.Input { .Wheel { x: 50.0, y: 100.0, dx
 
 test "in the scene the wheel scrolls the inner area, and then the one around it" {
     // Arrange
-    let d = hand_stage<ScrollApp, ScrollMsg>(ScrollApp {})
+    let d = hand_stage<ScrollAreaApp, ScrollAreaMsg>(ScrollAreaApp {})
     // Act
     d.put(scroll_by(0.0, 100.0))
     d.put(scroll_by(0.0, 5000.0))
@@ -241,7 +241,7 @@ test "in the scene the wheel scrolls the inner area, and then the one around it"
 
 test "in the scene the hand pulls the thumb, the Escape puts it back, and the lines keep their clicks" {
     // Arrange
-    let d = hand_stage<ScrollApp, ScrollMsg>(ScrollApp {})
+    let d = hand_stage<ScrollAreaApp, ScrollAreaMsg>(ScrollAreaApp {})
     // Act
     d.down(205.0, 20.0)
     d.pull(205.0, 60.0)
@@ -260,7 +260,7 @@ test "in the scene the hand pulls the thumb, the Escape puts it back, and the li
 
 test "in the scene the keys scroll the area that has the focus" {
     // Arrange
-    let d = hand_stage<ScrollApp, ScrollMsg>(ScrollApp {})
+    let d = hand_stage<ScrollAreaApp, ScrollAreaMsg>(ScrollAreaApp {})
     d.focus(ui.key("root").child("outer").child("content").child("at").child("area").child("paper"))
     let seen: Vec<(f32, f32)> = []
     // Act
@@ -275,7 +275,7 @@ test "in the scene the keys scroll the area that has the focus" {
 // Every order of the hand, of the wheel and of the content
 
 @derive(Eq, std.Show, Copy)
-priv enum ScrollAct { Down { at: u64 }, Move { at: u64 }, Up, Undo, Wheel { up: bool }, Grow { all: u64 }, End, Wait }
+priv enum ScrollAreaAct { Down { at: u64 }, Move { at: u64 }, Up, Undo, Wheel { up: bool }, Grow { all: u64 }, End, Wait }
 
 @derive(Eq, std.Show)
 priv struct ScrollAreaWorld { s: ScrollArea, all: u64, down: bool, now: u64, left: u64, wrong: str }
@@ -284,18 +284,18 @@ impl std.Hash for ScrollAreaWorld { fn hash(v: Self) -> u64 { shown_hash(v) } }
 
 priv struct ScrollAreaModel { turns: u64 = 6, keep_press: bool = false }
 
-impl verify.Named<ScrollAct> for ScrollAreaModel { fn action_name(_m: Self, a: ScrollAct) -> str { std.text.show(a) } }
+impl verify.Named<ScrollAreaAct> for ScrollAreaModel { fn action_name(_m: Self, a: ScrollAreaAct) -> str { std.text.show(a) } }
 
 priv fn ScrollAreaWorld.paper(w: ScrollAreaWorld) -> ScrollBox { ScrollBox { all_h: w.all.to_f32(), ..SCROLL_INNER } }
 
-impl verify.Model<ScrollAreaWorld, ScrollAct> for ScrollAreaModel {
+impl verify.Model<ScrollAreaWorld, ScrollAreaAct> for ScrollAreaModel {
     fn init(m: Self, mut out: Vec<ScrollAreaWorld>) {
         let w = ScrollAreaWorld { s: ScrollArea {}, all: 1000, down: false, now: 0, left: m.turns, wrong: "" }
         w.s.hear(.Fit, w.paper(), ScrollRules { stick: true }, 0)
         out.push(w)
     }
 
-    fn actions(_m: Self, w: ScrollAreaWorld, mut out: Vec<ScrollAct>) {
+    fn actions(_m: Self, w: ScrollAreaWorld, mut out: Vec<ScrollAreaAct>) {
         if w.left == 0 { return }
         if w.down {
             for at in [20u64, 180] { out.push(.Move(at)) }
@@ -308,7 +308,7 @@ impl verify.Model<ScrollAreaWorld, ScrollAct> for ScrollAreaModel {
         if w.s.wakes_at() is .Some(_) { out.push(.Wait) }
     }
 
-    fn step(m: Self, old: ScrollAreaWorld, act: ScrollAct) -> Option<ScrollAreaWorld> {
+    fn step(m: Self, old: ScrollAreaWorld, act: ScrollAreaAct) -> Option<ScrollAreaWorld> {
         let w = ScrollAreaWorld { now: old.now + 50, left: old.left - 1, wrong: "", ..old.clone() }
         if act is .Down(_) { w.down = true }
         if act is .Up { w.down = false }
@@ -343,11 +343,11 @@ impl verify.Model<ScrollAreaWorld, ScrollAct> for ScrollAreaModel {
 }
 
 test "model: no order of the hand and of the content takes the scroll out of its limits" {
-    let space = verify.spec<ScrollAreaModel, ScrollAreaWorld, ScrollAct>(ScrollAreaModel {}).explore(.{ name: "scroll_area", deadlock: false })
+    let space = verify.spec<ScrollAreaModel, ScrollAreaWorld, ScrollAreaAct>(ScrollAreaModel {}).explore(.{ name: "scroll_area", deadlock: false })
     assert space.states_len() > 1000
 }
 
 test "model: the check finds a press that stays after the hand" {
-    let proof = verify.spec<ScrollAreaModel, ScrollAreaWorld, ScrollAct>(ScrollAreaModel { turns: 3, keep_press: true }).try_explore(.{ name: "scroll_area", deadlock: false }).verdict
+    let proof = verify.spec<ScrollAreaModel, ScrollAreaWorld, ScrollAreaAct>(ScrollAreaModel { turns: 3, keep_press: true }).try_explore(.{ name: "scroll_area", deadlock: false }).verdict
     verify.breaks("the_press_stays", proof, op: .Some("state")).assert_caught()
 }

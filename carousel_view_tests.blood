@@ -1,0 +1,92 @@
+namespace behave
+
+priv struct CarouselTestApp { s: Carousel, now_ms: u64 = 0, clicks: u64 = 0, wheel: f32 = 0.0 }
+
+@derive(Eq, std.Show, Copy)
+priv enum CarouselTestMsg { Turn { event: CarouselEvent }, Click, Page { by: f32 } }
+
+impl ui.App<CarouselTestMsg> for CarouselTestApp {
+    fn draw(a: Self, mut v: ui.View<CarouselTestMsg>) {
+        let r = carousel_five()
+        v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            carousel_view(mut v, "slides", a.s, r, 300.0, 200.0, a.now_ms, "Photos", ui.Style {}, { e => .Turn(e) }) { mut v, i => v.button_box("open$i", "Open", .Fixed(60.0), .Fixed(30.0), ui.StyleId.none(), .Click) }
+            v.row("buttons", ui.Box { w: .Fill, h: .Fixed(30.0) }) { mut v =>
+                v.rect("back", ui.Box { w: .Fixed(100.0), h: .Fixed(30.0) })
+                on_carousel_step(mut v, a.s, r, true, "Previous") { e => .Turn(e) }
+                v.rect("next", ui.Box { w: .Fixed(100.0), h: .Fixed(30.0) })
+                on_carousel_step(mut v, a.s, r, false, "Next") { e => .Turn(e) }
+            }
+            v.rect("dots", ui.Box { w: .Fixed(100.0), h: .Fixed(20.0) })
+            on_carousel_dots(mut v, a.s, r, "Page", "1 of 5", { x, _ => .Some((x / 20.0).to_u64()) }) { e => .Turn(e) }
+        }
+        on_wheel(mut v) { dy => .Page(dy) }
+    }
+
+    fn on(mut a: Self, m: CarouselTestMsg, mut _cmds: ui.Cmds<CarouselTestMsg>) {
+        a.now_ms += 50
+        match m {
+            .Turn(event) => { let _ = a.s.hear(event, carousel_five(), a.now_ms) }
+            .Click => a.clicks += 1
+            .Page(by) => a.wheel += by
+        }
+    }
+}
+
+priv fn carousel_stage() -> HandStage<CarouselTestApp, CarouselTestMsg> { hand_stage<CarouselTestApp, CarouselTestMsg>(CarouselTestApp { s: carousel_five().at_page(0, false) }) }
+
+priv fn HandStage.carousel_rest(mut d: HandStage<CarouselTestApp, CarouselTestMsg>) {
+    let now = d.app.now_ms
+    d.app.s.still(carousel_five(), mut now)
+    d.app.now_ms = now
+    d.paint()
+}
+
+test "in the scene the hand turns a page, and a button in a slide keeps its click" {
+    // Arrange
+    let d = carousel_stage()
+    // Act
+    d.down(30.0, 15.0)
+    d.up(30.0, 15.0)
+    let clicks = d.app.clicks
+    d.down(250.0, 150.0)
+    d.pull(150.0, 150.0)
+    d.pull(60.0, 150.0)
+    d.up(60.0, 150.0)
+    d.carousel_rest()
+    // Assert
+    assert clicks == 1 && d.app.s.page == 1 && d.app.s.at == 300.0
+}
+
+test "in the scene the buttons, the dots and the arrows turn the pages" {
+    // Arrange
+    let d = carousel_stage()
+    let pages: Vec<u64> = []
+    // Act
+    for (x, y) in [(50.0f32, 215.0f32), (150.0, 215.0), (70.0, 240.0)] {
+        d.down(x, y)
+        d.up(x, y)
+        d.carousel_rest()
+        pages.push(d.app.s.page)
+    }
+    for key in [ui.KeyIn.Right, .Right, .Up, .Home] {
+        d.key(key)
+        d.carousel_rest()
+        pages.push(d.app.s.page)
+    }
+    d.focus(ui.key("root").child("slides"))
+    d.key(.Right)
+    pages.push(d.app.s.page)
+    // Assert
+    assert pages == [0, 1, 3, 4, 0, 4, 0, 1]
+}
+
+test "in the scene the wheel across is of the carousel, and the wheel down is of the page" {
+    // Arrange
+    let d = carousel_stage()
+    // Act
+    d.put(.Wheel { x: 100.0, y: 100.0, dx: 0.0, dy: 40.0 })
+    let down = (d.app.s.at, d.app.wheel)
+    d.put(.Wheel { x: 100.0, y: 100.0, dx: 40.0, dy: 0.0 })
+    // Assert
+    assert down == (0.0f32, 40.0f32) && d.app.s.at == 40.0 && d.app.wheel == 40.0
+}

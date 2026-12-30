@@ -1,14 +1,14 @@
 namespace behave
 
 /// Five slides of 300 points, one in the window at a time.
-priv fn five() -> CarouselRules { CarouselRules { slides: [300.0, 300.0, 300.0, 300.0, 300.0], view: 300.0 } }
-priv fn five_round() -> CarouselRules { CarouselRules { loops: true, ..five() } }
+fn carousel_five() -> CarouselRules { CarouselRules { slides: [300.0, 300.0, 300.0, 300.0, 300.0], view: 300.0 } }
+priv fn carousel_round() -> CarouselRules { CarouselRules { loops: true, ..carousel_five() } }
 
-priv fn go_next() -> CarouselEvent { .Step { back: false, why: .Button } }
-priv fn go_back() -> CarouselEvent { .Step { back: true, why: .Button } }
+priv fn carousel_next() -> CarouselEvent { .Step { back: false, why: .Button } }
+priv fn carousel_back() -> CarouselEvent { .Step { back: true, why: .Button } }
 
 /// Lets the slides stop, but not the time of a page end.
-priv fn Carousel.still(mut s: Carousel, r: CarouselRules, mut now: u64) {
+fn Carousel.still(mut s: Carousel, r: CarouselRules, mut now: u64) {
     while s.way is .Some(w) {
         now = w.end_ms
         let _ = s.hear(.Tick, r, now)
@@ -28,13 +28,13 @@ priv fn Carousel.thrown_by(mut s: Carousel, by: f32, steps: u64, rest_ms: u64, r
 
 test "the buttons turn one page, and stop at the ends" {
     // Arrange
-    let r = five()
+    let r = carousel_five()
     let s = r.at_page(0, false)
     let now = 0u64
     // Act
     let can = (s.can(true, r), s.can(false, r))
-    let none = s.hear(go_back(), r, now)
-    let done = s.hear(go_next(), r, now)
+    let none = s.hear(carousel_back(), r, now)
+    let done = s.hear(carousel_next(), r, now)
     let moves = s.at_now(60) > 0.0 && s.at_now(60) < 300.0
     s.still(r, mut now)
     // Assert
@@ -43,13 +43,13 @@ test "the buttons turn one page, and stop at the ends" {
 
 test "a second press while the slides move goes to the next page" {
     // Arrange
-    let r = five()
+    let r = carousel_five()
     let s = r.at_page(0, false)
     let now = 0u64
-    let _ = s.hear(go_next(), r, 0)
+    let _ = s.hear(carousel_next(), r, 0)
     // Act
     let before = s.at_now(60)
-    let _ = s.hear(go_next(), r, 60)
+    let _ = s.hear(carousel_next(), r, 60)
     let after = s.at_now(60)
     s.still(r, mut now)
     // Assert
@@ -58,16 +58,16 @@ test "a second press while the slides move goes to the next page" {
 
 test "a carousel that goes round shows the first slide after the last one" {
     // Arrange
-    let r = five_round()
+    let r = carousel_round()
     let s = r.at_page(4, false)
     let now = 0u64
     // Act
-    let _ = s.hear(go_next(), r, now)
+    let _ = s.hear(carousel_next(), r, now)
     let goal = if s.way is .Some(w) { w.way.goal } else { 0.0 }
     let sides = (s.slide_at(4, r, 60) < 0.0, s.slide_at(0, r, 60) > 0.0 && s.slide_at(0, r, 60) < 300.0)
     s.still(r, mut now)
     let first = (s.page, s.at)
-    let _ = s.hear(go_back(), r, now)
+    let _ = s.hear(carousel_back(), r, now)
     s.still(r, mut now)
     // Assert
     assert goal == 1500.0 && sides.0 && sides.1 && first == (0u64, 0.0f32) && s.page == 4 && s.at == 1200.0
@@ -81,7 +81,7 @@ test "two slides go round one way" {
     let goals: Vec<f32> = []
     // Act
     for _ in 0..3u64 {
-        let _ = s.hear(go_next(), r, now)
+        let _ = s.hear(carousel_next(), r, now)
         if s.way is .Some(w) { goals.push(w.way.goal) }
         s.still(r, mut now)
     }
@@ -95,7 +95,7 @@ test "without enough slides to go round, the last page goes back to the first on
     let s = r.at_page(1, false)
     let now = 0u64
     // Act
-    let done = s.hear(go_next(), r, now)
+    let done = s.hear(carousel_next(), r, now)
     s.still(r, mut now)
     // Assert
     assert !r.turns() && s.can(false, r) && done.turned == .Some(CarouselTurn { page: 0, why: .Button }) && s.at == 0.0
@@ -103,7 +103,7 @@ test "without enough slides to go round, the last page goes back to the first on
 
 test "a dot goes by the short way" {
     // Arrange
-    let r = five_round()
+    let r = carousel_round()
     let (near, far) = (r.at_page(0, false), r.at_page(0, false))
     // Act
     let _ = near.hear(.Go { page: 2, why: .Dot }, r, 0)
@@ -114,7 +114,7 @@ test "a dot goes by the short way" {
 
 test "the hand moves the slides, and they go to the nearest page" {
     // Arrange
-    let r = five()
+    let r = carousel_five()
     let (short, long) = (r.at_page(1, false), r.at_page(1, false))
     let now = 0u64
     // Act
@@ -129,8 +129,8 @@ test "the hand moves the slides, and they go to the nearest page" {
 
 test "a fast throw turns one page, or more when it can go past them" {
     // Arrange
-    let r = five()
-    let far = CarouselRules { skips: true, ..five() }
+    let r = carousel_five()
+    let far = CarouselRules { skips: true, ..carousel_five() }
     let (one, more) = (r.at_page(0, false), far.at_page(0, false))
     let now = 0u64
     // Act
@@ -142,7 +142,7 @@ test "a fast throw turns one page, or more when it can go past them" {
 
 test "past an end the slides go slower than the hand, and come back" {
     // Arrange
-    let r = five()
+    let r = carousel_five()
     let s = r.at_page(0, false)
     let now = 0u64
     let _ = s.hear(.Down(Spot { x: 0.0 }), r, now)
@@ -158,7 +158,7 @@ test "past an end the slides go slower than the hand, and come back" {
 
 test "a throw of a free carousel stops at any place, and the nearest page is the present one" {
     // Arrange
-    let r = CarouselRules { free: true, ..five() }
+    let r = CarouselRules { free: true, ..carousel_five() }
     let s = r.at_page(0, false)
     let now = 0u64
     // Act
@@ -170,9 +170,9 @@ test "a throw of a free carousel stops at any place, and the nearest page is the
 
 test "the hand stops the slides where they are, and lets them go on" {
     // Arrange
-    let r = five()
+    let r = carousel_five()
     let s = r.at_page(0, false)
-    let _ = s.hear(go_next(), r, 0)
+    let _ = s.hear(carousel_next(), r, 0)
     let place = s.at_now(80)
     let now = 90u64
     // Act
@@ -186,7 +186,7 @@ test "the hand stops the slides where they are, and lets them go on" {
 
 test "a page or a size that changes below the hand comes when the hand leaves" {
     // Arrange
-    let r = five()
+    let r = carousel_five()
     let (turned, wheel) = (r.at_page(0, false), r.at_page(0, false))
     let _ = turned.hear(.Down(Spot { x: 50.0 }), r, 0)
     let _ = wheel.hear(.Wheel(40.0), r, 0)
@@ -205,7 +205,7 @@ test "a page or a size that changes below the hand comes when the hand leaves" {
 
 test "a movement across the carousel is not of the carousel" {
     // Arrange
-    let r = five()
+    let r = carousel_five()
     let s = r.at_page(0, false)
     let _ = s.hear(.Down(Spot { x: 50.0 }), r, 0)
     // Act
@@ -233,7 +233,7 @@ test "a press on a slide at the edge goes to it, and one on the present slide do
 
 test "the wheel moves the slides, and the nearest page comes when it stops" {
     // Arrange
-    let r = five()
+    let r = carousel_five()
     let s = r.at_page(0, false)
     let now = 0u64
     let _ = s.hear(.Wheel(100.0), r, 0)
@@ -249,7 +249,7 @@ test "the wheel moves the slides, and the nearest page comes when it stops" {
 
 test "the wheel of a carousel that goes round does not come back over the turn" {
     // Arrange
-    let r = five_round()
+    let r = carousel_round()
     let s = r.at_page(0, false)
     // Act
     let _ = s.hear(.Wheel(-200.0), r, 0)
@@ -260,7 +260,7 @@ test "the wheel of a carousel that goes round does not come back over the turn" 
 
 test "it changes alone, with all its time for each page" {
     // Arrange
-    let r = CarouselRules { wait_ms: 1000, ..five() }
+    let r = CarouselRules { wait_ms: 1000, ..carousel_five() }
     let s = r.at_page(3, true)
     let turned: Vec<u64> = []
     let now = 0u64
@@ -275,7 +275,7 @@ test "it changes alone, with all its time for each page" {
 
 test "the pointer and the hidden window stop the time, and each one alone" {
     // Arrange
-    let r = CarouselRules { wait_ms: 1000, ..five() }
+    let r = CarouselRules { wait_ms: 1000, ..carousel_five() }
     let s = r.at_page(0, true)
     let _ = s.hear(.Over(true), r, 600)
     let _ = s.hear(.Hidden(true), r, 700)
@@ -291,10 +291,10 @@ test "the pointer and the hidden window stop the time, and each one alone" {
 
 test "the user stops the change, and the application does not" {
     // Arrange
-    let r = five()
+    let r = carousel_five()
     let stops: Vec<bool> = []
     // Act
-    for event in [go_next(), .Go { page: 2, why: .Dot }, .Focus, .Go { page: 2, why: .Code }, .Over(true)] {
+    for event in [carousel_next(), .Go { page: 2, why: .Dot }, .Focus, .Go { page: 2, why: .Code }, .Over(true)] {
         let s = r.at_page(0, true)
         stops.push(s.hear(event, r, 0).stopped && !s.playing)
     }
@@ -304,10 +304,10 @@ test "the user stops the change, and the application does not" {
 
 test "a person who does not want motion gets each page at once, and no change alone" {
     // Arrange
-    let r = CarouselRules { calm: true, ..five() }
+    let r = CarouselRules { calm: true, ..carousel_five() }
     let s = r.at_page(0, true)
     // Act
-    let done = s.hear(go_next(), r, 0)
+    let done = s.hear(carousel_next(), r, 0)
     let alone = s.playing
     let _ = s.hear(.Play(true), r, 10)
     // Assert
@@ -316,7 +316,7 @@ test "a person who does not want motion gets each page at once, and no change al
 
 test "the page stays when the window has another size, and a page that is gone goes to the last one" {
     // Arrange
-    let s = five().at_page(2, false)
+    let s = carousel_five().at_page(2, false)
     let wide = CarouselRules { slides: [500.0, 500.0, 500.0, 500.0, 500.0], view: 500.0 }
     // Act
     let same = s.hear(.Fit, wide, 0)
@@ -338,7 +338,7 @@ test "a slide is in view when half of it shows, or when it fills half of the win
 
 test "the progress goes from 0 to 1, or round by the pages" {
     // Arrange
-    let (r, turns) = (five(), five_round())
+    let (r, turns) = (carousel_five(), carousel_round())
     // Act
     let ends = [Carousel { at }.progress(r, 0) for at in [0.0f32, 600.0, 1200.0]]
     let round = [Carousel { at }.progress(turns, 0) for at in [0.0f32, 150.0, 1200.0, 1500.0]]
@@ -348,7 +348,7 @@ test "the progress goes from 0 to 1, or round by the pages" {
 
 test "the part of a slide says how far its page is" {
     // Arrange
-    let (r, turns) = (five(), five_round())
+    let (r, turns) = (carousel_five(), carousel_round())
     // Act
     let parts = [Carousel { at: 450.0 }.part(i, r, 0) for i in 0..5u64]
     let round = [Carousel { at: 0.0 }.part(i, turns, 0) for i in 0..5u64]
@@ -361,14 +361,14 @@ test "the area of a slide goes down, or from the right" {
     let view = Area { x: 10.0, y: 20.0, w: 300.0, h: 100.0 }
     let s = Carousel { at: 100.0 }
     // Act
-    let areas = [s.area(1, CarouselRules { down, rtl, ..five() }, view, 0) for (down, rtl) in [(false, false), (false, true), (true, false)]]
+    let areas = [s.area(1, CarouselRules { down, rtl, ..carousel_five() }, view, 0) for (down, rtl) in [(false, false), (false, true), (true, false)]]
     // Assert
     assert areas == [Area { x: 210.0, y: 20.0, w: 300.0, h: 100.0 }, Area { x: -190.0, y: 20.0, w: 300.0, h: 100.0 }, Area { x: 10.0, y: 220.0, w: 300.0, h: 300.0 }]
 }
 
 test "the arrows along the carousel turn a page, and follow the direction of the text" {
     // Arrange
-    let (r, rtl, down) = (five(), CarouselRules { rtl: true, ..five() }, CarouselRules { down: true, ..five() })
+    let (r, rtl, down) = (carousel_five(), CarouselRules { rtl: true, ..carousel_five() }, CarouselRules { down: true, ..carousel_five() })
     // Act
     let keys = [carousel_key(.Right, ui.Mods {}, x, 5) for x in [r.clone_of(), rtl, down]]
     // Assert
@@ -381,23 +381,23 @@ priv fn CarouselRules.clone_of(r: CarouselRules) -> CarouselRules { CarouselRule
 // Every order of the hand, of the wheel, of the buttons and of the time
 
 @derive(Eq, std.Show, Copy)
-priv enum TurnAct { Step { back: bool }, Go, Down, Move { x: u64 }, Up, Cancel, Wheel { back: bool }, Over { on: bool }, Play, Few { on: bool }, Wait }
+priv enum CarouselTestAct { Step { back: bool }, Go, Down, Move { x: u64 }, Up, Cancel, Wheel { back: bool }, Over { on: bool }, Play, Few { on: bool }, Wait }
 
 @derive(Eq, std.Show)
-priv struct TurnWorld { s: Carousel, few: bool, down: bool, now: u64, left: u64, wrong: str }
+priv struct CarouselTestWorld { s: Carousel, few: bool, down: bool, now: u64, left: u64, wrong: str }
 
-impl std.Hash for TurnWorld { fn hash(v: Self) -> u64 { shown_hash(v) } }
+impl std.Hash for CarouselTestWorld { fn hash(v: Self) -> u64 { shown_hash(v) } }
 
-priv struct TurnModel { turns: u64 = 5, loops: bool = true, no_rest: bool = false, no_wait: bool = false }
+priv struct CarouselTestModel { turns: u64 = 5, loops: bool = true, no_rest: bool = false, no_wait: bool = false }
 
-impl verify.Named<TurnAct> for TurnModel { fn action_name(_m: Self, a: TurnAct) -> str { std.text.show(a) } }
+impl verify.Named<CarouselTestAct> for CarouselTestModel { fn action_name(_m: Self, a: CarouselTestAct) -> str { std.text.show(a) } }
 
-priv fn TurnModel.rules(m: TurnModel, few: bool) -> CarouselRules { CarouselRules { slides: if few { [100.0, 100.0] } else { [100.0, 100.0, 100.0] }, view: 100.0, loops: m.loops, wait_ms: 1000 } }
+priv fn CarouselTestModel.rules(m: CarouselTestModel, few: bool) -> CarouselRules { CarouselRules { slides: if few { [100.0, 100.0] } else { [100.0, 100.0, 100.0] }, view: 100.0, loops: m.loops, wait_ms: 1000 } }
 
-impl verify.Model<TurnWorld, TurnAct> for TurnModel {
-    fn init(m: Self, mut out: Vec<TurnWorld>) { for playing in [false, true] { out.push(TurnWorld { s: m.rules(false).at_page(0, playing), few: false, down: false, now: 0, left: m.turns, wrong: "" }) } }
+impl verify.Model<CarouselTestWorld, CarouselTestAct> for CarouselTestModel {
+    fn init(m: Self, mut out: Vec<CarouselTestWorld>) { for playing in [false, true] { out.push(CarouselTestWorld { s: m.rules(false).at_page(0, playing), few: false, down: false, now: 0, left: m.turns, wrong: "" }) } }
 
-    fn actions(_m: Self, w: TurnWorld, mut out: Vec<TurnAct>) {
+    fn actions(_m: Self, w: CarouselTestWorld, mut out: Vec<CarouselTestAct>) {
         if w.left == 0 { return }
         for back in [false, true] {
             out.push(.Step(back))
@@ -415,8 +415,8 @@ impl verify.Model<TurnWorld, TurnAct> for TurnModel {
         if w.s.wakes_at() is .Some(_) { out.push(.Wait) }
     }
 
-    fn step(m: Self, old: TurnWorld, act: TurnAct) -> Option<TurnWorld> {
-        let w = TurnWorld { now: old.now + 30, left: old.left - 1, wrong: "", ..old.clone() }
+    fn step(m: Self, old: CarouselTestWorld, act: CarouselTestAct) -> Option<CarouselTestWorld> {
+        let w = CarouselTestWorld { now: old.now + 30, left: old.left - 1, wrong: "", ..old.clone() }
         if act is .Few(on) { w.few = on }
         if act is .Down { w.down = true }
         if act is .Up | .Cancel { w.down = false }
@@ -443,7 +443,7 @@ impl verify.Model<TurnWorld, TurnAct> for TurnModel {
         .Some(w)
     }
 
-    fn check(m: Self, w: TurnWorld, mut out: Vec<verify.FailureId>) {
+    fn check(m: Self, w: CarouselTestWorld, mut out: Vec<verify.FailureId>) {
         must(w.wrong.is_empty(), w.wrong, mut out)
         let r = m.rules(w.few)
         let pages = r.pages()
@@ -467,110 +467,17 @@ impl verify.Model<TurnWorld, TurnAct> for TurnModel {
 }
 
 test "model: no order of the hand, of the wheel and of the time leaves the slides between two pages" {
-    let round = verify.spec<TurnModel, TurnWorld, TurnAct>(TurnModel {}).explore(.{ name: "carousel", deadlock: false })
-    let ends = verify.spec<TurnModel, TurnWorld, TurnAct>(TurnModel { loops: false }).explore(.{ name: "carousel", deadlock: false })
+    let round = verify.spec<CarouselTestModel, CarouselTestWorld, CarouselTestAct>(CarouselTestModel {}).explore(.{ name: "carousel", deadlock: false })
+    let ends = verify.spec<CarouselTestModel, CarouselTestWorld, CarouselTestAct>(CarouselTestModel { loops: false }).explore(.{ name: "carousel", deadlock: false })
     assert round.states_len() > 1000 && ends.states_len() > 1000
 }
 
 test "model: the check finds a wheel that never comes to rest" {
-    let proof = verify.spec<TurnModel, TurnWorld, TurnAct>(TurnModel { turns: 2, no_rest: true }).try_explore(.{ name: "carousel", deadlock: false }).verdict
+    let proof = verify.spec<CarouselTestModel, CarouselTestWorld, CarouselTestAct>(CarouselTestModel { turns: 2, no_rest: true }).try_explore(.{ name: "carousel", deadlock: false }).verdict
     verify.breaks("the_wheel_does_not_rest", proof, op: .Some("state")).assert_caught()
 }
 
 test "model: the check finds a time that runs below the pointer" {
-    let proof = verify.spec<TurnModel, TurnWorld, TurnAct>(TurnModel { turns: 3, no_wait: true }).try_explore(.{ name: "carousel", deadlock: false }).verdict
+    let proof = verify.spec<CarouselTestModel, CarouselTestWorld, CarouselTestAct>(CarouselTestModel { turns: 3, no_wait: true }).try_explore(.{ name: "carousel", deadlock: false }).verdict
     verify.breaks("the_time_runs", proof, op: .Some("state")).assert_caught()
-}
-
-// The scene
-
-priv struct TurnApp { s: Carousel, now_ms: u64 = 0, clicks: u64 = 0, wheel: f32 = 0.0 }
-
-@derive(Eq, std.Show, Copy)
-priv enum TurnMsg { Turn { event: CarouselEvent }, Click, Page { by: f32 } }
-
-impl ui.App<TurnMsg> for TurnApp {
-    fn draw(a: Self, mut v: ui.View<TurnMsg>) {
-        let r = five()
-        v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            carousel_view(mut v, "slides", a.s, r, 300.0, 200.0, a.now_ms, "Photos", ui.Style {}, { e => .Turn(e) }) { mut v, i => v.button_box("open$i", "Open", .Fixed(60.0), .Fixed(30.0), ui.StyleId.none(), .Click) }
-            v.row("buttons", ui.Box { w: .Fill, h: .Fixed(30.0) }) { mut v =>
-                v.rect("back", ui.Box { w: .Fixed(100.0), h: .Fixed(30.0) })
-                on_carousel_step(mut v, a.s, r, true, "Previous") { e => .Turn(e) }
-                v.rect("next", ui.Box { w: .Fixed(100.0), h: .Fixed(30.0) })
-                on_carousel_step(mut v, a.s, r, false, "Next") { e => .Turn(e) }
-            }
-            v.rect("dots", ui.Box { w: .Fixed(100.0), h: .Fixed(20.0) })
-            on_carousel_dots(mut v, a.s, r, "Page", "1 of 5", { x, _ => .Some((x / 20.0).to_u64()) }) { e => .Turn(e) }
-        }
-        on_wheel(mut v) { dy => .Page(dy) }
-    }
-
-    fn on(mut a: Self, m: TurnMsg, mut _cmds: ui.Cmds<TurnMsg>) {
-        a.now_ms += 50
-        match m {
-            .Turn(event) => { let _ = a.s.hear(event, five(), a.now_ms) }
-            .Click => a.clicks += 1
-            .Page(by) => a.wheel += by
-        }
-    }
-}
-
-priv fn turn_stage() -> HandStage<TurnApp, TurnMsg> { hand_stage<TurnApp, TurnMsg>(TurnApp { s: five().at_page(0, false) }) }
-
-priv fn HandStage.turn_rest(mut d: HandStage<TurnApp, TurnMsg>) {
-    let now = d.app.now_ms
-    d.app.s.still(five(), mut now)
-    d.app.now_ms = now
-    d.paint()
-}
-
-test "in the scene the hand turns a page, and a button in a slide keeps its click" {
-    // Arrange
-    let d = turn_stage()
-    // Act
-    d.down(30.0, 15.0)
-    d.up(30.0, 15.0)
-    let clicks = d.app.clicks
-    d.down(250.0, 150.0)
-    d.pull(150.0, 150.0)
-    d.pull(60.0, 150.0)
-    d.up(60.0, 150.0)
-    d.turn_rest()
-    // Assert
-    assert clicks == 1 && d.app.s.page == 1 && d.app.s.at == 300.0
-}
-
-test "in the scene the buttons, the dots and the arrows turn the pages" {
-    // Arrange
-    let d = turn_stage()
-    let pages: Vec<u64> = []
-    // Act
-    for (x, y) in [(50.0f32, 215.0f32), (150.0, 215.0), (70.0, 240.0)] {
-        d.down(x, y)
-        d.up(x, y)
-        d.turn_rest()
-        pages.push(d.app.s.page)
-    }
-    for key in [ui.KeyIn.Right, .Right, .Up, .Home] {
-        d.key(key)
-        d.turn_rest()
-        pages.push(d.app.s.page)
-    }
-    d.focus(ui.key("root").child("slides"))
-    d.key(.Right)
-    pages.push(d.app.s.page)
-    // Assert
-    assert pages == [0, 1, 3, 4, 0, 4, 0, 1]
-}
-
-test "in the scene the wheel across is of the carousel, and the wheel down is of the page" {
-    // Arrange
-    let d = turn_stage()
-    // Act
-    d.put(.Wheel { x: 100.0, y: 100.0, dx: 0.0, dy: 40.0 })
-    let down = (d.app.s.at, d.app.wheel)
-    d.put(.Wheel { x: 100.0, y: 100.0, dx: 40.0, dy: 0.0 })
-    // Assert
-    assert down == (0.0f32, 40.0f32) && d.app.s.at == 40.0 && d.app.wheel == 40.0
 }
