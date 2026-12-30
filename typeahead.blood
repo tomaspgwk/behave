@@ -1,0 +1,57 @@
+/// The search of an entry by the start of its text, in a list without a text field.
+namespace behave
+
+@derive(Eq, std.Show)
+pub struct Typeahead {
+    /// The letters that the user wrote, without their case and their accents.
+    pub query: str = ""
+    /// The last letter, and if the user writes it again and again.
+    pub last: str = ""
+    pub again: bool = false
+    /// When the query ends.
+    pub until_ms: u64 = 0
+}
+
+/// How long the user can wait between two letters of a query.
+priv const TYPEAHEAD_MS: u64 = 500
+
+/// Adds a letter to the query. Answers the next entry from `from` that starts with it, which is not
+/// off. The same letter again goes through the entries that start with it, if no entry starts with
+/// the two. A space is a letter only in a query.
+pub fn Typeahead.hear(mut s: Typeahead, text: str, entries: [Entry], from: Option<u64>, now_ms: u64) -> Option<u64> {
+    s.hear_in(text, entries, [i for i in 0..entries.len()], from, now_ms)
+}
+
+/// The same for a list that shows only the entries of `shown`, in that order.
+pub fn Typeahead.hear_in(mut s: Typeahead, text: str, entries: [Entry], shown: [u64], from: Option<u64>, now_ms: u64) -> Option<u64> {
+    if !s.active(now_ms) { s.stop() }
+    if std.text.char_count(text) != 1 || (text == " " && s.query.is_empty()) { return .None }
+    let fold = folded(text)
+    let letter = if fold.is_empty() { text.clone() } else { fold }
+    let one = std.text.char_count(s.query) == 1
+    s.again = letter == s.last && (s.again || one)
+    s.last = letter.clone()
+    s.query.push(letter)
+    s.until_ms = now_ms + TYPEAHEAD_MS
+    let at: Option<u64> = .None
+    if from is .Some(f) { for i in 0..shown.len() { if shown[i] == f { at = .Some(i) } } }
+    let here = at ?? 0
+    let after = if at is .Some(i) { i + 1 } else { 0 }
+    let whole = typeahead_scan(entries, shown, s.query, if s.again || std.text.char_count(s.query) > 1 { here } else { after })
+    if s.again && whole is .None { return typeahead_scan(entries, shown, letter, after) }
+    whole
+}
+
+/// Whether a query goes on, thus a space is one of its letters and does not press the entry.
+pub fn Typeahead.active(s: Typeahead, now_ms: u64) -> bool { !s.query.is_empty() && now_ms < s.until_ms }
+
+pub fn Typeahead.stop(mut s: Typeahead) { s = Typeahead {} }
+
+priv fn typeahead_scan(entries: [Entry], shown: [u64], start: str, from: u64) -> Option<u64> {
+    let n = shown.len()
+    for k in 0..n {
+        let i = shown[(from + k) % n]
+        if !entries[i].off && folded(entries[i].text).starts_with(start) { return .Some(i) }
+    }
+    .None
+}
