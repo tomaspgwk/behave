@@ -13,7 +13,7 @@ blood pkg add ui --allow-ffi --allow-callback blood_ui_live_relayout_cb
 blood pkg add github:tomaspgwk/behave@v0.1.0
 ```
 
-The second command prints the `Grant` that your workspace needs, because `behave` uses `ui`.
+`behave` uses the `ui` of your package, and has no other permission.
 
 ## Contents
 
