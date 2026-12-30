@@ -118,6 +118,6 @@ pub fn on_move<Msg>(mut v: ui.View<Msg>, s: Move, key: u64, name: str, said: str
     v.describe(0, said)
 }
 
-priv fn MoveRules.grid(r: MoveRules, at: f32, by: f32) -> f32 { if by == 0.0 { at } else { std.f32.round((at + by) / r.step) * r.step } }
+priv fn MoveRules.grid(r: MoveRules, at: f32, by: f32) -> f32 { if by == 0.0 { at } else { round_to(at + by, r.step) } }
 
 priv fn MoveAxis.only(a: MoveAxis, by: Spot) -> Spot { match a { .Both => by, .X => Spot { x: by.x }, .Y => Spot { y: by.y } } }

@@ -1,0 +1,242 @@
+/// Boxes that the user changes from their edges and corners: a window, a crop, a widget.
+namespace behave
+
+/// The edge or the corner that the hand has, as a point of the compass. `Body` moves the box.
+@derive(Eq, std.Show, Copy)
+pub enum ResizeHandle { N, E, S, W, Ne, Nw, Se, Sw, Body }
+
+@derive(Eq, std.Show, Copy)
+pub struct Resize { pub held: Option<ResizeHold> = .None }
+
+@derive(Eq, std.Show, Copy)
+pub struct ResizeHold {
+    pub key: u64
+    pub handle: ResizeHandle
+    /// Where the press was, in the window.
+    pub at: Spot
+    pub from: Area
+    /// The box as the hand has it now.
+    pub now: Area
+    pub pulled: bool = false
+    /// The hand makes a new box from an empty place.
+    pub draws: bool = false
+    /// Alt is down: the user does not want help from lines or from other boxes.
+    pub free: bool = false
+}
+
+/// The limits of a box, in the units of the surface.
+@derive(Eq, std.Show, Copy)
+pub struct ResizeRules {
+    pub min_w: f32 = 1.0
+    pub min_h: f32 = 1.0
+    pub max_w: f32 = std.f32.INFINITY
+    pub max_h: f32 = std.f32.INFINITY
+    /// The area where the box must stay.
+    pub bounds: Option<Area> = .None
+    /// The width for each point of height. Zero: free, and Shift keeps the ratio that the box has.
+    pub ratio: f32 = 0.0
+    /// The grid of a box that the hand leaves, and how far an arrow moves an edge.
+    pub step: f32 = 1.0
+    pub large: f32 = 10.0
+    /// How many points of the window a unit has, like the zoom of a canvas.
+    pub scale: f32 = 1.0
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum ResizeEvent {
+    Press { key: u64, handle: ResizeHandle, at: Spot, from: Area }
+    /// A press on an empty place. `at` is in the window, and `from` in the units of the surface.
+    Draw { key: u64, at: Spot, from: Spot }
+    Pull { at: Spot, keep: bool, free: bool }
+    Drop
+    Cancel
+    /// The keyboard moves the edges of a handle.
+    Step { key: u64, handle: ResizeHandle, from: Area, by: Spot }
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum ResizeDone {
+    Nothing
+    Click { key: u64, handle: ResizeHandle }
+    Set { key: u64, handle: ResizeHandle, area: Area }
+}
+
+pub fn Resize.hear(mut s: Resize, event: ResizeEvent, rules: ResizeRules) -> ResizeDone {
+    match event {
+        .Press { key, handle, at, from } => {
+            s.held = .Some(ResizeHold { key, handle, at, from, now: from })
+            .Nothing
+        }
+        .Draw { key, at, from } => {
+            let start = Area { x: from.x, y: from.y }
+            s.held = .Some(ResizeHold { key, handle: .Se, at, from: start, now: start, draws: true })
+            .Nothing
+        }
+        .Pull { at, keep, free } => {
+            let .Some(h) = s.held else { return .Nothing }
+            let far = at.minus(h.at)
+            if !h.pulled && !far.is_drag() { return .Nothing }
+            let by = far.times(1.0 / rules.scale)
+            let handle = if h.draws { corner_to(by) } else { h.handle }
+            let ratio = if rules.ratio > 0.0 || !keep { rules.ratio } else if h.draws { 1.0 } else { h.from.w / h.from.h }
+            s.held = .Some(ResizeHold { handle, now: resized(h.from, handle, by, ResizeRules { ratio, ..rules }), pulled: true, free, ..h })
+            .Nothing
+        }
+        .Drop => {
+            let .Some(h) = s.held else { return .Nothing }
+            s.held = .None
+            if !h.pulled { return .Click { key: h.key, handle: h.handle } }
+            let area = rules.on_grid(h)
+            if area == h.from { .Nothing } else { .Set { key: h.key, handle: h.handle, area } }
+        }
+        .Cancel => {
+            s.held = .None
+            .Nothing
+        }
+        .Step { key, handle, from, by } => {
+            let area = resized(from, handle, by, rules)
+            if s.held is .Some(_) || area == from || !std.f32.is_finite(area.w) || !std.f32.is_finite(area.h) { .Nothing } else { .Set { key, handle, area } }
+        }
+    }
+}
+
+/// Changes the box that the hand has, to put its edges on a line. Call it after each `Pull`.
+pub fn Resize.snap(mut s: Resize, now: Area) { if s.held is .Some(h) { if h.pulled { s.held = .Some(ResizeHold { now, ..h }) } } }
+
+/// The box `key` on the screen: the one of the hand, or `area`, the one that the application keeps.
+pub fn Resize.shown(s: Resize, key: u64, area: Area) -> Area { if s.held is .Some(h) { if h.key == key { h.now } else { area } } else { area } }
+
+/// The box that a handle makes when its edges go `by` from `from`.
+pub fn resized(from: Area, handle: ResizeHandle, by: Spot, rules: ResizeRules) -> Area {
+    let out = std.f32.INFINITY
+    let (left, top, right, bottom) = if rules.bounds is .Some(b) { (b.x, b.y, b.right(), b.bottom()) } else { (-out, -out, out, out) }
+    if handle is .Body {
+        return Area { x: std.num.clamp(from.x + by.x, left, std.num.max(left, right - from.w)), y: std.num.clamp(from.y + by.y, top, std.num.max(top, bottom - from.h)), ..from }
+    }
+    let (across, down) = handle.sides()
+    // How much space the edges that move have, from the ones that stay.
+    let space_w = std.num.min(rules.max_w, if across < 0.0 { from.right() - left } else { right - from.x })
+    let space_h = std.num.min(rules.max_h, if down < 0.0 { from.bottom() - top } else { bottom - from.y })
+    let w = from.w + (if across == 0.0 { 0.0f32 } else { by.x * across })
+    let h = from.h + (if down == 0.0 { 0.0f32 } else { by.y * down })
+    let ratio = rules.ratio
+    if ratio > 0.0 {
+        let wide = if across != 0.0 && down != 0.0 { if from.w > 0.0 && from.h > 0.0 { size_of(w / from.w - 1.0) >= size_of(h / from.h - 1.0) } else { w >= h * ratio } } else { across != 0.0 }
+        // The side without a handle grows on its two sides, thus it needs space on both.
+        let middle = from.middle()
+        let fit_h = if down != 0.0 { space_h } else { std.num.min(2.0 * std.num.min(middle.y - top, bottom - middle.y), rules.max_h) }
+        let fit_w = if across != 0.0 { space_w } else { std.num.min(2.0 * std.num.min(middle.x - left, right - middle.x), rules.max_w) }
+        w = between(if wide { w } else { h * ratio }, std.num.max(rules.min_w, rules.min_h * ratio), std.num.min(fit_w, fit_h * ratio))
+        h = w / ratio
+    } else {
+        w = between(w, rules.min_w, std.num.max(rules.min_w, space_w))
+        h = between(h, rules.min_h, std.num.max(rules.min_h, space_h))
+    }
+    let x = if across < 0.0 { from.right() - w } else if across > 0.0 { from.x } else { from.x + (from.w - w) / 2.0 }
+    let y = if down < 0.0 { from.bottom() - h } else if down > 0.0 { from.y } else { from.y + (from.h - h) / 2.0 }
+    Area { x, y, w, h }
+}
+
+/// Puts the behavior on the node just closed: a handle of the box `key`, or with `Body` the box.
+/// `area` is the box that the application keeps, and `said` its size as a screen reader says it.
+/// An arrow moves the edges, Shift and Page more, and Home and End go to the limits of an edge.
+pub fn on_resize<Msg>(mut v: ui.View<Msg>, s: Resize, key: u64, handle: ResizeHandle, area: Area, rules: ResizeRules, name: str, said: str, send: |ResizeEvent| -> Msg) {
+    // While it draws, the handle of the hold changes, but the hand is on the surface.
+    let held = if s.held is .Some(h) { h.key == key && h.handle == handle && !h.draws } else { false }
+    v.on_input({ move e =>
+        match e.kind {
+            .Down { button: .Left, .. } => .Send(send(.Press { key, handle, at: spot_of(e), from: area }))
+            .Key { key: k, .. } => {
+                if held && k is .Escape { return .Send(send(.Cancel)) }
+                let .Some(by) = handle.key_step(k, e.mods, rules) else { return .Pass }
+                let to = resized(area, handle, by, rules)
+                if std.f32.is_finite(to.w) && std.f32.is_finite(to.h) { .Send(send(.Step { key, handle, from: area, by })) } else { .Pass }
+            }
+            _ => if held && resize_hand(e) is .Some(event) { .Send(send(event)) } else { .Pass }
+        }
+    })
+    v.describe_label(name)
+    v.describe(0, said)
+}
+
+/// Puts on the node just closed, which is a surface, a hand that makes the new box `key` from an
+/// empty place. The units of the surface start at `origin`, in the points of the node.
+pub fn on_draw_box<Msg>(mut v: ui.View<Msg>, s: Resize, key: u64, origin: Spot, scale: f32, send: |ResizeEvent| -> Msg) {
+    let held = if s.held is .Some(h) { h.key == key && h.draws } else { false }
+    v.on_input({ move e =>
+        match e.kind {
+            .Down { button: .Left, .. } => .Send(send(.Draw { key, at: spot_of(e), from: Spot { x: e.x - origin.x, y: e.y - origin.y }.times(1.0 / scale) }))
+            .Key { key: .Escape, .. } => if held { .Send(send(.Cancel)) } else { .Pass }
+            _ => if held && resize_hand(e) is .Some(event) { .Send(send(event)) } else { .Pass }
+        }
+    })
+}
+
+priv fn resize_hand(e: ui.InputEvent) -> Option<ResizeEvent> {
+    match e.kind {
+        .Move => .Some(.Pull { at: spot_of(e), keep: e.mods.shift, free: e.mods.opt })
+        .Up { .. } => .Some(.Drop)
+        .Cancel => .Some(.Cancel)
+        _ => .None
+    }
+}
+
+/// Which edges a handle moves: minus one for left and top, one for right and bottom.
+priv fn ResizeHandle.sides(h: ResizeHandle) -> (f32, f32) {
+    match h {
+        .N => (0.0, -1.0)
+        .E => (1.0, 0.0)
+        .S => (0.0, 1.0)
+        .W => (-1.0, 0.0)
+        .Ne => (1.0, -1.0)
+        .Nw => (-1.0, -1.0)
+        .Se => (1.0, 1.0)
+        .Sw => (-1.0, 1.0)
+        .Body => (0.0, 0.0)
+    }
+}
+
+/// How far a key moves the edges. An edge has only its axis, and only an edge has a largest size.
+priv fn ResizeHandle.key_step(h: ResizeHandle, key: ui.KeyIn, mods: ui.Mods, rules: ResizeRules) -> Option<Spot> {
+    if mods.cmd || mods.ctrl || mods.opt { return .None }
+    let (across, down) = h.sides()
+    let body = h is .Body
+    if arrow_of(key) is .Some(to) {
+        if !body && ((to.x != 0.0 && across == 0.0) || (to.y != 0.0 && down == 0.0)) { return .None }
+        return .Some(to.times(if mods.shift { rules.large } else { rules.step }))
+    }
+    if body || (across != 0.0 && down != 0.0) { return .None }
+    // Page moves an edge up or down, and makes a box wider or narrower from a side.
+    let page = if down != 0.0 { Spot { y: -rules.large } } else { Spot { x: rules.large * across } }
+    let all = std.f32.INFINITY
+    let largest = Spot { x: if across == 0.0 { 0.0 } else { all * across }, y: if down == 0.0 { 0.0 } else { all * down } }
+    match key {
+        .PageUp => .Some(page)
+        .PageDown => .Some(page.times(-1.0))
+        .End => .Some(largest)
+        .Home => .Some(Spot { x: if across == 0.0 { 0.0 } else { -largest.x }, y: if down == 0.0 { 0.0 } else { -largest.y } })
+        _ => .None
+    }
+}
+
+/// The box that the hand leaves, on the grid, or the same box when the grid takes it out of its
+/// limits. A move does not change the size, and the grid does not change a ratio of the rules.
+priv fn ResizeRules.on_grid(r: ResizeRules, h: ResizeHold) -> Area {
+    let a = h.now
+    let body = h.handle is .Body
+    if r.ratio > 0.0 && !body {
+        let (across, down) = h.handle.sides()
+        return resized(h.from, h.handle, Spot { x: (round_to(a.w, r.step) - h.from.w) * across, y: (round_to(a.h, r.step) - h.from.h) * (if across == 0.0 { down } else { 0.0 }) }, r)
+    }
+    let to = Area { x: round_to(a.x, r.step), y: round_to(a.y, r.step), w: if body { a.w } else { round_to(a.w, r.step) }, h: if body { a.h } else { round_to(a.h, r.step) } }
+    let inside = if r.bounds is .Some(b) { to.x >= b.x && to.y >= b.y && to.right() <= b.right() && to.bottom() <= b.bottom() } else { true }
+    if inside && (body || (to.w >= r.min_w && to.h >= r.min_h && to.w <= r.max_w && to.h <= r.max_h)) { to } else { a }
+}
+
+/// The corner that goes in the direction `by`.
+priv fn corner_to(by: Spot) -> ResizeHandle { if by.y < 0.0 { if by.x < 0.0 { ResizeHandle.Nw } else { ResizeHandle.Ne } } else { if by.x < 0.0 { ResizeHandle.Sw } else { ResizeHandle.Se } } }
+
+priv fn size_of(n: f32) -> f32 { std.num.max(n, -n) }
+
+/// The maximum wins when there is no space for the minimum.
+priv fn between(n: f32, least: f32, most: f32) -> f32 { std.num.min(std.num.max(n, least), most) }
