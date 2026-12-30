@@ -1,0 +1,37 @@
+/// Points, and what the behaviors of the hand share: how far is a drag, and what the arrows point at.
+namespace behave
+
+/// A point, or how far one point is from another.
+@derive(Eq, std.Show, Copy)
+pub struct Spot { pub x: f32 = 0.0, pub y: f32 = 0.0 }
+
+/// How far the hand goes, on one axis, before a press is a drag and not a click.
+pub const DRAG_MIN: f32 = 3.0
+
+/// Where the event is in the window. The place of the node does not matter, thus the node can move.
+pub fn spot_of(e: ui.InputEvent) -> Spot { Spot { x: e.rect.x + e.x, y: e.rect.y + e.y } }
+
+pub fn Spot.plus(a: Spot, b: Spot) -> Spot { Spot { x: a.x + b.x, y: a.y + b.y } }
+pub fn Spot.minus(a: Spot, b: Spot) -> Spot { Spot { x: a.x - b.x, y: a.y - b.y } }
+pub fn Spot.times(a: Spot, by: f32) -> Spot { Spot { x: a.x * by, y: a.y * by } }
+pub fn Spot.far(a: Spot) -> f32 { std.f32.sqrt(a.x * a.x + a.y * a.y) }
+
+/// True when a movement from the place of the press is a drag.
+pub fn Spot.is_drag(by: Spot) -> bool { std.num.max(by.x, -by.x) >= DRAG_MIN || std.num.max(by.y, -by.y) >= DRAG_MIN }
+
+/// The direction of an arrow key on the screen, one step long.
+pub fn arrow_of(key: ui.KeyIn) -> Option<Spot> {
+    match key {
+        .Left => .Some(Spot { x: -1.0 })
+        .Right => .Some(Spot { x: 1.0 })
+        .Up => .Some(Spot { y: -1.0 })
+        .Down => .Some(Spot { y: 1.0 })
+        _ => .None
+    }
+}
+
+pub fn Area.middle(a: Area) -> Spot { Spot { x: a.x + a.w / 2.0, y: a.y + a.h / 2.0 } }
+pub fn Area.right(a: Area) -> f32 { a.x + a.w }
+pub fn Area.bottom(a: Area) -> f32 { a.y + a.h }
+pub fn Area.moved(a: Area, by: Spot) -> Area { Area { x: a.x + by.x, y: a.y + by.y, ..a } }
+pub fn Area.has(a: Area, p: Spot) -> bool { p.x >= a.x && p.x <= a.right() && p.y >= a.y && p.y <= a.bottom() }
