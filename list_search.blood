@@ -1,0 +1,135 @@
+/// The parts that the lists with a search share: which entries a query shows, the lines that are not
+/// entries, and the highlight after the list changes.
+namespace behave
+
+/// The entries of a list with a search, and what the list knows about them.
+pub struct ListSource {
+    pub entries: Vec<Entry> = []
+    pub more: MatchMore = MatchMore {}
+    /// The places that show while there is no query, as the recent ones. `None`: all of them.
+    pub first: Option<Vec<u64>> = .None
+    pub status: AsyncStatus = .Idle
+}
+
+/// When a list gives the highlight to an entry without the user.
+@derive(Eq, std.Hash, std.Show, Copy)
+pub enum ListAuto {
+    Never
+    /// The first match, while the user writes.
+    Typing
+    /// Also the selected entry, or the first one, when there is no query.
+    Always
+    /// Only the selected entry, when there is no query.
+    Selected
+}
+
+/// The entry that the list gave the highlight to, until the user moves it.
+@derive(Eq, std.Hash, std.Show, Copy)
+pub struct ListPlaced { pub at: Option<Option<u64>> = .None }
+
+pub fn list_source(texts: [str]) -> ListSource { ListSource { entries: entries_of(texts) } }
+
+/// The places of the entries that a query shows. `blank` says that the field has no text. Without a
+/// `filter`, all the entries show, as when a server already made the search.
+pub fn ListSource.find(l: ListSource, query: str, blank: bool, filter: Option<MatchMode>) -> Vec<u64> {
+    if blank && l.first is .Some(first) { return [i for i in first if i < l.entries.len()] }
+    if filter is .Some(mode) { match_entries(l.entries, query, mode, l.more) } else { [i for i in 0..l.entries.len()] }
+}
+
+/// The entry of `shown` whose text is the query, without its case and its accents.
+pub fn ListSource.named(l: ListSource, query: str, shown: [u64]) -> Option<u64> {
+    let text = fold_text(query)
+    if text.is_empty() { return .None }
+    for i in shown { if i < l.entries.len() && fold_text(l.entries[i].text) == text { return .Some(i) } }
+    .None
+}
+
+/// Whether to say that nothing matches. A list that loads, or that failed, does not say it.
+pub fn ListSource.is_empty(l: ListSource, shown: [u64]) -> bool { l.status is .Idle && l.count(shown) == 0 }
+
+/// How many entries show, without the lines that are not entries.
+pub fn ListSource.count(l: ListSource, shown: [u64]) -> u64 {
+    let n = 0u64
+    for i in shown { if i < l.entries.len() { n += 1 } }
+    n
+}
+
+/// The place of the line that creates an entry from the query.
+pub fn ListSource.create_line(l: ListSource) -> u64 { l.entries.len() }
+
+/// The place of the line that selects all the entries that show.
+pub fn ListSource.all_line(l: ListSource) -> u64 { l.entries.len() + 1 }
+
+/// The first entry of `shown` that is on, and which is not a line.
+fn ListSource.first_on(l: ListSource, shown: [u64]) -> Option<u64> {
+    for i in shown { if i < l.entries.len() && !l.entries[i].off { return .Some(i) } }
+    .None
+}
+
+/// The entries with the lines after them, for `ListNav`.
+fn ListSource.lines(l: ListSource) -> Vec<Entry> {
+    let out = l.entries.clone()
+    out.push(Entry {})
+    out.push(Entry {})
+    out
+}
+
+/// Applies an event of the list, also when it has lines that are not entries.
+fn ListNav.hear_lines(mut s: ListNav, event: ListEvent, l: ListSource, shown: [u64], value: [u64], rule: ListRule, now_ms: u64) -> ListDone {
+    if l.count(shown) == shown.len() { return s.hear(event, l.entries, shown, value, rule, now_ms) }
+    s.hear(event, l.lines(), shown, value, rule, now_ms)
+}
+
+/// Keeps the highlight on its line when the number of entries changes. `count` is the old number.
+fn ListNav.move_lines(mut s: ListNav, mut count: u64, l: ListSource) {
+    let n = l.entries.len()
+    if s.at is .Some(at) && at >= count { s.at = .Some(at - count + n) }
+    count = n
+}
+
+/// Puts the highlight where it goes after the list changed. `target` is where the list wants it, and
+/// nothing when it does not want one. `fresh` says that the query is new. A highlight that the user
+/// moved stays while its entry shows. Answers the entry to put in view.
+fn ListNav.settle(mut s: ListNav, mut placed: ListPlaced, target: Option<Option<u64>>, shown: [u64], fresh: bool) -> Option<u64> {
+    let old = s.at
+    let kept = list_place(shown, old) is .Some(_)
+    let own = placed.at is .Some(p) && p == old
+    if target is .Some(to) && (fresh || !kept || own) {
+        s.at = to
+        placed.at = target
+    } else if !kept || own {
+        s.at = .None
+        placed.at = .None
+    }
+    if s.at == old { .None } else { s.at }
+}
+
+/// Opens the window of a list, which has only one control.
+fn Popup.open_list(mut s: Popup, by: PopupBy, takes_focus: bool, now_ms: u64) -> PopupDone {
+    let rules = PopupRules { takes_focus, ..PopupKind.List.rules() }
+    let area = s.place_of(LIST_CONTROL)
+    let done = s.hear(.Open { from: LIST_CONTROL, area }, rules, now_ms)
+    s.by = by
+    done
+}
+
+/// The focus went to the field of a list, or out of it. The window waits a moment before it closes,
+/// because a press on the list takes the focus and the application gives it back.
+fn Popup.field_focus(mut s: Popup, on: bool, area: Area, rules: PopupRules, now_ms: u64) {
+    let _ = s.hear(if on { .Focus { from: LIST_CONTROL, area } } else { .Unfocus(LIST_CONTROL) }, rules, now_ms)
+    let _ = s.hear(.Hold(on), rules, now_ms)
+}
+
+priv const LIST_CONTROL: str = "control"
+
+/// What the line that selects all shows, for the entries of `shown`.
+fn list_all(l: ListSource, shown: [u64], value: [u64], rule: SelectionRule) -> SelectionAll {
+    selection_all(value, [i for i in shown if i < l.entries.len()], rule) { i => !l.entries[i].off }
+}
+
+/// The value after a press on the line that selects all, or nothing when it is off.
+fn list_toggle_all(l: ListSource, shown: [u64], value: [u64], rule: SelectionRule) -> Option<Vec<u64>> {
+    let anchor = Selection {}
+    let order = [i for i in shown if i < l.entries.len()]
+    if anchor.hear(.All, value, order, rule, { i => !l.entries[i].off }) is .Value(next) { .Some(next.clone()) } else { .None }
+}
