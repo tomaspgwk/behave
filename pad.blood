@@ -82,7 +82,7 @@ pub fn on_pad<Msg>(mut v: ui.View<Msg>, s: Pad, value: Spot, range: PadRange, na
 }
 
 priv fn pad_key(key: ui.KeyIn, mods: ui.Mods, rtl: bool) -> Option<PadEvent> {
-    if mods.cmd || mods.ctrl || mods.opt { return .None }
+    if has_command(mods) { return .None }
     let times = if mods.shift { 10.0f32 } else { 1.0f32 }
     if arrow_of(key) is .Some(to) { return .Some(.Step(Spot { x: to.x * (if rtl { -times } else { times }), y: -to.y * times })) }
     match key {

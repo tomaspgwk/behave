@@ -40,3 +40,9 @@ pub fn Area.has(a: Area, p: Spot) -> bool { p.x >= a.x && p.x <= a.right() && p.
 
 /// The number of the grid that is nearest to `n`.
 fn round_to(n: f32, step: f32) -> f32 { std.f32.round(n / step) * step }
+
+/// Space and Enter press the control that has the focus.
+fn is_press_key(key: ui.KeyIn) -> bool { key is .Space || key is .Enter }
+
+/// A key with one of these is a command of the application. Shift is not one.
+fn has_command(mods: ui.Mods) -> bool { mods.cmd || mods.ctrl || mods.opt }

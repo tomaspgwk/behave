@@ -198,7 +198,7 @@ priv fn ResizeHandle.sides(h: ResizeHandle) -> (f32, f32) {
 
 /// How far a key moves the edges. An edge has only its axis, and only an edge has a largest size.
 priv fn ResizeHandle.key_step(h: ResizeHandle, key: ui.KeyIn, mods: ui.Mods, rules: ResizeRules) -> Option<Spot> {
-    if mods.cmd || mods.ctrl || mods.opt { return .None }
+    if has_command(mods) { return .None }
     let (across, down) = h.sides()
     let body = h is .Body
     if arrow_of(key) is .Some(to) {
