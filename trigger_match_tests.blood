@@ -1,0 +1,85 @@
+namespace behave
+
+priv fn mention_rule() -> TriggerRule { TriggerRule { trigger: "@" } }
+
+/// The trigger, the query and the place of the match at the end of a text.
+priv fn found(text: str, rules: [TriggerRule]) -> str {
+    let .Some(m) = find_trigger(text, text.len(), rules) else { return "" }
+    "${rules[m.rule].trigger}${m.query}/${m.start}"
+}
+
+priv fn mentions(text: str) -> str { found(text, [mention_rule()]) }
+
+test "a trigger opens at the start, after a space, a bracket, a quote or a token" {
+    // Act
+    let seen = [mentions(t) for t in ["@", "@al", "hi @al", "hi @José", "hi @山田", "(@al", "[@al", "\"@al", "${TOKEN_MARK}@al", "line\n@al", "a.b-c_d @x.y-z_w"]]
+    // Assert
+    assert seen == ["@/0", "@al/0", "@al/3", "@José/3", "@山田/3", "@al/1", "@al/1", "@al/1", "@al/3", "@al/5", "@x.y-z_w/8"]
+}
+
+test "a trigger in a word, with a space after it or with a sign in its query is only text" {
+    // Act
+    let seen = [mentions(t) for t in ["mail@al", "@ al", "@al ", "@al\n", "@a!b", "hello", "", "@al${TOKEN_MARK}b"]]
+    // Assert
+    assert seen == ["", "", "", "", "", "", "", ""]
+}
+
+test "the nearest trigger comes first, and the wide letters of an input method count" {
+    // Arrange
+    let both = [mention_rule(), TriggerRule { trigger: "/" }]
+    // Act
+    let seen = [mentions("@ann @bo"), mentions("＠al"), found("x ／m", both), found("hi /x", both)]
+    // Assert
+    assert seen == ["@bo/5", "@al/0", "/m/2", "/x/3"]
+}
+
+test "each place permits its own starts" {
+    // Arrange
+    let start = [TriggerRule { trigger: "/", place: .Start }]
+    let line = [TriggerRule { trigger: "/", place: .Line }]
+    let any = [TriggerRule { trigger: "@", place: .Anywhere }]
+    // Act
+    let seen = [found("/mod", start), found(" /mod", start), found("a /mod", start), found("one\n/x", line), found("one /x", line), found("mail@al", any)]
+    // Assert
+    assert seen == ["/mod/0", "", "", "/x/4", "", "@al/4"]
+}
+
+test "a query can have some words, and never two spaces together" {
+    // Arrange
+    let many = [TriggerRule { trigger: "@", words: std.u64.MAX }]
+    let two = [TriggerRule { trigger: "@", words: 2 }]
+    // Act
+    let seen = [found("@next wed", many), found("@next ", many), found("@a  b", many), found("@a b", two), found("@a b ", two), found("@a b c", two)]
+    // Assert
+    assert seen == ["@next wed/0", "@next /0", "", "@a b/0", "@a b /0", ""]
+}
+
+test "a trigger can have more letters, and a query has a limit" {
+    // Arrange
+    let short = [TriggerRule { trigger: "@", most: 3 }]
+    // Act
+    let seen = [found("see [[Page", [TriggerRule { trigger: "[[" }]), found("x .*a", [TriggerRule { trigger: ".*" }]), found("@abcd", short), found("@abc", short)]
+    // Assert
+    assert seen == ["[[Page/4", ".*a/2", "", "@abc/0"]
+}
+
+test "a button writes the trigger, with a space when a word is before it" {
+    // Arrange
+    let rules = [mention_rule(), TriggerRule { trigger: "#", place: .Line }, TriggerRule { trigger: "+", place: .Anywhere }]
+    // Act
+    let word = [trigger_insertion(t, t.len(), rules, 0) for t in ["", "Ask ", "line\n", "(", "Ask"]]
+    // Assert
+    assert word == [.Some("@"), .Some("@"), .Some("@"), .Some("@"), .Some(" @")]
+    assert trigger_insertion("Ask", 3, rules, 2) == .Some("+") && trigger_insertion("hi", 2, rules, 1) is .None
+}
+
+test "a closed match moves with the edits before it, changes its end, and goes away with its trigger" {
+    // Arrange
+    let d = TriggerDismissed { rule: 0, start: 3, from: 4, end: 6 }
+    let edits = [(0u64, 0u64, "ab"), (0u64, 2u64, ""), (6u64, 6u64, "abc"), (5u64, 6u64, ""), (3u64, 4u64, ""), (2u64, 4u64, "x"), (10u64, 12u64, "abcde")]
+    // Act
+    let ends: Vec<Option<(u64, u64)>> = []
+    for e in edits { ends.push(if d.follow(TextDiff { range: TextRange { start: e.0, end: e.1 }, inserted: e.2.clone() }) is .Some(n) { .Some((n.start, n.end)) } else { .None }) }
+    // Assert
+    assert ends == [.Some((5u64, 8u64)), .Some((1u64, 4u64)), .Some((3u64, 9u64)), .Some((3u64, 5u64)), .None, .None, .Some((3u64, 6u64))]
+}
