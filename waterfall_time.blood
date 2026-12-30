@@ -1,0 +1,82 @@
+/// The axis of a time line: where the spans are, its ticks, and the unit of its numbers. The times
+/// are in milliseconds.
+namespace behave
+
+@derive(Eq, std.Show, Copy)
+pub struct WaterfallSpan { pub start: f64, pub long: f64 }
+
+/// The time that the axis shows. Another one zooms or moves the time line.
+@derive(Eq, std.Show, Copy)
+pub struct WaterfallRange { pub start: f64, pub end: f64 }
+
+@derive(Eq, std.Hash, std.Show, Copy)
+pub enum WaterfallUnit { Millisecond, Second, Minute }
+
+/// From the first start to the last end.
+pub fn WaterfallRange.of(spans: [WaterfallSpan]) -> WaterfallRange {
+    if spans.is_empty() { return WaterfallRange { start: 0.0, end: 0.0 } }
+    let r = WaterfallRange { start: spans[0].start, end: spans[0].end() }
+    for s in spans { r = WaterfallRange { start: std.f64.min(r.start, s.start), end: std.f64.max(r.end, s.end()) } }
+    r
+}
+
+/// Where a time is on the axis, from 0 to 1. A time out of the range is at an end.
+pub fn WaterfallRange.part(r: WaterfallRange, time: f64) -> f32 { fraction_of(time, r.start, r.end, .Linear).to_f32() }
+
+/// Whether the axis shows a time, for example the one of a mark.
+pub fn WaterfallRange.holds(r: WaterfallRange, time: f64) -> bool { time >= r.start && time <= r.end }
+
+/// Where the bar of a span starts, and how long it is, in parts of the axis.
+pub fn WaterfallRange.bar(r: WaterfallRange, span: WaterfallSpan) -> (f32, f32) {
+    let start = r.part(span.start)
+    (start, r.part(span.end()) - start)
+}
+
+/// The range `by` times shorter about its middle, in `full`.
+pub fn WaterfallRange.zoomed(r: WaterfallRange, by: f64, full: WaterfallRange) -> WaterfallRange {
+    let long = std.f64.min((r.end - r.start) / by, full.end - full.start)
+    let start = std.f64.min(std.f64.max((r.start + r.end - long) / 2.0, full.start), full.end - long)
+    WaterfallRange { start, end: start + long }
+}
+
+/// At most `most` round times, with space for a text after each one.
+pub fn WaterfallRange.ticks(r: WaterfallRange, most: u64) -> Vec<f64> {
+    if !(r.end > r.start) || most == 0 { return [r.start] }
+    let step = r.tick_step(most)
+    let first = std.f64.ceil(r.start / step)
+    let out: Vec<f64> = []
+    while out.len() < most {
+        let time = round_to((first + out.len().to_f64()) * step, decimals_of(step))
+        if time > r.end - step + step * 0.000000001 { break }
+        out.push(time)
+    }
+    if out.is_empty() && first * step <= r.end { out.push(round_to(first * step, decimals_of(step))) }
+    out
+}
+
+/// The time from a tick to the next one: 1, 2 or 5 with zeros.
+pub fn WaterfallRange.tick_step(r: WaterfallRange, most: u64) -> f64 {
+    let rough = (r.end - r.start) / (most + 1).to_f64()
+    let power = std.f64.pow(10.0, std.f64.floor(std.f64.log10(rough)))
+    for by in [1.0f64, 2.0, 5.0] { if by * power >= rough { return by * power } }
+    10.0 * power
+}
+
+/// The unit for all the ticks of the axis. For a time alone, use `WaterfallUnit.of`.
+pub fn WaterfallRange.unit(r: WaterfallRange) -> WaterfallUnit { WaterfallUnit.of(std.f64.max(std.f64.abs(r.start), std.f64.abs(r.end))) }
+
+pub fn WaterfallUnit.of(time: f64) -> WaterfallUnit {
+    let size = std.f64.abs(time)
+    if size < 1000.0 { .Millisecond } else if size < 60000.0 { .Second } else { .Minute }
+}
+
+/// The number to write for a time, and its most decimals. With the `step` of the ticks, two of them
+/// never read the same.
+pub fn WaterfallUnit.number(u: WaterfallUnit, time: f64, step: Option<f64>) -> (f64, u64) {
+    let (size, usual) = match u { .Millisecond => (1.0f64, if std.f64.abs(time) < 10.0 { 1u64 } else { 0u64 }), .Second => (1000.0f64, 2u64), .Minute => (60000.0f64, 1u64) }
+    let needs: u64 = if step is .Some(s) && s > 0.0 { std.f64.clamp(std.f64.ceil(-std.f64.log10(s / size) - 0.000000001), 0.0, 6.0).to_u64() } else { 0 }
+    (time / size, std.num.max(usual, needs))
+}
+
+/// A span cannot end before its start.
+priv fn WaterfallSpan.end(s: WaterfallSpan) -> f64 { s.start + std.f64.max(0.0, s.long) }

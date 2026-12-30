@@ -1,0 +1,56 @@
+namespace behave
+
+priv fn time(start: f64, end: f64) -> WaterfallRange { WaterfallRange { start, end } }
+
+priv fn write_time(range: WaterfallRange, time: f64, step: Option<f64>) -> str {
+    let (value, most) = range.unit().number(time, step)
+    format_number(value, ENGLISH_US, NumberStyle { most })
+}
+
+test "the axis goes from the first start to the last end" {
+    // Act
+    let range = WaterfallRange.of([WaterfallSpan { start: 100.0, long: 900.0 }, WaterfallSpan { start: 1000.0, long: 1000.0 }, WaterfallSpan { start: 50.0, long: -10.0 }])
+    // Assert
+    assert range == time(50.0, 2000.0) && WaterfallRange.of([]) == time(0.0, 0.0)
+}
+
+test "a bar has its part of the axis, and stops at the ends" {
+    // Act
+    let inside = time(0.0, 2000.0).bar(WaterfallSpan { start: 500.0, long: 500.0 })
+    let cut = time(500.0, 1500.0).bar(WaterfallSpan { start: 0.0, long: 1000.0 })
+    let out = time(0.0, 2000.0).bar(WaterfallSpan { start: 3000.0, long: 10.0 })
+    // Assert
+    assert inside == (0.25, 0.25) && cut == (0.0, 0.5) && out == (1.0, 0.0) && !time(0.0, 2000.0).holds(3000.0)
+}
+
+test "the ticks are round times, and there is space after the last one" {
+    // Act
+    let seen = [time(0.0, 2000.0).ticks(6), time(0.0, 1.0).ticks(6), time(120.0, 980.0).ticks(4), time(120.0, 980.0).ticks(2), time(0.0, 820.0).ticks(6), time(0.0, 920.0).ticks(6), time(5.0, 5.0).ticks(3)]
+    // Assert
+    assert seen[0] == [0.0, 500.0, 1000.0, 1500.0] && seen[1] == [0.0, 0.2, 0.4, 0.6, 0.8] && seen[2] == [200.0, 400.0, 600.0] && seen[3] == [500.0]
+    assert seen[4] == [0.0, 200.0, 400.0, 600.0] && seen[5] == [0.0, 200.0, 400.0, 600.0] && seen[6] == [5.0]
+    for most in [2u64, 3, 5, 8] { assert time(0.0, 12345.0).ticks(most).len() <= most }
+}
+
+test "the numbers of an axis have one unit, and two ticks never read the same" {
+    // Arrange
+    let late = time(5000.0, 5004.0)
+    let hours = time(120000.0, 120050.0)
+    // Act
+    let texts = [write_time(late, t, .Some(late.tick_step(6))) for t in late.ticks(6)]
+    let more = [write_time(hours, t, .Some(hours.tick_step(6))) for t in hours.ticks(6)]
+    let alone = [write_time(time(0.0, t), t, .None) for t in [340.0f64, 1250.0, 90000.0, 5.25]]
+    // Assert
+    assert texts == ["5", "5.001", "5.002", "5.003"] && more == ["2", "2.0002", "2.0003", "2.0005", "2.0007"] && alone == ["340", "1.25", "1.5", "5.3"]
+}
+
+test "a zoom keeps the middle, and stays in all the time" {
+    // Arrange
+    let full = time(0.0, 1200.0)
+    // Act
+    let two = full.zoomed(2.0, full)
+    let edge = time(0.0, 300.0).zoomed(0.5, full)
+    let back = two.zoomed(0.1, full)
+    // Assert
+    assert two == time(300.0, 900.0) && edge == time(0.0, 600.0) && back == full
+}
