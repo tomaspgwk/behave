@@ -58,7 +58,7 @@ impl ui.App<LassoMsg> for LassoApp {
 
 test "a drag on the empty space selects one time, and a press on an entry is of the entry" {
     // Arrange
-    let t = stage_of<LassoApp, LassoMsg>(LassoApp {})
+    let t = lists_stage_of<LassoApp, LassoMsg>(LassoApp {})
     let board = ui.key("board")
     // Act
     t.pull(board, 90.0, 5.0, 5.0, 25.0)
@@ -77,22 +77,22 @@ test "a drag on the empty space selects one time, and a press on an entry is of 
 // Every order of the events of a rectangle
 
 @derive(Eq, std.Hash, std.Show)
-priv struct Rope { from: Option<u64>, to: Option<u64>, value: Vec<u64>, base: Vec<u64>, picked: Vec<u64>, down: bool, ended: bool, moves: u64, wrong: bool = false }
+priv struct LassoState { from: Option<u64>, to: Option<u64>, value: Vec<u64>, base: Vec<u64>, picked: Vec<u64>, down: bool, ended: bool, moves: u64, wrong: bool = false }
 
 @derive(Eq, std.Show, Copy)
-priv enum RopeAct { Press { at: u64, adds: bool }, Pull { to: u64 }, Release, Escape }
+priv enum LassoAct { Press { at: u64, adds: bool }, Pull { to: u64 }, Release, Escape }
 
 /// `lose_cancel` does not send the event of Escape.
-priv struct RopeModel { lose_cancel: bool = false }
+priv struct LassoModel { lose_cancel: bool = false }
 
-impl verify.Named<RopeAct> for RopeModel {
-    fn action_name(_m: Self, a: RopeAct) -> str { match a { .Press { .. } => "press", .Pull(_) => "pull", .Release => "release", .Escape => "escape" } }
+impl verify.Named<LassoAct> for LassoModel {
+    fn action_name(_m: Self, a: LassoAct) -> str { match a { .Press { .. } => "press", .Pull(_) => "pull", .Release => "release", .Escape => "escape" } }
 }
 
-impl verify.Model<Rope, RopeAct> for RopeModel {
-    fn init(_m: Self, mut out: Vec<Rope>) { out.push(Rope { from: .None, to: .None, value: [], base: [], picked: [2], down: false, ended: false, moves: 7 }) }
+impl verify.Model<LassoState, LassoAct> for LassoModel {
+    fn init(_m: Self, mut out: Vec<LassoState>) { out.push(LassoState { from: .None, to: .None, value: [], base: [], picked: [2], down: false, ended: false, moves: 7 }) }
 
-    fn actions(_m: Self, s: Rope, mut out: Vec<RopeAct>) {
+    fn actions(_m: Self, s: LassoState, mut out: Vec<LassoAct>) {
         if s.moves == 0 { return }
         if !s.down { for at in [0u64, 90] { for adds in [false, true] { out.push(.Press { at, adds }) } } }
         for to in [0u64, 1, 40, 90] { out.push(.Pull(to)) }
@@ -100,7 +100,7 @@ impl verify.Model<Rope, RopeAct> for RopeModel {
         out.push(.Escape)
     }
 
-    fn step(m: Self, old: Rope, act: RopeAct) -> Option<Rope> {
+    fn step(m: Self, old: LassoState, act: LassoAct) -> Option<LassoState> {
         let s = old.clone()
         s.moves -= 1
         let at: fn(u64) -> f32 = { d => d.to_f32() }
@@ -136,7 +136,7 @@ impl verify.Model<Rope, RopeAct> for RopeModel {
         .Some(s)
     }
 
-    fn check(_m: Self, s: Rope, mut out: Vec<verify.FailureId>) {
+    fn check(_m: Self, s: LassoState, mut out: Vec<verify.FailureId>) {
         if s.wrong { out.push(verify.FailureId.invariant("state", .Custom("escape_leaves_the_selection"))) }
         if !s.down && (s.from is .Some(_) || s.to is .Some(_)) { out.push(verify.FailureId.invariant("state", .Custom("no_rectangle_stays_without_a_button"))) }
         if selection_set(s.picked).len() != s.picked.len() || s.picked.contains(1) { out.push(verify.FailureId.invariant("state", .Custom("the_value_has_each_entry_that_is_on_one_time"))) }
@@ -144,13 +144,13 @@ impl verify.Model<Rope, RopeAct> for RopeModel {
 }
 
 test "model: a rectangle ends with its button, and Escape leaves the selection" {
-    let spec = verify.spec<RopeModel, Rope, RopeAct>(RopeModel {})
+    let spec = verify.spec<LassoModel, LassoState, LassoAct>(LassoModel {})
     let space = spec.explore(.{ name: "lasso", deadlock: false })
     assert space.states_len() > 200
 }
 
 test "model: the check finds a rectangle that does not hear Escape" {
-    let broken = verify.spec<RopeModel, Rope, RopeAct>(RopeModel { lose_cancel: true })
+    let broken = verify.spec<LassoModel, LassoState, LassoAct>(LassoModel { lose_cancel: true })
     let proof = broken.try_explore(.{ name: "lasso", deadlock: false }).verdict
     verify.breaks("the_escape_is_lost", proof, op: .Some("state")).assert_caught()
 }

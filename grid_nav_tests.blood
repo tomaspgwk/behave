@@ -1,17 +1,17 @@
 namespace behave
 
-priv const GRID: GridSize = GridSize { rows: 100, cols: 4 }
+priv const GRID_SIZE: GridSize = GridSize { rows: 100, cols: 4 }
 
 priv fn grid_cell(row: u64, col: u64) -> GridCell { GridCell { row, col } }
 
 test "the first cell has the stop, and the keys move it by cells, rows, pages and corners" {
     // Arrange
     let s = GridNav {}
-    let first = s.stop(GRID) { _ => true }
+    let first = s.stop(GRID_SIZE) { _ => true }
     let seen: Vec<GridCell> = []
     // Act
     for step in [GridStep.Right, .RowEnd, .PageDown, .Last, .First, .Up, .Left] {
-        let _ = s.hear(.Go(step), GRID) { _ => true }
+        let _ = s.hear(.Go(step), GRID_SIZE) { _ => true }
         seen.push(s.at ?? grid_cell(9, 9))
     }
     // Assert
@@ -23,7 +23,7 @@ test "a step at the edge of the grid keeps the active cell" {
     // Arrange
     let s = GridNav { at: .Some(grid_cell(99, 3)) }
     // Act
-    let done = [s.hear(.Go(.Down), GRID) { _ => true }, s.hear(.Go(.Right), GRID) { _ => true }, s.hear(.Go(.PageDown), GRID) { _ => true }]
+    let done = [s.hear(.Go(.Down), GRID_SIZE) { _ => true }, s.hear(.Go(.Right), GRID_SIZE) { _ => true }, s.hear(.Go(.PageDown), GRID_SIZE) { _ => true }]
     // Assert
     assert done == [GridNavDone.Nothing, .Nothing, .Nothing] && s.at == .Some(grid_cell(99, 3))
 }
@@ -32,10 +32,10 @@ test "the stop and the keys go over the cells that are off" {
     // Arrange
     let s = GridNav {}
     // Act
-    let stop = s.stop(GRID) { c => c.row > 0 }
-    let _ = s.hear(.Focus(grid_cell(1, 2)), GRID) { c => c.row > 0 && c.row != 2 }
-    let down = s.hear(.Go(.Down), GRID) { c => c.row > 0 && c.row != 2 }
-    let off = s.hear(.Focus(grid_cell(0, 0)), GRID) { c => c.row > 0 }
+    let stop = s.stop(GRID_SIZE) { c => c.row > 0 }
+    let _ = s.hear(.Focus(grid_cell(1, 2)), GRID_SIZE) { c => c.row > 0 && c.row != 2 }
+    let down = s.hear(.Go(.Down), GRID_SIZE) { c => c.row > 0 && c.row != 2 }
+    let off = s.hear(.Focus(grid_cell(0, 0)), GRID_SIZE) { c => c.row > 0 }
     // Assert
     assert stop == .Some(grid_cell(1, 0)) && down == .Focus(grid_cell(3, 2)) && off is .Nothing
 }
@@ -63,7 +63,7 @@ test "a page whose row is off stops at the nearest row before it" {
 
 test "in a text from right to left, the left arrow goes to the next column" {
     // Arrange
-    let size = GridSize { rtl: true, ..GRID }
+    let size = GridSize { rtl: true, ..GRID_SIZE }
     // Act
     let left = grid_step(grid_cell(0, 1), .Left, size) { _ => true }
     let right = grid_step(grid_cell(0, 1), .Right, size) { _ => true }
@@ -123,7 +123,7 @@ impl ui.App<GridMsg> for GridApp {
 
 test "a press selects a cell of the grid, and the keys go on from it" {
     // Arrange
-    let t = stage_of<GridApp, GridMsg>(GridApp {})
+    let t = lists_stage_of<GridApp, GridMsg>(GridApp {})
     // Act
     t.click(ui.key("root").child("grid"), 30.0, 50.0)
     let pressed = t.app.s.at
