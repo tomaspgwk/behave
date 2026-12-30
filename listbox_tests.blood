@@ -1,0 +1,223 @@
+namespace behave
+
+priv const LISTBOX_MANY: ListboxRule = ListboxRule { list: ListRule { select: SelectionRule { kind: .Many } } }
+
+/// A list box with its value. The second entry is off.
+priv struct Toppings { s: Listbox = Listbox {}, entries: Vec<Entry>, shown: Vec<u64> = [0, 1, 2, 3], value: Vec<u64> = [], rule: ListboxRule = ListboxRule {} }
+
+priv fn toppings(rule: ListboxRule, move value: Vec<u64>) -> Toppings {
+    Toppings { entries: [Entry { text: "Basil" }, Entry { text: "Olive", off: true }, Entry { text: "Onion" }, Entry { text: "Pepper" }], value: move value, rule }
+}
+
+fn Toppings.does(mut t: Toppings, event: ListboxEvent) -> ListDone {
+    let done = t.s.hear(event, t.entries, t.shown, t.value, t.rule, 0)
+    if done.value is .Some(v) { t.value = v.clone() }
+    done
+}
+
+fn Toppings.all(mut t: Toppings, events: [ListboxEvent]) { for e in events { let _ = t.does(e.clone()) } }
+
+priv fn listbox_go(step: RovingStep) -> ListboxEvent { .List(.Go { step, mods: ui.Mods {} }) }
+priv fn listbox_press(at: u64) -> ListboxEvent { .List(.Press { at, mods: ui.Mods {} }) }
+
+test "the focus goes to the selected entry, and without one to the first that is on" {
+    // Arrange
+    let (none, some, off) = (toppings(ListboxRule {}, []), toppings(LISTBOX_MANY, [3, 2]), toppings(ListboxRule {}, [1]))
+    none.entries[0].off = true
+    // Act
+    none.all([.Focus])
+    some.all([.Focus])
+    off.all([.Focus])
+    // Assert
+    assert none.s.nav.at == .Some(2) && some.s.nav.at == .Some(2) && off.s.nav.at == .Some(0)
+    assert none.value.is_empty()
+}
+
+test "the focus comes back to the entry that had it, unless the value changed from outside" {
+    // Arrange
+    let t = toppings(LISTBOX_MANY, [0])
+    let _ = t.does(.Focus)
+    let _ = t.does(listbox_go(.Last))
+    let _ = t.does(.Blur)
+    let out = t.s.nav.at
+    // Act
+    let back = t.does(.Focus).show
+    let _ = t.does(.Blur)
+    t.value = [2]
+    let changed = t.does(.Focus).show
+    // Assert
+    assert out is .None && back == .Some(3) && changed == .Some(2)
+}
+
+test "the selection of one value goes with the keys, and waits for Space when it does not follow" {
+    // Arrange
+    let (auto, hand) = (toppings(ListboxRule {}, []), toppings(ListboxRule { list: ListRule {} }, []))
+    // Act
+    auto.all([.Focus, listbox_go(.Next)])
+    hand.all([.Focus, listbox_go(.Next)])
+    let waits = hand.value.clone()
+    let _ = hand.does(.List(.Space(ui.Mods {})))
+    // Assert
+    assert auto.value == [2u64] && waits.is_empty() && hand.value == [2u64]
+}
+
+test "a press on the selected entry takes it out only when the rule says it" {
+    // Arrange
+    let (keeps, clears) = (toppings(ListboxRule {}, [2]), toppings(ListboxRule { clears: true }, [2]))
+    // Act
+    keeps.all([listbox_press(2)])
+    clears.all([listbox_press(2)])
+    let _ = clears.does(listbox_press(0))
+    let again = clears.value.clone()
+    let _ = clears.does(listbox_go(.First))
+    // Assert
+    assert keeps.value == [2u64] && again == [0u64] && clears.value == [0u64]
+}
+
+test "a list that is only to read keeps its value, and one that is off hears nothing" {
+    // Arrange
+    let (read, off) = (toppings(ListboxRule { read_only: true }, [0]), toppings(ListboxRule { off: true }, [0]))
+    // Act
+    read.all([.Focus, listbox_go(.Next), listbox_press(3)])
+    off.all([.Focus, listbox_go(.Next), listbox_press(3)])
+    // Assert
+    assert read.value == [0u64] && read.s.nav.at == .Some(3) && off.value == [0u64] && off.s == Listbox {}
+}
+
+test "a range goes on after the focus went out, and follows the entries that move" {
+    // Arrange
+    let t = toppings(LISTBOX_MANY, [])
+    let _ = t.does(listbox_press(0))
+    let _ = t.does(.Blur)
+    // Act
+    t.s.relist { i => .Some(3 - i) }
+    t.value = [3]
+    t.entries = [t.entries[3 - i].clone() for i in 0..4]
+    let back = t.does(.Focus).show
+    let _ = t.does(.List(.Press { at: 0, mods: ui.Mods { shift: true } }))
+    // Assert
+    assert back == .Some(3) && t.value == [3u64, 0u64, 1u64]
+}
+
+// Every order of the focus, the keys and the changes from outside
+
+@derive(Eq, std.Hash, std.Show)
+priv struct Larder { s: Listbox = Listbox {}, value: Vec<u64> = [], focus: bool = false, less: bool = false, moves: u64 }
+
+@derive(Eq, std.Show, Copy)
+priv enum LarderAct { Focus, Next, Letter, Space, Press { at: u64 }, Outside, Hide }
+
+priv struct LarderModel { forget_blur: bool = false }
+
+impl verify.Named<LarderAct> for LarderModel {
+    fn action_name(_m: Self, a: LarderAct) -> str { match a { .Focus => "focus", .Next => "next", .Letter => "letter", .Space => "space", .Press(_) => "press", .Outside => "outside", .Hide => "hide" } }
+}
+
+impl verify.Model<Larder, LarderAct> for LarderModel {
+    fn init(_m: Self, mut out: Vec<Larder>) { out.push(Larder { moves: 7 }) }
+
+    fn actions(_m: Self, s: Larder, mut out: Vec<LarderAct>) {
+        if s.moves == 0 { return }
+        for a in [LarderAct.Focus, .Outside, .Hide] { out.push(a) }
+        if s.focus { for a in [LarderAct.Next, .Letter, .Space, .Press(2)] { out.push(a) } }
+        if s.focus && !s.less { out.push(.Press(0)) }
+    }
+
+    fn step(m: Self, old: Larder, act: LarderAct) -> Option<Larder> {
+        let s = old.clone()
+        s.moves -= 1
+        let entries = [Entry { text: "a" }, Entry { text: "b", off: true }, Entry { text: "ab" }]
+        let shown: Vec<u64> = if s.less { [1, 2] } else { [0, 1, 2] }
+        let event: ListboxEvent = match act {
+            .Focus => {
+                s.focus = !s.focus
+                if s.focus { .Focus } else { .Blur }
+            }
+            .Next => listbox_go(.Next)
+            .Letter => .List(.Type("a"))
+            .Space => .List(.Space(ui.Mods {}))
+            .Press(at) => listbox_press(at)
+            .Outside => {
+                s.value = [2]
+                return .Some(s)
+            }
+            .Hide => {
+                s.less = !s.less
+                let shown: Vec<u64> = if s.less { [1, 2] } else { [0, 1, 2] }
+                s.s.nav.keep(shown)
+                return .Some(s)
+            }
+        }
+        if m.forget_blur && event is .Blur { return .Some(s) }
+        let done = s.s.hear(event, entries, shown, s.value, ListboxRule { clears: true }, 0)
+        if done.value is .Some(v) { s.value = v.clone() }
+        .Some(s)
+    }
+
+    fn check(_m: Self, s: Larder, mut out: Vec<verify.FailureId>) {
+        if !s.focus && s.s.nav.at is .Some(_) { out.push(verify.FailureId.invariant("state", .Custom("a_list_without_the_focus_has_no_highlight"))) }
+        if s.s.nav.at == .Some(1) || (s.less && s.s.nav.at == .Some(0)) { out.push(verify.FailureId.invariant("state", .Custom("the_highlight_is_on_an_entry_in_use"))) }
+        if s.value.len() > 1 || s.value.contains(1) { out.push(verify.FailureId.invariant("state", .Custom("the_value_is_good"))) }
+    }
+}
+
+test "model: a list box has a highlight only with the focus" {
+    let spec = verify.spec<LarderModel, Larder, LarderAct>(LarderModel {})
+    let space = spec.explore(.{ name: "listbox", deadlock: false })
+    assert space.states_len() > 200
+}
+
+test "model: the check finds a highlight that stays after the focus" {
+    let broken = verify.spec<LarderModel, Larder, LarderAct>(LarderModel { forget_blur: true })
+    let proof = broken.try_explore(.{ name: "listbox", deadlock: false }).verdict
+    verify.breaks("the_highlight_stays", proof, op: .Some("state")).assert_caught()
+}
+
+// The list box in a window
+
+@derive(Eq)
+priv enum ToppingsMsg { Hear(ListboxEvent), Other }
+
+impl ui.App<ToppingsMsg> for Toppings {
+    fn draw(t: Self, mut v: ui.View<ToppingsMsg>) {
+        v.col("root", ui.Box { h: .Fill }) { mut v =>
+            v.button_box("before", "Before", .Fixed(100.0), .Fixed(20.0), ui.StyleId.none(), .Other)
+            v.col("list", ui.Box { w: .Fixed(100.0), h: .Fixed(100.0) }) { mut v =>
+                for i in t.shown {
+                    v.row_ix(i, ui.Box { h: .Fixed(20.0) }) { mut v => v.rect("mark", ui.Box { w: .Fixed(5.0), h: .Fixed(5.0) }) }
+                    describe_entry(mut v, t.entries[i], t.value.contains(i))
+                }
+            }
+            on_listbox(mut v, t.s, t.rule, { (_x: f32, y: f32) -> Option<u64> => if y < 0.0 || y >= 80.0 { .None } else { .Some((y / 20.0).to_u64()) } }) { move e => .Hear(move e) }
+        }
+    }
+    fn on(mut t: Self, msg: ToppingsMsg, mut _cmds: ui.Cmds<ToppingsMsg>) { if msg is .Hear(e) { let _ = t.does(e.clone()) } }
+}
+
+test "the Tab goes in and out of a list box, and comes back to the same entry" {
+    // Arrange
+    let t = stage_of<Toppings, ToppingsMsg>(toppings(LISTBOX_MANY, []))
+    // Act
+    t.keys([.Tab, .Tab, .Down, .Space])
+    let inside = (t.app.s.nav.at, t.app.value.clone())
+    t.put(.Key { key: .Tab, mods: ui.Mods { shift: true } })
+    let out = t.app.s.nav.at
+    t.keys([.Tab])
+    // Assert
+    assert inside == (.Some(2u64), [2u64]) && out is .None && t.app.s.nav.at == .Some(2)
+}
+
+test "the pointer selects in a list box, and a press below the entries only gives the focus" {
+    // Arrange
+    let t = stage_of<Toppings, ToppingsMsg>(toppings(ListboxRule {}, [3]))
+    let list = ui.key("root").child("list")
+    // Act
+    t.click(list, 10.0, 90.0)
+    let focus = (t.scene.focused() == list, t.app.s.nav.at)
+    t.click(list, 10.0, 30.0)
+    let off = t.app.value.clone()
+    t.click(list, 10.0, 50.0)
+    t.put(.Commit { text: "p" })
+    // Assert
+    assert focus == (true, .Some(3u64)) && off == [3u64] && t.app.value == [3u64] && t.app.s.nav.at == .Some(3)
+}
