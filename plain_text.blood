@@ -16,10 +16,15 @@ priv const ZEROS: [u32; 76] = [
 pub fn plain_digits(text: str) -> str {
     let out = ""
     for c in text.chars() {
-        if digit_of(c) is .Some(d) { std.text.push_scalar(mut out, 48 + d) }
-        else if c >= 0xFF01 && c <= 0xFF5E { std.text.push_scalar(mut out, c - 0xFEE0) }
-        else { std.text.push_scalar(mut out, c) }
+        std.text.push_scalar(mut out, if digit_of(c) is .Some(d) { 48 + d } else { narrow(c) })
     }
+    out
+}
+
+/// The wide forms of ASCII as ASCII, and the digits of each script as they are.
+pub fn narrow_text(text: str) -> str {
+    let out = ""
+    for c in text.chars() { std.text.push_scalar(mut out, narrow(c)) }
     out
 }
 
@@ -27,6 +32,9 @@ pub fn is_plain_digit(c: u32) -> bool { c >= '0' && c <= '9' }
 
 /// Marks that set the direction of a text, which a copied date or number can have.
 pub fn is_direction_mark(c: u32) -> bool { c == 0x061C || c == 0x200E || c == 0x200F || (c >= 0x202A && c <= 0x202E) || (c >= 0x2066 && c <= 0x2069) }
+
+/// The wide form of a character is 0xFEE0 after it.
+priv fn narrow(c: u32) -> u32 { if c >= 0xFF01 && c <= 0xFF5E { c - 0xFEE0 } else { c } }
 
 priv fn digit_of(c: u32) -> Option<u32> {
     for zero in ZEROS { if c >= zero && c < zero + 10 { return .Some(c - zero) } }
