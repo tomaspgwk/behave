@@ -1,0 +1,25 @@
+/// The key that sends a text with lines, as a message of a chat. The text is a `ui.SharedDocument`,
+/// and its editor grows with it when its height is `.Hug`.
+namespace behave
+
+@derive(Eq, std.Hash, std.Show, Copy)
+pub enum TextareaSubmit {
+    /// Enter sends, and Shift with Enter is a new line.
+    Enter
+    /// Command or Control with Enter sends, and Enter is a new line.
+    ModEnter
+}
+
+/// Whether a key sends the text. If not, it is for the editor.
+pub fn textarea_submits(key: ui.KeyIn, mods: ui.Mods, submit: TextareaSubmit) -> bool {
+    if !(key is .Enter) || mods.shift { return false }
+    match submit { .Enter => !has_command(mods), .ModEnter => mods.cmd }
+}
+
+/// Puts the key on the editor just closed. A key that repeats sends one time.
+pub fn on_textarea<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, submit: TextareaSubmit, move msg: Msg) {
+    v.on_input_masked(ui.InputMask.of(.Key), { move e =>
+        let .Key { key, repeat } = e.kind else { return .Pass }
+        if !textarea_submits(key, e.mods, submit) { .Pass } else if repeat { .Take } else { .Send(msg.clone()) }
+    })
+}

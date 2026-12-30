@@ -1,0 +1,65 @@
+/// A control with its name, its description and its errors, and a group of them.
+namespace behave
+
+/// What the application knows of a field now. `Form` knows when its errors show.
+@derive(Eq, std.Show)
+pub struct Field {
+    pub check: FormCheck
+    pub required: bool = false
+    /// The application decides if the field shows as invalid, and its check does not count.
+    pub invalid: Option<bool> = .None
+}
+
+/// How the parts of a field look.
+@derive(Eq, std.Show, Copy)
+pub struct FieldLook {
+    pub off: bool
+    pub required: bool
+    pub invalid: bool
+    /// Its errors show, and it has none. Never when the application decides.
+    pub valid: bool
+}
+
+pub fn Field.look(f: Field, form: Form) -> FieldLook {
+    FieldLook { off: f.check.off, required: f.required, invalid: f.shows(form, .None), valid: f.invalid is .None && form.shown(f.check) is .Good }
+}
+
+/// Whether an error shows. With `only`, it is the error for one problem of the check.
+pub fn Field.shows(f: Field, form: Form, only: Option<FormProblem>) -> bool {
+    if f.check.off { return false }
+    if f.invalid is .Some(invalid) { return invalid && only is .None }
+    match form.shown(f.check) {
+        .Problem(problem) => only is .None || only == .Some(problem)
+        .Refusal(_) => only is .None
+        _ => false
+    }
+}
+
+/// What a screen reader says for the control: its name, its description and the errors that show.
+/// It is the label of the control, because `ui` has no other place for the last two.
+pub fn field_name(label: str, description: str, errors: [str]) -> str {
+    let out = label.clone()
+    if description != "" { out.push(", $description") }
+    for e in errors { if e != "" { out.push(", $e") } }
+    out
+}
+
+/// The errors that a screen reader says while the person stays in another place.
+@derive(Eq, std.Hash, std.Show)
+pub struct FieldNote { pub said: str = "" }
+
+/// The text for `Window.a11y_announce` after each change: an error that is new or different. `quiet`:
+/// the focus goes to the field, as after a try to send, and the reader says the error there.
+pub fn FieldNote.next(mut n: FieldNote, error: str, quiet: bool) -> Option<str> {
+    if n.said == error { return .None }
+    n.said = error.clone()
+    if quiet || error == "" { .None } else { .Some(error.clone()) }
+}
+
+/// Makes the node just closed a group of fields with a name. With `off`, all the controls in it are
+/// off, also in the groups in it. Draw its name out of the node, thus a control beside the name
+/// stays on. Give `off` to the `FormCheck` of each field too.
+pub fn on_field_set<Msg>(mut v: ui.View<Msg>, name: str, description: str, off: bool) {
+    v.describe_label(field_name(name, description, []))
+    if off { v.describe(ui.DISABLED, "") }
+}

@@ -1,0 +1,86 @@
+namespace behave
+
+priv fn field_email(problem: Option<FormProblem>) -> Field { Field { check: FormCheck { name: "email", problem }, required: true } }
+
+priv fn tried_form(move check: FormCheck) -> Form {
+    let form = Form {}
+    let _ = form.hear(.Submit, [check])
+    form
+}
+
+test "the errors of a field show after a try to send, and one of them only for its problem" {
+    // Arrange
+    let f = field_email(.Some(.Missing))
+    let form = tried_form(f.check.clone())
+    // Act
+    let before = f.look(Form {})
+    let after = f.look(form)
+    let errors = (f.shows(form, .None), f.shows(form, .Some(.Missing)), f.shows(form, .Some(.WrongType)))
+    // Assert
+    assert before == FieldLook { off: false, required: true, invalid: false, valid: false } && after.invalid && errors == (true, true, false)
+    assert field_email(.None).look(form).valid
+}
+
+test "when the application decides, the check does not count" {
+    // Arrange
+    let bad = Field { invalid: .Some(true), ..field_email(.None) }
+    let good = Field { invalid: .Some(false), ..field_email(.Some(.Missing)) }
+    let form = tried_form(good.check.clone())
+    // Act
+    let seen = (bad.look(Form {}), good.look(form))
+    // Assert
+    assert seen.0.invalid && !seen.0.valid && !bad.shows(Form {}, .Some(.Missing)) && !seen.1.invalid && !seen.1.valid
+}
+
+test "an error of the server shows at once, but not in a field that is off" {
+    // Arrange
+    let f = field_email(.None)
+    let off = Field { check: FormCheck { off: true, ..f.check.clone() }, invalid: .Some(true) }
+    let form = Form {}
+    let _ = form.hear(.Answer([FormRefusal { name: "email", text: "Taken" }]), [f.check.clone()])
+    // Act, Assert
+    assert f.look(form).invalid && !f.shows(form, .Some(.Missing)) && !off.look(form).invalid && off.look(form).off
+}
+
+test "a screen reader says an error that comes later, and not the one where the focus goes" {
+    // Arrange
+    let n = FieldNote {}
+    // Act
+    let seen = [n.next("Enter an email", true), n.next("Enter an email", false), n.next("Not an email", false), n.next("", false), n.next("Not an email", false)]
+    // Assert
+    assert seen == [.None, .None, .Some("Not an email"), .None, .Some("Not an email")]
+    assert field_name("Email", "", ["Taken"]) == "Email, Taken" && field_name("Email", "We do not share it", []) == "Email, We do not share it"
+}
+
+@derive(Eq, Copy)
+priv enum FieldSetMsg { Save, Turn }
+priv struct FieldSetApp { off: bool, saves: u64 = 0 }
+
+impl ui.App<FieldSetMsg> for FieldSetApp {
+    fn draw(a: Self, mut v: ui.View<FieldSetMsg>) {
+        v.col("root", ui.Box { h: .Fill }) { mut v =>
+            v.button("turn", "Turn", .Turn)
+            v.col("set", ui.Box { w: .Fixed(200.0) }) { mut v =>
+                v.col("inner", ui.Box { w: .Fixed(200.0) }) { mut v => v.button("save", "Save", .Save) }
+                on_field_set(mut v, "Inner", "", false)
+            }
+            on_field_set(mut v, "Address", "Where we send it", a.off)
+        }
+    }
+    fn on(mut a: Self, msg: FieldSetMsg, mut _cmds: ui.Cmds<FieldSetMsg>) { if msg is .Save { a.saves += 1 } else { a.off = !a.off } }
+}
+
+test "in the scene a group that is off stops the controls in it, also in an inner group" {
+    // Arrange
+    let t = stage_of<FieldSetApp, FieldSetMsg>(FieldSetApp { off: true })
+    let root = ui.key("root")
+    let save = root.child("set").child("inner").child("save")
+    // Act
+    t.click(save, 5.0, 5.0)
+    t.keys([.Tab, .Tab])
+    let off = (t.app.saves, t.scene.focused() == root.child("turn"))
+    t.keys([.Enter])
+    t.click(save, 5.0, 5.0)
+    // Assert
+    assert off == (0, true) && t.app.saves == 1
+}
