@@ -1,0 +1,536 @@
+/// A text field that searches a list and shows the entry that the user selected. With many values,
+/// each one is a chip beside the field.
+namespace behave
+
+@derive(Eq, std.Show, Copy)
+pub struct ComboboxRule {
+    pub many: bool = false
+    /// How many values there can be.
+    pub most: u64 = std.u64.MAX
+    pub filter: Option<MatchMode> = .Some(.Contains)
+    /// Without it, `Typing`, and `Never` with `custom`: then the Enter keeps the text of the user.
+    pub auto: Option<ListAuto> = .None
+    /// A text that is not an entry can be the value.
+    pub custom: bool = false
+    /// How many letters a text needs to show the line that creates an entry. `None`: no line.
+    pub create: Option<u64> = .None
+    /// The first line of the list selects all that shows.
+    pub all: bool = false
+    /// With many values, the text stays after a choice.
+    pub keeps_text: bool = false
+    /// The field is in the window that the button opens, thus it only searches.
+    pub inside: bool = false
+    /// How many chips show, when the others do not fit. See `chips_that_fit`.
+    pub chips: u64 = std.u64.MAX
+    pub loops: bool = true
+    pub mac: bool = false
+    pub rtl: bool = false
+    pub off: bool = false
+    pub read_only: bool = false
+    /// Without it, the Escape and a press out do not close the list.
+    pub closable: bool = true
+}
+
+/// What the list searches. `blank` says that the field has no text.
+@derive(Eq, std.Hash, std.Show)
+pub struct ComboboxView { pub query: str = "", pub blank: bool = true }
+
+/// A text that the application makes an entry now.
+@derive(Eq, std.Hash, std.Show)
+pub struct ComboboxCreate { pub text: str, pub session: u64 }
+
+@derive(Eq, std.Show)
+pub struct Combobox {
+    pub popup: Popup = Popup {}
+    pub nav: ListNav = ListNav {}
+    /// The text that nobody selected. Without it, the field shows the value.
+    pub typed: Option<str> = .None
+    /// The user wrote it, and not the application.
+    pub by_hand: bool = false
+    pub placed: ListPlaced = ListPlaced {}
+    /// The chip that the keys use, as its place in the value. The field keeps the focus.
+    pub chip: Option<u64> = .None
+    pub creates: Option<ComboboxCreate> = .None
+    /// What the list that closed shows until it is not on the screen.
+    pub leaving: Option<ComboboxView> = .None
+    /// The value that the user took out with its text, which the Escape brings back.
+    pub cleared: Option<Vec<u64>> = .None
+    /// How many times the list closed.
+    pub session: u64 = 0
+    priv count: u64 = 0
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum ComboboxChip { Back, Next, Remove, Leave }
+
+/// Where a key opens the list.
+@derive(Eq, std.Show, Copy)
+pub enum ComboboxStart { Plain, First, Last }
+
+@derive(Eq, std.Show)
+pub enum ComboboxEvent {
+    /// The user changed the text of the field.
+    Write { text: str }
+    /// The application changes the text, which gives no highlight.
+    Put { text: str }
+    Focus { area: Area }
+    Blur
+    /// The pointer is on the field, or it left it.
+    Over { on: bool, area: Area }
+    /// A press on the field that already has the focus.
+    Press
+    /// The button beside the field, or the one that has the window.
+    Toggle
+    Open { start: ComboboxStart }
+    List { event: ListEvent }
+    /// The hand goes down on the list, on an entry or on none.
+    Touch { at: Option<u64> }
+    /// Backspace in a field without text takes out the last value.
+    Back
+    Chip { go: ComboboxChip }
+    /// The button of a chip. `at` is the place of its entry.
+    Remove { at: u64 }
+    Clear
+    Close { why: PopupWhy }
+    /// The answer to `ComboboxDone.create`.
+    Created { failed: bool }
+    /// The entries or their status changed.
+    Refresh
+    /// It is time to do what waits: see `Combobox.wakes_at`.
+    Tick
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum ComboboxFocus { Stay, Field, Control }
+
+/// What the application must do after an event. An application that refuses the value puts back the
+/// state that it had.
+@derive(Eq, std.Show)
+pub struct ComboboxDone {
+    pub value: Option<Vec<u64>> = .None
+    /// This text becomes the value: make an entry of it, and select it.
+    pub custom: Option<str> = .None
+    /// The user asked to create an entry. Select it, and answer with `Created`, now or later.
+    pub create: Option<str> = .None
+    /// This value went away with its chip: a screen reader must say it.
+    pub removed: Option<u64> = .None
+    pub popup: PopupDone = .Nothing
+    /// Put this entry in view.
+    pub show: Option<u64> = .None
+    /// What the list searches changed.
+    pub query: Option<str> = .None
+    /// The highlight is on the last entry: it is time to load more of them.
+    pub last: bool = false
+    pub focus: ComboboxFocus = .Stay
+}
+
+/// Applies an event. `value` is the present one.
+pub fn Combobox.hear(mut s: Combobox, event: ComboboxEvent, l: ListSource, value: [u64], rule: ComboboxRule, now_ms: u64) -> ComboboxDone {
+    if rule.off { return ComboboxDone {} }
+    s.nav.move_lines(mut s.placed, mut s.count, l)
+    let was = s.typed.clone() ?? ""
+    let on_chips = event is .Chip(_)
+    let done = s.apply(event, l, value, rule, now_ms)
+    if done.value is .Some(_) && !on_chips { s.chip = .None }
+    let query = s.typed.clone() ?? ""
+    if query != was { done.query = .Some(query) }
+    done
+}
+
+/// The text of the field.
+pub fn Combobox.text(s: Combobox, l: ListSource, value: [u64], rule: ComboboxRule) -> str {
+    if s.typed is .Some(t) { return t.clone() }
+    if rule.many || rule.inside || value.is_empty() || value[0] >= l.entries.len() { "" } else { l.entries[value[0]].text.clone() }
+}
+
+/// What the list searches now, to show which part of each entry matches.
+pub fn Combobox.view(s: Combobox, value: [u64], rule: ComboboxRule) -> ComboboxView {
+    if s.leaving is .Some(v) { return v.clone() }
+    let query = s.typed.clone() ?? ""
+    let blank = std.text.trim_view(query).is_empty() && (s.typed is .Some(_) || rule.many || rule.inside || value.is_empty())
+    ComboboxView { query, blank }
+}
+
+/// The places to draw, in their order, with the lines `ListSource.all_line` and `create_line`.
+pub fn Combobox.shown(s: Combobox, l: ListSource, value: [u64], rule: ComboboxRule) -> Vec<u64> {
+    let view = s.view(value, rule)
+    let found = l.find(view.query, view.blank, rule.filter)
+    let out: Vec<u64> = if rule.many && rule.all { [l.all_line()] } else { [] }
+    out.append_copy(found)
+    if s.can_create(l, view.query, rule) { out.push(l.create_line()) }
+    out
+}
+
+/// There are as many values as there can be: draw the other entries as off.
+pub fn ComboboxRule.is_full(r: ComboboxRule, value: [u64]) -> bool { r.many && value.len() >= r.most }
+
+/// What the line that selects all shows.
+pub fn Combobox.all(s: Combobox, l: ListSource, value: [u64], rule: ComboboxRule) -> SelectionAll { list_all(l, s.shown(l, value, rule), value, rule.selection()) }
+
+pub fn Combobox.wakes_at(s: Combobox) -> Option<u64> { s.popup.wakes_at() }
+
+/// Follows the entries after the list changes. `place` says where an entry is now.
+pub fn Combobox.relist(mut s: Combobox, place: |u64| -> Option<u64>) {
+    s.nav.relist_lines(mut s.placed, s.count, place)
+    if s.cleared is .Some(v) { s.cleared = .Some(relisted(v, place)) }
+}
+
+/// How many chips fit on a line of `room` before the field, which needs `field`. When some do not
+/// fit, `more` is the size of the text that counts them. A chip without a size yet shows, to have one.
+pub fn chips_that_fit(widths: [Option<f32>], room: f32, gap: f32, more: f32, field: f32) -> u64 {
+    let (used, fits, known) = (0.0f32, 0u64, 0u64)
+    let whole = true
+    for w in widths {
+        let .Some(w) = w else {
+            whole = false
+            break
+        }
+        used += if known > 0 { gap + w } else { w }
+        known += 1
+        if fits == known - 1 && used + gap + more + gap + field <= room { fits = known }
+    }
+    if !whole { return if fits == known { known + 1 } else { fits } }
+    if used + (if known > 0 { gap } else { 0.0 }) + field <= room { known } else { fits }
+}
+
+/// Puts the keys and the focus on the text field just closed. `at_start` says that the caret is
+/// before the first letter and nothing is selected.
+pub fn on_combobox_field<Msg: std.Storable>(mut v: ui.View<Msg>, s: Combobox, value: [u64], at_start: bool, rule: ComboboxRule, send: |move ComboboxEvent| -> Msg) {
+    if rule.off { return }
+    let over = s.popup.is_over(LIST_CONTROL)
+    v.on_input_masked(ui.InputMask.keys().union(ui.InputMask.focus_change()).with(.Move).with(.Leave), { move e =>
+        let area = area_of(e.rect)
+        match e.kind {
+            .Focus => .Send(send(.Focus(area)))
+            .Blur => .Send(send(.Blur))
+            .Move => if over { .Pass } else { .Send(send(.Over { on: true, area })) }
+            .Leave => .Send(send(.Over { on: false, area }))
+            .Key { key, .. } => if s.key(key, e.mods, value.len(), at_start, rule) is .Some(event) { .Send(send(event.clone())) } else { .Pass }
+            _ => .Pass
+        }
+    })
+}
+
+/// Puts the list on the node just closed. A press on it gives the focus back to the field.
+pub fn on_combobox_list<Msg: std.Storable>(mut v: ui.View<Msg>, s: Combobox, rule: ComboboxRule, at: |f32, f32| -> Option<u64>, send: |move ComboboxEvent| -> Msg) {
+    v.on_input_masked(ui.InputMask.pointer(), { move e =>
+        if e.kind is .Down { button: .Left, .. } { return .Send(send(.Touch(at(e.x, e.y)))) }
+        if list_event(e, s.nav, rule.list(), at) is .Some(event) { .Send(send(.List(event.clone()))) } else { .Pass }
+    })
+}
+
+/// Puts the behavior on the button that opens the list, which is the node just closed.
+pub fn on_combobox_button<Msg: std.Storable>(mut v: ui.View<Msg>, s: Combobox, rule: ComboboxRule, send: |move ComboboxEvent| -> Msg) {
+    v.describe((if s.popup.open { ui.EXPANDED } else { 0 }) | (if rule.off { ui.DISABLED } else { 0 }), "")
+    if rule.off { return }
+    v.on_click(send(.Toggle))
+    v.on_input_masked(ui.InputMask.keys().with(.Down), { move e =>
+        match e.kind {
+            .Down { button: .Left, .. } => .Send(send(.Toggle))
+            .Key { key: .Down, .. } if !s.popup.open => .Send(send(.Open(.First)))
+            .Key { key: .Up, .. } if !s.popup.open => .Send(send(.Open(.Last)))
+            _ => .Pass
+        }
+    })
+}
+
+priv fn Combobox.apply(mut s: Combobox, event: ComboboxEvent, l: ListSource, value: [u64], rule: ComboboxRule, now_ms: u64) -> ComboboxDone {
+    match event {
+        .Focus(area) => {
+            s.popup.field_focus(true, area, rule.popup(), now_ms)
+            // The pointer on it says that a press gave it the focus.
+            if s.popup.is_over(LIST_CONTROL) && !rule.inside { s.open(.Plain, .Press, l, value, rule, now_ms) } else { ComboboxDone {} }
+        }
+        .Blur => {
+            s.chip = .None
+            s.popup.field_focus(false, Area {}, rule.popup(), now_ms)
+            ComboboxDone {}
+        }
+        .Over { on, area } => {
+            let _ = s.popup.hear(if on { .Enter { from: LIST_CONTROL, area } } else { .Leave { from: LIST_CONTROL, crosses: false } }, rule.popup(), now_ms)
+            ComboboxDone {}
+        }
+        .Tick => s.after(s.popup.hear(.Tick, rule.popup(), now_ms), l, value, rule)
+        .Close(why) => s.close(why, l, value, rule, now_ms)
+        .Refresh => if s.popup.open { ComboboxDone { show: s.settle(l, value, rule, false) } } else { ComboboxDone {} }
+        .Chip(go) => s.go_chip(go, value, rule)
+        _ if rule.read_only => ComboboxDone {}
+        .Write(text) => s.write(text, l, value, rule, now_ms)
+        .Put(text) => {
+            s.typed = .Some(text.clone())
+            s.by_hand = false
+            ComboboxDone { show: if s.popup.open { s.settle(l, value, rule, true) } else { .None } }
+        }
+        .Press => s.open(.Plain, .Press, l, value, rule, now_ms)
+        .Toggle => {
+            let done = if s.popup.open { s.close(.Control, l, value, rule, now_ms) } else { s.open(.Plain, .Press, l, value, rule, now_ms) }
+            if !rule.inside { done.focus = .Field }
+            done
+        }
+        .Open(start) => {
+            let done = s.open(start, .Key, l, value, rule, now_ms)
+            if s.popup.focus is .None { done.focus = .Field }
+            done
+        }
+        .Touch(at) => {
+            if !s.popup.open { return ComboboxDone {} }
+            let done = if at is .Some(_) { s.moves(.Point(at), l, value, rule, now_ms) } else { ComboboxDone {} }
+            done.focus = .Field
+            done
+        }
+        .List(e) => match e {
+            .Enter(_) => s.enter(l, value, rule, now_ms)
+            _ if !s.popup.open => ComboboxDone {}
+            .Press { at, .. } => {
+                let done = s.use_line(at, l, value, rule, now_ms)
+                if done.focus is .Stay { done.focus = .Field }
+                done
+            }
+            .Go { step, .. } => s.moves(.Go { step, mods: ui.Mods {} }, l, value, rule, now_ms)
+            .Point(at) => if at is .Some(_) { s.moves(.Point(at), l, value, rule, now_ms) } else { ComboboxDone {} }
+            _ => ComboboxDone {}
+        }
+        .Back => if rule.many && !value.is_empty() { s.take_out(value[value.len() - 1], value) } else { ComboboxDone {} }
+        .Remove(at) => ComboboxDone { focus: .Field, ..s.take_out(at, value) }
+        .Clear => {
+            s.typed = .None
+            s.cleared = .None
+            s.chip = .None
+            let done = ComboboxDone { value: if value.is_empty() { .None } else { .Some([]) }, focus: .Field }
+            if s.popup.open { done.show = s.settle(l, [], rule, false) }
+            done
+        }
+        .Created(failed) => {
+            let .Some(create) = std.mem.replace(mut s.creates, .None) else { return ComboboxDone {} }
+            if failed { return ComboboxDone {} }
+            if rule.many {
+                if !rule.keeps_text && s.typed == .Some(create.text.clone()) { s.typed = .None }
+                return ComboboxDone { show: if s.popup.open { s.settle(l, value, rule, false) } else { .None } }
+            }
+            if !s.popup.open || create.session != s.session { return ComboboxDone {} }
+            s.leaving = .Some(s.view(value, rule))
+            s.typed = .None
+            s.close(.Button, l, value, rule, now_ms)
+        }
+    }
+}
+
+priv fn Combobox.write(mut s: Combobox, text: str, l: ListSource, value: [u64], rule: ComboboxRule, now_ms: u64) -> ComboboxDone {
+    if text == s.text(l, value, rule) { return ComboboxDone {} }
+    s.chip = .None
+    s.typed = .Some(text.clone())
+    s.by_hand = true
+    let done = ComboboxDone {}
+    let left = value.to_vec()
+    if !rule.many && !rule.inside && text.is_empty() && !value.is_empty() {
+        s.cleared = .Some(value.to_vec())
+        done.value = .Some([])
+        left = []
+    }
+    if !s.popup.open { done.popup = s.popup.open_list(.Key, rule.inside, now_ms) }
+    s.leaving = .None
+    done.show = s.settle(l, left, rule, true)
+    done
+}
+
+priv fn Combobox.open(mut s: Combobox, start: ComboboxStart, by: PopupBy, l: ListSource, value: [u64], rule: ComboboxRule, now_ms: u64) -> ComboboxDone {
+    if s.popup.open || rule.read_only { return ComboboxDone {} }
+    let done = ComboboxDone { popup: s.popup.open_list(by, rule.inside, now_ms) }
+    if rule.inside { done.focus = .Field }
+    s.leaving = .None
+    s.chip = .None
+    let mode = rule.mode()
+    let wants = mode is .Always || (mode is .Selected && s.target(l, value, rule) is .Some(_))
+    if wants { done.show = s.settle(l, value, rule, false) } else if start is .First && !(mode is .Never) && s.typed is .Some(t) && !t.is_empty() {
+        done.show = s.settle(l, value, rule, true)
+    } else if !(start is .Plain) {
+        done.show = s.moves(.Go { step: if start is .Last { .Last } else { .First }, mods: ui.Mods {} }, l, value, rule, now_ms).show
+    }
+    done
+}
+
+priv fn Combobox.close(mut s: Combobox, why: PopupWhy, l: ListSource, value: [u64], rule: ComboboxRule, now_ms: u64) -> ComboboxDone { s.after(s.popup.hear(.Close(why), rule.popup(), now_ms), l, value, rule) }
+
+/// What follows a change of the window. A text that nobody selected goes away when the list closes,
+/// or becomes the value.
+priv fn Combobox.after(mut s: Combobox, popup: PopupDone, l: ListSource, value: [u64], rule: ComboboxRule) -> ComboboxDone {
+    let done = ComboboxDone { popup }
+    let .Closed { why, focus } = popup else { return done }
+    if s.leaving is .None { s.leaving = .Some(s.view(value, rule)) }
+    s.session += 1
+    s.nav.at = .None
+    s.placed = ListPlaced {}
+    s.chip = .None
+    if rule.inside && focus { done.focus = .Control }
+    let cleared = std.mem.replace(mut s.cleared, .None)
+    let text = std.text.trim_view(s.typed.clone() ?? "").to_owned()
+    if !rule.many && rule.custom && !text.is_empty() { s.commit(text, l, value, rule, mut done) } else if !rule.many && why is .Escape && value.is_empty() && cleared is .Some(v) {
+        done.value = .Some(v.clone())
+    }
+    if !(rule.many && rule.keeps_text) { s.typed = .None }
+    done
+}
+
+/// Makes a text the value: the entry with this same text, or a new one.
+priv fn Combobox.commit(mut s: Combobox, text: str, l: ListSource, value: [u64], rule: ComboboxRule, mut done: ComboboxDone) {
+    let same: Option<u64> = .None
+    for i in 0..l.entries.len() { if same is .None && l.entries[i].text == text { same = .Some(i) } }
+    let has = if same is .Some(i) { selection_set(value).contains(i) } else { false }
+    if has || rule.is_full(value) { return }
+    if same is .Some(i) {
+        let next = if rule.many { value.to_vec() } else { [] }
+        next.push(i)
+        done.value = .Some(next)
+    } else { done.custom = .Some(text.clone()) }
+}
+
+/// The Enter: the entry with the highlight, then the one with this name, then a new one.
+priv fn Combobox.enter(mut s: Combobox, l: ListSource, value: [u64], rule: ComboboxRule, now_ms: u64) -> ComboboxDone {
+    let text = std.text.trim_view(s.typed.clone() ?? "").to_owned()
+    if s.popup.open {
+        if s.nav.at is .Some(at) { return s.use_line(at, l, value, rule, now_ms) }
+    } else if !(rule.many && rule.custom) || text.is_empty() { return ComboboxDone {} }
+    let shown = s.shown(l, value, rule)
+    if l.named(text, shown) is .Some(at) { return s.use_line(at, l, value, rule, now_ms) }
+    if list_place(shown, .Some(l.create_line())) is .Some(_) { return s.start_create(text) }
+    if !rule.custom || text.is_empty() { return ComboboxDone {} }
+    if !rule.many { return s.close(.Button, l, value, rule, now_ms) }
+    let done = ComboboxDone {}
+    s.commit(text, l, value, rule, mut done)
+    s.drop_text(l, value, rule, mut done)
+    done
+}
+
+priv fn Combobox.use_line(mut s: Combobox, at: u64, l: ListSource, value: [u64], rule: ComboboxRule, now_ms: u64) -> ComboboxDone {
+    let shown = s.shown(l, value, rule)
+    if at == l.create_line() { return s.start_create(std.text.trim_view(s.typed.clone() ?? "").to_owned()) }
+    if at == l.all_line() { return ComboboxDone { value: list_toggle_all(l, shown, value, rule.selection()) } }
+    let hit = s.nav.hear_lines(.Press { at, mods: ui.Mods {} }, l, shown, value, rule.list(), now_ms)
+    if hit.used is .None { return ComboboxDone {} }
+    let done = ComboboxDone { value: hit.value, last: hit.last }
+    if rule.many {
+        if done.value is .Some(_) { s.drop_text(l, value, rule, mut done) }
+        return done
+    }
+    if !s.popup.open { return done }
+    s.leaving = .Some(s.view(value, rule))
+    s.typed = .None
+    let closed = s.close(.Button, l, value, rule, now_ms)
+    ComboboxDone { value: done.value, ..closed }
+}
+
+/// After a choice, a field with many values has no text.
+priv fn Combobox.drop_text(mut s: Combobox, l: ListSource, value: [u64], rule: ComboboxRule, mut done: ComboboxDone) {
+    if rule.keeps_text { return }
+    s.typed = .None
+    if s.popup.open { done.show = s.settle(l, value, rule, false) }
+}
+
+priv fn Combobox.start_create(mut s: Combobox, move text: str) -> ComboboxDone {
+    if s.creates is .Some(_) { return ComboboxDone {} }
+    s.creates = .Some(ComboboxCreate { text: s.typed.clone() ?? "", session: s.session })
+    ComboboxDone { create: .Some(move text) }
+}
+
+priv fn Combobox.can_create(s: Combobox, l: ListSource, query: str, rule: ComboboxRule) -> bool {
+    let .Some(least) = rule.create else { return false }
+    let text = std.text.trim_view(query)
+    if rule.read_only || text.is_empty() || std.text.char_count(text) < least { return false }
+    l.named(text, [i for i in 0..l.entries.len()]) is .None
+}
+
+priv fn Combobox.go_chip(mut s: Combobox, go: ComboboxChip, value: [u64], rule: ComboboxRule) -> ComboboxDone {
+    let n = if rule.many { std.num.min(value.len(), rule.chips) } else { 0 }
+    let at = s.chip
+    s.chip = match go {
+        .Back => if n == 0 { .None } else if at is .Some(i) { .Some(std.num.min(i.saturating_sub(1), n - 1)) } else { .Some(n - 1) }
+        .Next => if at is .Some(i) && i + 1 < n { .Some(i + 1) } else { .None }
+        .Leave => .None
+        .Remove => at
+    }
+    if !(go is .Remove) || rule.read_only { return ComboboxDone {} }
+    let .Some(i) = at else { return ComboboxDone {} }
+    if i >= n { return ComboboxDone {} }
+    let done = s.take_out(value[i], value)
+    s.chip = if n == 1 { .None } else { .Some(i.saturating_sub(1)) }
+    done
+}
+
+priv fn Combobox.take_out(mut s: Combobox, at: u64, value: [u64]) -> ComboboxDone {
+    s.chip = .None
+    let left = [i for i in value if i != at]
+    if left.len() == value.len() { ComboboxDone {} } else { ComboboxDone { value: .Some(left), removed: .Some(at) } }
+}
+
+/// Applies an event that moves the highlight, which the list does not move again.
+priv fn Combobox.moves(mut s: Combobox, event: ListEvent, l: ListSource, value: [u64], rule: ComboboxRule, now_ms: u64) -> ComboboxDone {
+    let old = s.nav.at
+    let done = s.nav.hear_lines(event, l, s.shown(l, value, rule), value, rule.list(), now_ms)
+    if s.nav.at != old { s.placed = ListPlaced {} }
+    ComboboxDone { show: done.show, last: done.last }
+}
+
+priv fn Combobox.settle(mut s: Combobox, l: ListSource, value: [u64], rule: ComboboxRule, fresh: bool) -> Option<u64> {
+    let target = s.target(l, value, rule)
+    s.nav.settle(mut s.placed, target, s.shown(l, value, rule), fresh)
+}
+
+/// The entry that gets the highlight without the user: an entry with this same text comes first, and
+/// the line that creates one comes last.
+priv fn Combobox.target(s: Combobox, l: ListSource, value: [u64], rule: ComboboxRule) -> Option<Option<u64>> {
+    let mode = rule.mode()
+    if mode is .Never { return .None }
+    let shown = s.shown(l, value, rule)
+    let on = [i for i in shown if i < l.entries.len() && !l.entries[i].off]
+    let first: Option<u64> = if on.is_empty() { .None } else { .Some(on[0]) }
+    let query = s.typed.clone() ?? ""
+    if !query.is_empty() {
+        if !(mode is .Always) && !s.by_hand { return .None }
+        if l.named(query, on) is .Some(at) { return .Some(.Some(at)) }
+        let create = list_place(shown, .Some(l.create_line())) is .Some(_)
+        return .Some(if first is .None && create { .Some(l.create_line()) } else { first })
+    }
+    if mode is .Typing { return .None }
+    let has = selection_set(value)
+    for i in on { if has.contains(i) { return .Some(.Some(i)) } }
+    if mode is .Always { .Some(first) } else { .None }
+}
+
+priv fn Combobox.key(s: Combobox, key: ui.KeyIn, mods: ui.Mods, values: u64, at_start: bool, rule: ComboboxRule) -> Option<ComboboxEvent> {
+    let (open, plain) = (s.popup.open, mods == ui.Mods {})
+    let to_chips = if rule.rtl { ui.KeyIn.Right } else { ui.KeyIn.Left }
+    let to_field = if rule.rtl { ui.KeyIn.Left } else { ui.KeyIn.Right }
+    if s.chip is .Some(_) && plain {
+        if key == to_chips { return .Some(.Chip(.Back)) }
+        if key == to_field { return .Some(.Chip(.Next)) }
+        if key is .Backspace | .Delete { return .Some(.Chip(.Remove)) }
+        if key is .Escape { return .Some(.Chip(.Leave)) }
+    }
+    if mods.opt {
+        if key is .Down && !open { return .Some(.Open(.Plain)) }
+        return if key is .Up && open { .Some(.Close(.Escape)) } else { .None }
+    }
+    if key is .Escape { return if open { .Some(.Close(.Escape)) } else { .None } }
+    if key is .Tab { return if open && rule.inside { .Some(.Close(.FocusOut)) } else { .None } }
+    if rule.many && plain && at_start && values > 0 {
+        if key is .Backspace && (s.typed.clone() ?? "").is_empty() { return .Some(.Back) }
+        if key == to_chips && rule.chips > 0 { return .Some(.Chip(.Back)) }
+    }
+    let .Some(event) = list_key(key, mods, rule.list()) else { return .None }
+    match event {
+        .Enter(_) => {
+            let adds = rule.many && rule.custom && !std.text.trim_view(s.typed.clone() ?? "").is_empty()
+            if open || adds { .Some(.List(event.clone())) } else { .None }
+        }
+        .Go { step, .. } if !open => if step is .Next { .Some(.Open(.First)) } else if step is .Back { .Some(.Open(.Last)) } else { .None }
+        _ => if open { .Some(.List(event.clone())) } else { .None }
+    }
+}
+
+priv fn ComboboxRule.mode(r: ComboboxRule) -> ListAuto { r.auto ?? if r.custom { .Never } else { .Typing } }
+
+priv fn ComboboxRule.selection(r: ComboboxRule) -> SelectionRule { SelectionRule { kind: if r.many { .Many } else { .One }, most: if r.many { r.most } else { std.u64.MAX } } }
+
+priv fn ComboboxRule.list(r: ComboboxRule) -> ListRule { ListRule { keys: RovingRule { loops: r.loops, page: 10 }, select: r.selection(), field: true, mac: r.mac } }
+
+priv fn ComboboxRule.popup(r: ComboboxRule) -> PopupRules { PopupRules { focus_out: true, takes_focus: r.inside, closable: r.closable, ..PopupKind.List.rules() } }

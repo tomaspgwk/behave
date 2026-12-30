@@ -1,0 +1,630 @@
+namespace behave
+
+/// A combobox with its value. The second entry is off.
+struct Lands { s: Combobox = Combobox {}, l: ListSource, value: Vec<u64> = [], rule: ComboboxRule = ComboboxRule {}, last: ComboboxDone = ComboboxDone {}, now_ms: u64 = 0, picks: u64 = 0, said: Vec<str> = [], refuse: bool = false }
+
+priv const LANDS_MANY: ComboboxRule = ComboboxRule { many: true }
+
+priv fn lands(rule: ComboboxRule, move value: Vec<u64>) -> Lands {
+    Lands { l: ListSource { entries: [Entry { text: "France" }, Entry { text: "Finland", off: true }, Entry { text: "Chile" }, Entry { text: "China" }] }, value: move value, rule }
+}
+
+fn Lands.does(mut a: Lands, event: ComboboxEvent) {
+    let old = a.s.clone()
+    a.last = a.s.hear(event, a.l, a.value, a.rule, a.now_ms)
+    if a.last.value is .Some(v) {
+        if a.refuse {
+            a.s = move old
+            return
+        }
+        a.value = v.clone()
+        a.picks += 1
+    }
+    if a.last.custom is .Some(t) { a.add(t) }
+}
+
+/// Makes an entry of a text and selects it.
+fn Lands.add(mut a: Lands, text: str) {
+    a.l.entries.push(Entry { text: text.clone() })
+    if !a.rule.many { a.value.clear() }
+    a.value.push(a.l.entries.len() - 1)
+}
+
+fn Lands.all(mut a: Lands, events: [ComboboxEvent]) { for e in events { a.does(e.clone()) } }
+
+fn Lands.text(a: Lands) -> str { a.s.text(a.l, a.value, a.rule) }
+fn Lands.shown(a: Lands) -> Vec<u64> { a.s.shown(a.l, a.value, a.rule) }
+
+priv fn combo_go(step: RovingStep) -> ComboboxEvent { .List(.Go { step, mods: ui.Mods {} }) }
+priv fn combo_enter() -> ComboboxEvent { .List(.Enter(ui.Mods {})) }
+priv fn combo_press(at: u64) -> ComboboxEvent { .List(.Press { at, mods: ui.Mods {} }) }
+priv fn combo_write(text: str) -> ComboboxEvent { .Write(text.clone()) }
+
+test "the text of the user opens the list, and the Enter selects the first match" {
+    // Arrange
+    let a = lands(ComboboxRule {}, [])
+    // Act
+    a.does(combo_write("chi"))
+    let open = (a.last.popup, a.shown(), a.s.nav.at, a.last.query.clone())
+    a.does(combo_enter())
+    // Assert
+    assert open == (.Opened(false), [2u64, 3u64], .Some(2u64), .Some("chi"))
+    assert a.value == [2u64] && a.text() == "Chile" && !a.s.popup.open && a.last.query == .Some("")
+}
+
+test "an entry with the text of the user comes before one that only has it, and one that is off never" {
+    // Arrange
+    let a = lands(ComboboxRule {}, [])
+    a.l = list_source(["JavaScript", "Java"])
+    let b = lands(ComboboxRule {}, [])
+    // Act
+    a.does(combo_write("java"))
+    b.does(combo_write("f"))
+    // Assert
+    assert a.s.nav.at == .Some(1) && b.s.nav.at == .Some(0)
+}
+
+test "a field that shows its value lists all the entries, and the arrows open it at an end" {
+    // Arrange
+    let (first, last, plain) = (lands(ComboboxRule {}, [2]), lands(ComboboxRule {}, [2]), lands(ComboboxRule {}, [2]))
+    // Act
+    first.does(.Open(.First))
+    last.does(.Open(.Last))
+    plain.does(.Open(.Plain))
+    // Assert
+    assert first.shown() == [0u64, 1u64, 2u64, 3u64] && first.s.nav.at == .Some(0) && last.s.nav.at == .Some(3) && plain.s.nav.at is .None && plain.s.popup.open
+}
+
+test "a rule gives the highlight to the selected entry when the list opens" {
+    // Arrange
+    let modes = [ListAuto.Always, .Always, .Selected, .Selected, .Never]
+    let values: [Vec<u64>; 5] = [[2], [], [2], [], [2]]
+    let seen: Vec<Option<u64>> = []
+    // Act
+    for i in 0..5 {
+        let a = lands(ComboboxRule { auto: .Some(modes[i]) }, values[i].clone())
+        a.does(.Open(.Plain))
+        seen.push(a.s.nav.at)
+    }
+    // Assert
+    assert seen == [.Some(2u64), .Some(0u64), .Some(2u64), .None, .None]
+}
+
+test "a text that nobody selected goes away when the list closes" {
+    // Arrange
+    let (none, some) = (lands(ComboboxRule {}, []), lands(ComboboxRule {}, [0]))
+    // Act
+    none.all([combo_write("ch"), .Close(.Escape)])
+    some.all([combo_write("ch"), .Close(.PressOut)])
+    // Assert
+    assert none.text() == "" && some.text() == "France" && some.value == [0u64] && none.s.nav.at is .None
+}
+
+test "a field without text has no value, and the Escape brings back the last one that went away" {
+    // Arrange
+    let (escape, leave) = (lands(ComboboxRule {}, [0]), lands(ComboboxRule {}, [0]))
+    escape.all([combo_write(""), .Close(.PressOut), .Open(.Plain), combo_press(2)])
+    // Act
+    escape.does(combo_write(""))
+    let gone = escape.value.clone()
+    escape.does(.Close(.Escape))
+    leave.all([combo_write(""), .Blur, .Tick])
+    leave.now_ms = 100
+    leave.does(.Tick)
+    // Assert
+    assert gone.is_empty() && escape.value == [2u64] && escape.text() == "Chile"
+    assert leave.value.is_empty() && !leave.s.popup.open
+}
+
+test "the button that takes out the value also takes the text, and the Escape does not bring it back" {
+    // Arrange
+    let (a, none) = (lands(ComboboxRule {}, [0]), lands(ComboboxRule { many: true }, []))
+    a.does(combo_write("fr"))
+    // Act
+    a.does(.Clear)
+    let clear = (a.text(), a.value.clone(), a.s.nav.at, a.last.focus)
+    a.does(.Close(.Escape))
+    none.all([combo_write("x"), .Clear])
+    // Assert
+    assert clear == ("", [], .None, .Field) && a.value.is_empty() && none.text() == "" && none.picks == 0
+}
+
+test "an application that refuses the value keeps the text of its value" {
+    // Arrange
+    let (one, many) = (lands(ComboboxRule {}, [0]), lands(LANDS_MANY, []))
+    one.does(.Open(.First))
+    many.does(combo_write("chi"))
+    one.refuse = true
+    many.refuse = true
+    // Act
+    one.does(combo_press(2))
+    many.does(combo_press(2))
+    // Assert
+    assert one.text() == "France" && many.text() == "chi" && many.value.is_empty()
+}
+
+test "the text of the field follows an entry that has a new name or that comes late" {
+    // Arrange
+    let a = lands(ComboboxRule {}, [4])
+    let late = a.text()
+    // Act
+    a.l.entries.push(Entry { text: "Peru" })
+    let came = a.text()
+    a.l.entries[4].text = "Republic of Peru"
+    let named = a.text()
+    a.does(combo_write("re"))
+    a.l.entries[4].text = "Peru"
+    a.does(.Refresh)
+    // Assert
+    assert late == "" && came == "Peru" && named == "Republic of Peru" && a.text() == "re"
+}
+
+test "a field without text has no highlight of its own, but the one of the user stays" {
+    // Arrange
+    let (own, moved) = (lands(ComboboxRule {}, []), lands(ComboboxRule {}, []))
+    // Act
+    own.all([combo_write("ch"), combo_write(""), combo_enter()])
+    moved.all([combo_write("ch"), combo_go(.Next), combo_write("")])
+    // Assert
+    assert own.s.nav.at is .None && own.value.is_empty() && moved.s.nav.at == .Some(3)
+}
+
+test "the results of a server move the highlight of the list, and not the one of the user" {
+    // Arrange
+    let rule = ComboboxRule { filter: .None }
+    let (own, moved) = (lands(rule, []), lands(rule, []))
+    own.does(combo_write("c"))
+    moved.all([combo_write("c"), combo_go(.Next), combo_go(.Back)])
+    // Act
+    for a in ["own", "moved"] {
+        let list = [Entry { text: "Cuba" }, Entry { text: "France" }, Entry { text: "Chile" }]
+        if a == "own" { own.l.entries = list.to_vec() } else { moved.l.entries = list.to_vec() }
+    }
+    own.does(.Refresh)
+    moved.s.relist { i => if i == 0 { .Some(1) } else { .None } }
+    moved.does(.Refresh)
+    // Assert
+    assert own.s.nav.at == .Some(0) && moved.s.nav.at == .Some(1)
+}
+
+test "a text from the application filters without a highlight, and takes the one that the user made by writing" {
+    // Arrange
+    let a = lands(ComboboxRule {}, [])
+    a.does(combo_write("fr"))
+    // Act
+    a.all([.Put("chi"), combo_enter()])
+    // Assert
+    assert a.shown() == [2u64, 3u64] && a.s.nav.at is .None && a.value.is_empty() && a.s.popup.open
+}
+
+test "the list that closes keeps what it showed, and a new text searches again" {
+    // Arrange
+    let (picked, many) = (lands(ComboboxRule {}, []), lands(LANDS_MANY, []))
+    picked.l.first = .Some([3])
+    // Act
+    picked.all([combo_write("fr"), combo_enter()])
+    many.all([combo_write("chi"), .Close(.Escape)])
+    let leaving = (picked.shown(), many.shown(), many.text())
+    many.does(combo_write("fr"))
+    // Assert
+    assert leaving == ([0u64], [2u64, 3u64], "") && many.shown() == [0u64]
+}
+
+test "the recent entries show only in a field without text" {
+    // Arrange
+    let a = lands(ComboboxRule {}, [])
+    a.l.first = .Some([3])
+    a.does(.Open(.Plain))
+    let empty = a.shown()
+    // Act
+    a.does(combo_press(3))
+    a.does(.Open(.Plain))
+    // Assert
+    assert empty == [3u64] && a.shown().len() == 4
+}
+
+test "with many values a choice adds a chip, takes the text and keeps the list open" {
+    // Arrange
+    let (a, keeps) = (lands(LANDS_MANY, []), lands(ComboboxRule { many: true, keeps_text: true }, []))
+    // Act
+    a.all([combo_write("chi"), combo_enter()])
+    let first = (a.text(), a.s.popup.open, a.s.nav.at)
+    a.all([combo_press(0), combo_press(2)])
+    keeps.all([combo_write("chi"), combo_enter(), .Close(.Escape)])
+    // Assert
+    assert first == ("", true, .None) && a.value == [0u64] && a.last.focus is .Field && keeps.text() == "chi" && keeps.value == [2u64]
+}
+
+test "a full value refuses one more entry, which the arrows still reach" {
+    // Arrange
+    let a = lands(ComboboxRule { many: true, most: 1 }, [0])
+    // Act
+    a.all([combo_write("chi"), combo_enter()])
+    let full = (a.value.clone(), a.text(), a.rule.is_full(a.value), a.s.nav.at)
+    a.all([combo_write(""), combo_press(0)])
+    // Assert
+    assert full == ([0u64], "chi", true, .Some(2u64)) && a.value.is_empty()
+}
+
+test "Backspace in a field without text takes out the last chip" {
+    // Arrange
+    let a = lands(LANDS_MANY, [0, 3])
+    // Act
+    a.does(.Back)
+    // Assert
+    assert a.value == [0u64] && a.last.removed == .Some(3)
+}
+
+test "the arrows go between the chips and back to the field, and Backspace takes one out" {
+    // Arrange
+    let a = lands(LANDS_MANY, [0, 2, 3])
+    let seen: Vec<Option<u64>> = []
+    // Act
+    for go in [ComboboxChip.Back, .Back, .Remove, .Next, .Remove, .Remove, .Remove] {
+        a.does(.Chip(go))
+        seen.push(a.s.chip)
+    }
+    // Assert
+    assert seen == [.Some(2u64), .Some(1u64), .Some(0u64), .Some(1u64), .Some(0u64), .None, .None] && a.value.is_empty() && a.picks == 3
+}
+
+test "the chips that do not fit are not in the way of the arrows" {
+    // Arrange
+    let a = lands(ComboboxRule { many: true, chips: 1 }, [0, 2, 3])
+    // Act
+    a.does(.Chip(.Back))
+    let first = a.s.chip
+    a.does(.Chip(.Next))
+    // Assert
+    assert first == .Some(0) && a.s.chip is .None
+}
+
+test "the button of a chip takes it out and gives the focus to the field" {
+    // Arrange
+    let a = lands(LANDS_MANY, [0, 2, 3])
+    // Act
+    a.does(.Remove(2))
+    // Assert
+    assert a.value == [0u64, 3u64] && a.last.focus is .Field && a.last.removed == .Some(2)
+}
+
+test "the chips that fit leave space for the field and for the text that counts the others" {
+    // Act
+    let all = chips_that_fit([.Some(70.0), .Some(70.0), .Some(80.0)], 300.0, 4.0, 40.0, 60.0)
+    let some = chips_that_fit([.Some(70.0), .Some(70.0), .Some(80.0), .Some(60.0)], 300.0, 4.0, 40.0, 60.0)
+    let new = chips_that_fit([.Some(70.0), .None], 300.0, 4.0, 40.0, 60.0)
+    // Assert
+    assert all == 3 && some == 2 && new == 2 && chips_that_fit([], 300.0, 4.0, 40.0, 60.0) == 0
+}
+
+test "a text of the user can be the value, with the Enter and when the list closes" {
+    // Arrange
+    let rule = ComboboxRule { custom: true }
+    let (enter, close, same) = (lands(rule, []), lands(rule, [0]), lands(rule, []))
+    // Act
+    enter.does(combo_write("chi"))
+    let nothing = enter.s.nav.at
+    enter.does(combo_enter())
+    close.all([combo_write(" Peru "), .Close(.PressOut)])
+    same.all([combo_write("chile"), combo_enter()])
+    // Assert
+    assert nothing is .None && enter.text() == "chi" && enter.value == [4u64] && !enter.s.popup.open
+    assert close.text() == "Peru" && same.value == [2u64]
+}
+
+test "with many values the Enter adds the text also when the application keeps the list closed" {
+    // Arrange
+    let a = lands(ComboboxRule { many: true, custom: true, auto: .Some(.Typing) }, [])
+    a.does(combo_write("chi"))
+    a.s.popup = Popup {}
+    // Act
+    a.does(combo_enter())
+    a.does(combo_enter())
+    // Assert
+    assert a.value == [4u64] && a.l.entries[4].text == "chi" && a.text() == ""
+}
+
+test "the line that creates an entry shows only for a new text of the user" {
+    // Arrange
+    let a = lands(ComboboxRule { create: .Some(2) }, [0])
+    let line = a.l.create_line()
+    let seen: Vec<bool> = []
+    // Act
+    for t in ["", "p", "pe", "CHILE", "chil"] {
+        a.does(combo_write(t))
+        seen.push(a.shown().contains(line))
+    }
+    // Assert
+    assert seen == [false, false, true, false, true] && a.s.nav.at == .Some(2)
+}
+
+test "the line that creates an entry gets the highlight when nothing matches, and answers later" {
+    // Arrange
+    let a = lands(ComboboxRule { create: .Some(1) }, [])
+    a.all([combo_write("Peru"), combo_enter()])
+    let asked = (a.last.create.clone(), a.s.popup.open)
+    a.does(combo_enter())
+    let again = a.last.create.clone()
+    // Act
+    a.add("Peru")
+    a.does(.Created(false))
+    // Assert
+    assert asked == (.Some("Peru"), true) && again is .None && !a.s.popup.open && a.text() == "Peru" && a.s.creates is .None
+}
+
+test "an entry that is created late does not close the list that opened again" {
+    // Arrange
+    let a = lands(ComboboxRule { create: .Some(1) }, [])
+    a.all([combo_write("Peru"), combo_enter(), .Close(.Escape), combo_write("Pa")])
+    // Act
+    a.does(.Created(false))
+    // Assert
+    assert a.s.popup.open && a.text() == "Pa"
+}
+
+test "with many values the text written while an entry is created stays, and a failure keeps the text" {
+    // Arrange
+    let rule = ComboboxRule { many: true, create: .Some(1) }
+    let (same, new, failed) = (lands(rule, []), lands(rule, []), lands(rule, []))
+    // Act
+    same.all([combo_write("Peru"), combo_enter(), .Created(false)])
+    new.all([combo_write("Peru"), combo_enter(), combo_write("Pa"), .Created(false)])
+    failed.all([combo_write("Peru"), combo_enter(), .Created(true)])
+    // Assert
+    assert same.text() == "" && same.s.popup.open && new.text() == "Pa" && failed.text() == "Peru" && failed.s.popup.open
+}
+
+test "the line that selects all does nothing when the entries are more than the limit" {
+    // Arrange
+    let (a, few) = (lands(ComboboxRule { many: true, all: true }, [0]), lands(ComboboxRule { many: true, all: true, most: 2 }, [0]))
+    let line = a.l.all_line()
+    // Act
+    a.all([combo_write("chi"), combo_press(line)])
+    few.all([combo_write("chi"), combo_press(line)])
+    // Assert
+    assert a.value == [0u64, 2u64, 3u64] && few.value == [0u64] && few.s.all(few.l, few.value, few.rule).off && a.text() == "chi"
+}
+
+test "a field in the window only searches, and the button gets the focus at the end" {
+    // Arrange
+    let a = lands(ComboboxRule { inside: true }, [0])
+    a.does(.Toggle)
+    let open = (a.last.popup, a.last.focus, a.text())
+    // Act
+    a.all([.Focus(Area {}), combo_write("chi"), combo_write("")])
+    let kept = a.value.clone()
+    a.does(.Close(.Escape))
+    // Assert
+    assert open == (.Opened(true), .Field, "") && kept == [0u64] && a.value == [0u64] && a.last.focus is .Control
+}
+
+test "a combobox that is only to read does not open, and one that is off hears nothing" {
+    // Arrange
+    let (read, off) = (lands(ComboboxRule { read_only: true, many: true }, [0]), lands(ComboboxRule { off: true }, [0]))
+    let all = [ComboboxEvent.Toggle, .Open(.First), combo_write("x"), .Clear, .Back, .Remove(0), .Chip(.Back), .Chip(.Remove)]
+    // Act
+    read.all(all)
+    off.all(all)
+    // Assert
+    assert read.value == [0u64] && !read.s.popup.open && read.text() == "" && off.value == [0u64] && !off.s.popup.open
+}
+
+test "a press on the list keeps it open while the focus goes and comes back" {
+    // Arrange
+    let a = lands(LANDS_MANY, [])
+    a.all([.Focus(Area { w: 9.0 }), .Open(.Plain)])
+    // Act
+    a.all([.Touch(.None), .Blur])
+    let waits = (a.last.popup, a.s.wakes_at())
+    a.does(.Focus(Area { w: 9.0 }))
+    // Assert
+    assert waits == (.Nothing, .Some(16u64)) && a.s.wakes_at() is .None && a.s.popup.open && a.s.popup.control.w == 9.0
+}
+
+test "a list that cannot close refuses the Escape and keeps the text" {
+    // Arrange
+    let a = lands(ComboboxRule { closable: false }, [])
+    // Act
+    a.all([combo_write("chi"), .Close(.Escape)])
+    // Assert
+    assert a.last.popup == .Refused(.Escape) && a.text() == "chi" && a.s.popup.open
+}
+
+// Every order of the events of a combobox
+
+@derive(Eq, std.Show)
+priv struct Chart { s: Combobox = Combobox {}, value: Vec<u64> = [], moves: u64, wrong: str = "" }
+
+impl std.Hash for Chart { fn hash(c: Self) -> u64 { "$c".hash() } }
+
+@derive(Eq, std.Show, Copy)
+priv enum ChartAct { Open, Next, Enter, Point { at: u64 }, Write { which: u64 }, Escape, Leave, Clear, Back, Chip { go: ComboboxChip } }
+
+/// `keep_text` leaves the text of the user after the list closes.
+priv struct ChartModel { rule: ComboboxRule, turns: u64 = 6, keep_text: bool = false }
+
+priv const CHART_TEXTS: [str; 3] = ["", "a", "c"]
+
+priv fn chart_source() -> ListSource { ListSource { entries: [Entry { text: "a" }, Entry { text: "ab", off: true }, Entry { text: "ba" }] } }
+
+impl verify.Named<ChartAct> for ChartModel {
+    fn action_name(_m: Self, a: ChartAct) -> str { match a { .Open => "open", .Next => "next", .Enter => "enter", .Point(_) => "point", .Write(_) => "write", .Escape => "escape", .Leave => "leave", .Clear => "clear", .Back => "back", .Chip(_) => "chip" } }
+}
+
+impl verify.Model<Chart, ChartAct> for ChartModel {
+    fn init(m: Self, mut out: Vec<Chart>) { out.push(Chart { moves: m.turns }) }
+
+    fn actions(m: Self, s: Chart, mut out: Vec<ChartAct>) {
+        if s.moves == 0 { return }
+        for which in 0..CHART_TEXTS.len() { out.push(.Write(which)) }
+        out.push(.Clear)
+        if m.rule.many { for a in [ChartAct.Back, .Chip(.Back), .Chip(.Next), .Chip(.Remove)] { out.push(a) } }
+        if !s.s.popup.open { return out.push(.Open) }
+        for a in [ChartAct.Next, .Enter, .Escape, .Leave] { out.push(a) }
+        for at in s.s.shown(chart_source(), s.value, m.rule) { out.push(.Point(at)) }
+    }
+
+    fn step(m: Self, old: Chart, act: ChartAct) -> Option<Chart> {
+        let s = Chart { moves: old.moves - 1, wrong: "", ..old.clone() }
+        let l = chart_source()
+        let event: ComboboxEvent = match act {
+            .Open => .Open(.First)
+            .Next => combo_go(.Next)
+            .Enter => combo_enter()
+            .Point(at) => .List(.Point(.Some(at)))
+            .Write(which) => .Write(CHART_TEXTS[which].clone())
+            .Escape => .Close(.Escape)
+            .Leave => .Close(.FocusOut)
+            .Clear => .Clear
+            .Back => .Back
+            .Chip(go) => .Chip(go)
+        }
+        let typed = s.s.typed.clone()
+        let done = s.s.hear(event, l, s.value, m.rule, 0)
+        if m.keep_text && old.s.popup.open && !s.s.popup.open { s.s.typed = move typed }
+        if done.value is .Some(v) { s.value = v.clone() }
+        if act is .Leave && done.value is .Some(_) { s.wrong = "a_list_that_the_user_leaves_selects_nothing" }
+        if act is .Escape && done.value is .Some(v) { if !old.value.is_empty() || v.is_empty() { s.wrong = "the_escape_only_brings_back" } }
+        if (done.popup is .Closed { .. }) != (old.s.popup.open && !s.s.popup.open) { s.wrong = "the_answer_says_each_change" }
+        .Some(s)
+    }
+
+    fn check(m: Self, s: Chart, mut out: Vec<verify.FailureId>) {
+        if !s.wrong.is_empty() { out.push(verify.FailureId.invariant("state", .Custom(s.wrong.clone()))) }
+        let l = chart_source()
+        if !s.s.popup.open && !m.rule.keeps_text && s.s.typed is .Some(_) { out.push(verify.FailureId.invariant("state", .Custom("a_closed_field_shows_its_value"))) }
+        if !s.s.popup.open && (s.s.nav.at is .Some(_) || s.s.cleared is .Some(_)) { out.push(verify.FailureId.invariant("state", .Custom("a_closed_list_has_nothing"))) }
+        if s.s.nav.at is .Some(at) { if at == 1 || !s.s.shown(l, s.value, m.rule).contains(at) { out.push(verify.FailureId.invariant("state", .Custom("the_highlight_is_on_a_line_that_shows"))) } }
+        if s.s.chip is .Some(i) { if i >= s.value.len() { out.push(verify.FailureId.invariant("state", .Custom("the_chip_is_one_of_the_value"))) } }
+        if s.value.contains(1) || (!m.rule.many && s.value.len() > 1) || s.value.len() > m.rule.most { out.push(verify.FailureId.invariant("state", .Custom("the_value_is_good"))) }
+    }
+}
+
+test "model: a combobox that is closed shows its value, and its highlight is always on a line that shows" {
+    let spec = verify.spec<ChartModel, Chart, ChartAct>(ChartModel { rule: ComboboxRule {} })
+    let space = spec.explore(.{ name: "combobox", deadlock: false })
+    assert space.states_len() > 300
+}
+
+test "model: a combobox with chips and a limit" {
+    let spec = verify.spec<ChartModel, Chart, ChartAct>(ChartModel { rule: ComboboxRule { many: true, most: 1, all: true, create: .Some(1) }, turns: 5 })
+    let space = spec.explore(.{ name: "combobox", deadlock: false })
+    assert space.states_len() > 300
+}
+
+test "model: the check finds a text that stays in a closed combobox" {
+    let broken = verify.spec<ChartModel, Chart, ChartAct>(ChartModel { rule: ComboboxRule {}, turns: 3, keep_text: true })
+    let proof = broken.try_explore(.{ name: "combobox", deadlock: false }).verdict
+    verify.breaks("the_text_stays", proof, op: .Some("state")).assert_caught()
+}
+
+// The combobox in a window
+
+@derive(Eq)
+priv enum LandsMsg { Hear(ComboboxEvent), Other }
+
+priv const LANDS_LIST: Area = Area { x: 0.0, y: 100.0, w: 200.0, h: 80.0 }
+
+impl ui.App<LandsMsg> for Lands {
+    fn draw(a: Self, mut v: ui.View<LandsMsg>) {
+        let shown = a.shown()
+        let text = a.text()
+        v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.col("page", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+                v.field("field", "Country", text, ui.FieldSpec { w: .Fixed(200.0), h: .Fixed(30.0) }) { move t => .Hear(.Write(move t)) }
+                on_combobox_field(mut v, a.s, a.value, text.is_empty(), a.rule) { move e => .Hear(move e) }
+                v.row("button", ui.Box { w: .Fixed(200.0), h: .Fixed(30.0) }) { mut v => v.label("Open") }
+                on_combobox_button(mut v, a.s, a.rule) { move e => .Hear(move e) }
+                v.button_box("other", "Other", .Fixed(100.0), .Fixed(20.0), ui.StyleId.none(), .Other)
+            }
+            if a.s.popup.open {
+                v.stack("layer", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
+                    float_at(mut v, "place", LANDS_LIST) { mut v =>
+                        v.col("list", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+                            for i in shown { v.row_ix(i, ui.Box { h: .Fixed(20.0) }) { mut v => v.rect("mark", ui.Box { w: .Fixed(5.0), h: .Fixed(5.0) }) } }
+                        }
+                        on_combobox_list(mut v, a.s, a.rule, { (_x: f32, y: f32) -> Option<u64> => fruits_at(shown, y, 0.0) }) { move e => .Hear(move e) }
+                    }
+                }
+            }
+        }
+    }
+    fn on(mut a: Self, msg: LandsMsg, mut cmds: ui.Cmds<LandsMsg>) {
+        a.last = ComboboxDone {}
+        if msg is .Hear(e) { a.does(e.clone()) } else { a.said.push("other") }
+        match a.last.focus {
+            .Field => cmds.focus(ui.key("root").child("page").child("field"))
+            .Control => cmds.focus(ui.key("root").child("page").child("button"))
+            .Stay => {}
+        }
+    }
+}
+
+priv fn lands_part(name: str) -> ui.Id { ui.key("root").child("page").child(name) }
+priv fn lands_list() -> ui.Id { ui.key("root").child("layer").child("place").child("at").child("list") }
+
+fn Lands.wait(mut a: Lands) {
+    a.now_ms += 100
+    a.does(.Tick)
+}
+
+test "in a window the user writes, goes with the arrows and selects, and the focus stays in the field" {
+    // Arrange
+    let t = stage_of<Lands, LandsMsg>(lands(ComboboxRule {}, []))
+    // Act
+    t.keys([.Tab])
+    t.put(.Commit { text: "ch" })
+    let shown = t.app.shown()
+    t.keys([.Down, .Enter])
+    let picked = (t.app.value.clone(), t.app.text(), t.scene.focused() == lands_part("field"))
+    t.keys([.Down, .Escape, .Down])
+    let open = t.app.s.nav.at
+    t.keys([.Tab])
+    t.app.wait()
+    // Assert
+    assert shown == [2u64, 3u64] && picked == ([3u64], "China", true) && open == .Some(0) && !t.app.s.popup.open && t.app.value == [3u64]
+}
+
+test "in a window a click opens the list, a click on an entry selects it, and the field keeps the focus" {
+    // Arrange
+    let t = stage_of<Lands, LandsMsg>(lands(LANDS_MANY, []))
+    // Act
+    t.click(lands_part("field"), 50.0, 10.0)
+    let open = t.app.s.popup.open
+    t.click(lands_list(), 10.0, 50.0)
+    t.app.wait()
+    let one = (t.app.value.clone(), t.app.s.popup.open, t.scene.focused() == lands_part("field"))
+    t.click(lands_list(), 10.0, 30.0)
+    t.click(lands_part("other"), 10.0, 10.0)
+    t.app.wait()
+    // Assert
+    assert open && one == ([2u64], true, true) && t.app.value == [2u64] && !t.app.s.popup.open && t.app.said.len() == 1
+}
+
+test "in a window the button opens and closes the list, and gives the focus to the field" {
+    // Arrange
+    let t = stage_of<Lands, LandsMsg>(lands(ComboboxRule {}, []))
+    // Act
+    t.click(lands_part("button"), 10.0, 10.0)
+    t.app.wait()
+    let open = (t.app.s.popup.open, t.scene.focused() == lands_part("field"))
+    t.click(lands_part("button"), 10.0, 10.0)
+    t.app.wait()
+    // Assert
+    assert open == (true, true) && !t.app.s.popup.open && t.scene.focused() == lands_part("field")
+}
+
+test "in a window Backspace and the arrows use the chips only when the field has no text" {
+    // Arrange
+    let t = stage_of<Lands, LandsMsg>(lands(LANDS_MANY, [0, 2, 3]))
+    // Act
+    t.keys([.Tab, .Backspace])
+    let last = t.app.value.clone()
+    t.keys([.Left, .Left, .Delete])
+    let first = (t.app.value.clone(), t.app.s.chip)
+    t.keys([.Right])
+    t.put(.Commit { text: "f" })
+    t.keys([.Left, .Backspace])
+    // Assert
+    assert last == [0u64, 2u64] && first == ([2u64], .Some(0u64)) && t.app.s.chip is .None && t.app.value == [2u64] && t.app.text() == "f"
+}
