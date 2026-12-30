@@ -1,0 +1,553 @@
+/// Suggestions in the text of a field, as a mention after `@` or a command after `/`. The field
+/// keeps the focus and the text, and the menu says what to write in it.
+namespace behave
+
+/// What an entry does after the user selects it.
+@derive(Eq, std.Hash, std.Show, Copy)
+pub enum TriggerAfter {
+    Compose
+    /// The list stays open, and searches what comes after the entry.
+    Continue
+    /// The entry also sends the text, but not when `Tab` selects it.
+    Submit
+}
+
+/// Something that an entry asks for, as the name in `/model <name>`.
+pub struct TriggerArgument {
+    pub name: str
+    /// What to draw at the caret until the user writes it. An empty one is `<name>`.
+    pub hint: str = ""
+    /// Its suggestions. Without them it is any text, and no list shows.
+    pub list: Option<ListSource> = .None
+    pub required: bool = false
+    /// It can be a text that is not one of its suggestions.
+    pub custom: bool = true
+}
+
+pub struct TriggerItem { pub arguments: Vec<TriggerArgument> = [], pub after: TriggerAfter = .Compose }
+
+/// A trigger and what it suggests.
+pub struct TriggerList {
+    pub rule: TriggerRule
+    pub list: ListSource = ListSource {}
+    /// What the entries do, in their order. An entry without one is `TriggerItem {}`.
+    pub items: Vec<TriggerItem> = []
+    pub filter: Option<MatchMode> = .Some(.Contains)
+    /// The most entries that show.
+    pub most: u64 = std.u64.MAX
+}
+
+@derive(Eq, std.Show, Copy)
+pub struct TriggerMenuRule {
+    /// The first match gets the highlight.
+    pub auto: bool = true
+    pub loops: bool = true
+    /// The list also shows when nothing matches, to say it.
+    pub shows_empty: bool = false
+    pub mac: bool = false
+    pub off: bool = false
+    /// Without it, the Escape and a press out do not close the list.
+    pub closable: bool = true
+}
+
+/// An argument that the user gave: its text, and its entry when it is a suggestion.
+@derive(Eq, std.Hash, std.Show)
+pub struct TriggerValue { pub text: str, pub entry: Option<u64> = .None }
+
+/// What the user writes now. The places are in bytes of the text.
+@derive(Eq, std.Hash, std.Show)
+pub struct TriggerLevel {
+    /// The place of the trigger in the lists.
+    pub list: u64
+    pub start: u64
+    /// Where the trigger ends.
+    pub opens: u64
+    /// Where the present query starts, and its text.
+    pub from: u64
+    pub query: str = ""
+    /// The entry that asks for arguments.
+    pub entry: Option<u64> = .None
+    /// The arguments before the present one, and where each one starts. `None` is one that the user
+    /// did not give.
+    pub values: Vec<Option<TriggerValue>> = []
+    pub starts: Vec<u64> = []
+    /// The level comes after an entry with `Continue`, and has no trigger of its own.
+    pub continued: bool = false
+}
+
+@derive(Eq, std.Show)
+pub struct TriggerMenu {
+    pub popup: Popup = Popup {}
+    pub nav: ListNav = ListNav {}
+    /// Nothing while the caret is not in a match. The list can be closed with a level.
+    pub level: Option<TriggerLevel> = .None
+    /// The user moved the highlight. Before that, do not say it to a screen reader.
+    pub moved: bool = false
+    /// What the list shows while it goes away.
+    priv last: Option<TriggerLevel> = .None
+    priv dismissed: Vec<TriggerDismissed> = []
+    /// The next edit is the one that the menu asked for.
+    priv writes: Option<TriggerWrites> = .None
+}
+
+@derive(Eq, std.Hash, std.Show, Copy)
+priv enum TriggerWrites { Text, Continues, Opens }
+
+@derive(Eq, std.Show)
+pub enum TriggerMenuEvent {
+    /// The text changed. Send all the edits, also the ones of `TriggerMenuDone.write`. Only an edit
+    /// `by_hand` opens the list.
+    Edit { diff: TextDiff, by_hand: bool }
+    /// The caret moved without an edit.
+    Caret
+    /// The field got the focus or lost it.
+    Focus { on: bool }
+    List { event: ListEvent }
+    /// The hand goes down on the list, on an entry or on none.
+    Touch { at: Option<u64> }
+    /// Enter or `Tab` selects the entry with the highlight, or ends an argument.
+    Select { tab: bool }
+    Close { why: PopupWhy }
+    /// Opens the match at the caret, also one that the user closed.
+    Reopen
+    /// A button opens a list, and writes its trigger when it is not there. The field MUST have a
+    /// caret.
+    Open { list: u64 }
+    /// The entries or their status changed.
+    Refresh
+    /// It is time to do what waits: see `TriggerMenu.wakes_at`.
+    Tick
+    /// A key that must not get to the field, and does nothing.
+    Nothing
+}
+
+/// Replace this part of the text, as one step of the undo, and put the caret after it.
+@derive(Eq, std.Show)
+pub struct TriggerWrite { pub range: TextRange, pub text: str }
+
+/// The user selected an entry and gave its arguments.
+@derive(Eq, std.Show)
+pub struct TriggerPick {
+    pub list: u64
+    pub entry: u64
+    /// One for each argument that the user got to.
+    pub arguments: Vec<Option<TriggerValue>>
+    /// The trigger, or nothing after a `Continue`. A token keeps it in `Token.trigger`.
+    pub trigger: str
+    /// The entry and its arguments, for the label of a token.
+    pub label: str
+    pub query: str
+    /// The part of the text to replace.
+    pub range: TextRange
+}
+
+/// What the application must do after an event.
+@derive(Eq, std.Show)
+pub struct TriggerMenuDone {
+    /// Write this text, and send its edit as an `Edit` that is not `by_hand`. With a `picked`, the
+    /// application can write a token or another text in `TriggerPick.range` instead.
+    pub write: Option<TriggerWrite> = .None
+    pub picked: Option<TriggerPick> = .None
+    /// Send the text, after the `write`.
+    pub submit: bool = false
+    pub popup: PopupDone = .Nothing
+    /// Put this entry in view.
+    pub show: Option<u64> = .None
+    /// The list searches this now. It also comes when a new list starts.
+    pub query: Option<str> = .None
+    /// The highlight is on the last entry: it is time to load more of them.
+    pub last: bool = false
+    /// Give the focus to the field.
+    pub focus: bool = false
+}
+
+/// Applies an event. `text` and `caret` are the ones after an edit. There is no caret while the field
+/// has a selection.
+pub fn TriggerMenu.hear(mut s: TriggerMenu, event: TriggerMenuEvent, lists: [TriggerList], text: str, caret: Option<u64>, rule: TriggerMenuRule, now_ms: u64) -> TriggerMenuDone {
+    let done = TriggerMenuDone {}
+    if rule.off { return done }
+    let old = s.level.clone()
+    match event {
+        .Edit { diff, by_hand } => {
+            let moved: Vec<TriggerDismissed> = []
+            for d in s.dismissed { if d.follow(diff) is .Some(n) { moved.push(n) } }
+            s.dismissed = moved
+            let own = std.mem.replace(mut s.writes, .None)
+            if own is .Some(w) && !by_hand { s.wrote(w, lists, text, caret, rule, now_ms, mut done) } else { s.edited(diff, by_hand, lists, text, caret, rule, now_ms, mut done) }
+        }
+        .Caret => if s.level is .Some(level) {
+            let at = caret ?? 0
+            let same = level.entry is .Some(_) || level.continued || (find_trigger(text, at, trigger_rules(lists)) is .Some(m) && m.start == level.start)
+            if caret is .None || at < level.from || !same || text[level.from..at].contains("\n") { s.end(.Code, false, caret, rule, now_ms, mut done) } else if text[level.from..at] != level.query {
+                // The list searches what a selected entry replaces.
+                s.level = .Some(TriggerLevel { query: text[level.from..at].clone(), ..level.clone() })
+                s.settle(lists, rule, now_ms, mut done)
+            }
+        }
+        .Focus(on) => {
+            s.popup.field_focus(on, Area {}, rule.popup(), now_ms)
+            if !on && !s.popup.open && s.level is .Some(_) { s.end(.FocusOut, false, caret, rule, now_ms, mut done) }
+        }
+        .Tick => {
+            done.popup = s.popup.hear(.Tick, rule.popup(), now_ms)
+            if done.popup is .Closed { .. } { s.leave() }
+        }
+        .Refresh => s.settle(lists, rule, now_ms, mut done)
+        .Close(why) => {
+            if s.popup.open && why.dismisses() && !rule.closable { done.popup = s.popup.hear(.Close(why), rule.popup(), now_ms) } else if s.level is .Some(_) { s.end(why, why is .Escape, caret, rule, now_ms, mut done) }
+        }
+        .Reopen => s.reopen(lists, text, caret, rule, now_ms, mut done)
+        .Open(which) => {
+            let at = caret ?? return done
+            let rules = trigger_rules(lists)
+            done.focus = true
+            if find_trigger(text, at, rules) is .Some(m) && m.rule == which { s.reopen(lists, text, caret, rule, now_ms, mut done) } else if trigger_insertion(text, at, rules, which) is .Some(insertion) {
+                done.write = .Some(TriggerWrite { range: TextRange { start: at, end: at }, text: insertion })
+                s.writes = .Some(.Opens)
+            }
+        }
+        .Touch(at) => if s.popup.open {
+            done.focus = true
+            if at is .Some(_) { s.points(at, lists, now_ms) }
+        }
+        .Select(tab) => {
+            let at: Option<u64> = if s.popup.open { s.nav.at } else { .None }
+            if s.is_argument() { s.accept(at, tab, lists, text, caret, rule, now_ms, mut done) } else if at is .Some(i) { s.choose(i, tab, lists, text, caret, rule, now_ms, mut done) }
+        }
+        .List(e) => match e {
+            _ if !s.popup.open => {}
+            .Point(at) => if at is .Some(_) { s.points(at, lists, now_ms) }
+            .Go { step, .. } => {
+                let l = s.source(lists)
+                let went = s.nav.hear(.Go { step, mods: ui.Mods {} }, l.entries, s.shown(lists), [], rule.list(), now_ms)
+                s.moved = true
+                done.show = went.show
+                done.last = went.last
+            }
+            .Press { at, .. } => {
+                done.focus = true
+                if s.is_argument() { s.accept(.Some(at), false, lists, text, caret, rule, now_ms, mut done) } else { s.choose(at, false, lists, text, caret, rule, now_ms, mut done) }
+            }
+            _ => {}
+        }
+        .Nothing => {}
+    }
+    if s.level is .Some(now) {
+        let same = old is .Some(o) && o.list == now.list && o.entry == now.entry && o.starts.len() == now.starts.len() && o.continued == now.continued && o.query == now.query
+        if !same { done.query = .Some(now.query.clone()) }
+    }
+    done
+}
+
+/// What the list shows: the entries of the trigger, or the ones of the present argument. An argument
+/// that is any text has none.
+pub fn TriggerMenu.source(s: TriggerMenu, lists: [TriggerList]) -> ListSource {
+    let .Some(level) = s.seen() else { return ListSource {} }
+    if level.list >= lists.len() { return ListSource {} }
+    let entry = level.entry ?? return lists[level.list].list.clone()
+    if trigger_argument(lists[level.list], entry, level.values.len()) is .Some(a) && a.list is .Some(l) { l.clone() } else { ListSource {} }
+}
+
+/// The places to draw, in their order, in the entries of `TriggerMenu.source`.
+pub fn TriggerMenu.shown(s: TriggerMenu, lists: [TriggerList]) -> Vec<u64> {
+    let .Some(level) = s.seen() else { return [] }
+    if level.list >= lists.len() { return [] }
+    let found = s.source(lists).find(level.query, level.query.is_empty(), lists[level.list].filter)
+    found.slice(0, std.num.min(found.len(), lists[level.list].most))
+}
+
+/// The place of the argument that the user writes now, in the arguments of its entry.
+pub fn TriggerMenu.argument(s: TriggerMenu) -> Option<u64> { if s.level is .Some(level) && level.entry is .Some(_) { .Some(level.values.len()) } else { .None } }
+
+/// What to draw after the caret: the arguments that the user did not write.
+pub fn TriggerMenu.hint(s: TriggerMenu, lists: [TriggerList]) -> str {
+    let .Some(level) = s.level else { return "" }
+    let entry = level.entry ?? return ""
+    if level.list >= lists.len() || entry >= lists[level.list].items.len() { return "" }
+    let asked = lists[level.list].items[entry].arguments
+    let first = level.values.len() + if level.query.is_empty() { 0 } else { 1 }
+    let out = ""
+    for i in first..std.num.max(first, asked.len()) {
+        if !out.is_empty() { out.push(" ") }
+        out.push(if asked[i].hint.is_empty() { "<${asked[i].name}>" } else { asked[i].hint.clone() })
+    }
+    out
+}
+
+/// The place of the text where the list opens. It stays there while the query grows.
+pub fn TriggerMenu.anchor(s: TriggerMenu) -> Option<u64> {
+    let .Some(level) = s.seen() else { return .None }
+    .Some(if level.entry is .Some(_) { level.from } else { level.start })
+}
+
+pub fn TriggerMenu.wakes_at(s: TriggerMenu) -> Option<u64> { s.popup.wakes_at() }
+
+/// Follows the entries of a trigger, or of one of its arguments, after they change. `place` says where
+/// an entry is now. Send a `Refresh` after it.
+pub fn TriggerMenu.relist(mut s: TriggerMenu, list: u64, argument: Option<u64>, place: |u64| -> Option<u64>) {
+    let .Some(level) = s.level.clone() else { return }
+    if level.list != list { return }
+    if s.argument() == argument { s.nav.relist(place) } else if argument is .None && level.entry is .Some(entry) {
+        if place(entry) is .Some(n) { s.level = .Some(TriggerLevel { entry: .Some(n), ..level }) } else { s.level = .None }
+    }
+}
+
+/// Applies an edit of the user to the field, and answers with its event.
+pub fn trigger_edit(mut f: ui.TextField, change: ui.FieldChange) -> Option<TriggerMenuEvent> {
+    let (old, at) = (f.value.clone(), f.selection)
+    if f.apply_change(change) is .Changed { return .Some(.Edit { diff: text_diff(old, f.value), by_hand: true }) }
+    if f.selection.anchor != at.anchor || f.selection.caret != at.caret { .Some(.Caret) } else { .None }
+}
+
+/// The caret of a field for `TriggerMenu.hear`.
+pub fn trigger_caret(f: ui.TextField) -> Option<u64> { if f.selection.anchor == f.selection.caret { .Some(f.selection.caret) } else { .None } }
+
+/// Writes the text in the field, and answers with the event to send.
+pub fn TriggerWrite.put(w: TriggerWrite, mut f: ui.TextField) -> TriggerMenuEvent {
+    f.select(w.range.start, w.range.end)
+    let _ = f.paste(w.text)
+    .Edit { diff: TextDiff { range: w.range, inserted: w.text.clone() }, by_hand: false }
+}
+
+/// Puts the keys and the focus on the text field just closed. For a `TokenInput`, use
+/// `TriggerMenu.key` before `token_input_event` in one handler.
+pub fn on_trigger_field<Msg: std.Storable>(mut v: ui.View<Msg>, s: TriggerMenu, rule: TriggerMenuRule, send: |move TriggerMenuEvent| -> Msg) {
+    if rule.off { return }
+    v.on_input_masked(ui.InputMask.keys().union(ui.InputMask.focus_change()), { move e =>
+        match e.kind {
+            .Focus => .Send(send(.Focus(true)))
+            .Blur => .Send(send(.Focus(false)))
+            .Key { key, .. } => if s.key(key, e.mods, rule) is .Some(event) { .Send(send(event.clone())) } else { .Pass }
+            _ => .Pass
+        }
+    })
+}
+
+/// Puts the list on the node just closed. A press on it gives the focus back to the field.
+pub fn on_trigger_list<Msg: std.Storable>(mut v: ui.View<Msg>, s: TriggerMenu, rule: TriggerMenuRule, at: |f32, f32| -> Option<u64>, send: |move TriggerMenuEvent| -> Msg) {
+    v.on_input_masked(ui.InputMask.pointer(), { move e =>
+        if e.kind is .Down { button: .Left, .. } { return .Send(send(.Touch(at(e.x, e.y)))) }
+        if list_event(e, s.nav, rule.list(), at) is .Some(event) { .Send(send(.List(event.clone()))) } else { .Pass }
+    })
+}
+
+/// The event of a key of the field, or nothing when the key is for the field.
+pub fn TriggerMenu.key(s: TriggerMenu, key: ui.KeyIn, mods: ui.Mods, rule: TriggerMenuRule) -> Option<TriggerMenuEvent> {
+    if rule.off { return .None }
+    let open = s.popup.open
+    if key is .Space && mods == (ui.Mods { ctrl: true }) { return .Some(.Reopen) }
+    if s.level is .None { return .None }
+    let plain = mods == ui.Mods {}
+    match key {
+        .Escape => .Some(.Close(.Escape))
+        .Enter if plain => if open || s.is_argument() { .Some(.Select(false)) } else { .None }
+        // The keys that send the text wait until the list closes.
+        .Enter => if open && !mods.shift && !mods.opt { .Some(.Nothing) } else { .None }
+        .Tab if plain => if s.is_argument() || (open && s.nav.at is .Some(_)) { .Some(.Select(true)) } else { .None }
+        _ => {
+            if !open || mods.cmd || mods.shift { return .None }
+            if list_key(key, mods, rule.list()) is .Some(event) && event is .Go { .. } { .Some(.List(event.clone())) } else { .None }
+        }
+    }
+}
+
+priv fn TriggerMenu.is_argument(s: TriggerMenu) -> bool { s.argument() is .Some(_) }
+
+/// The present level, or the one that the list shows while it goes away.
+priv fn TriggerMenu.seen(s: TriggerMenu) -> Option<TriggerLevel> { if s.level is .Some(_) { s.level.clone() } else { s.last.clone() } }
+
+priv fn TriggerMenu.points(mut s: TriggerMenu, at: Option<u64>, lists: [TriggerList], now_ms: u64) {
+    let l = s.source(lists)
+    let _ = s.nav.hear(.Point(at), l.entries, s.shown(lists), [], ListRule { select: SelectionRule { kind: .None }, field: true }, now_ms)
+    s.moved = true
+}
+
+priv fn TriggerMenu.leave(mut s: TriggerMenu) {
+    if s.level is .Some(level) { s.last = .Some(level.clone()) }
+    s.level = .None
+    s.nav.at = .None
+    s.moved = false
+}
+
+/// Ends the match. With `dismiss`, it does not open again until its trigger goes away.
+priv fn TriggerMenu.end(mut s: TriggerMenu, why: PopupWhy, dismiss: bool, caret: Option<u64>, rule: TriggerMenuRule, now_ms: u64, mut done: TriggerMenuDone) {
+    if dismiss && s.level is .Some(level) && !level.continued {
+        let end = std.num.max(level.from + level.query.len(), caret ?? 0)
+        s.dismissed.push(TriggerDismissed { rule: level.list, start: level.start, from: level.opens, end })
+    }
+    done.popup = s.popup.hear(.Close(why), PopupRules { closable: true, ..rule.popup() }, now_ms)
+    s.leave()
+}
+
+priv fn TriggerMenu.enter(mut s: TriggerMenu, move level: TriggerLevel, lists: [TriggerList], rule: TriggerMenuRule, now_ms: u64, mut done: TriggerMenuDone) {
+    s.level = .Some(move level)
+    s.moved = false
+    s.settle(lists, rule, now_ms, mut done)
+}
+
+/// Opens the list or closes it, and gives the highlight to its first match.
+priv fn TriggerMenu.settle(mut s: TriggerMenu, lists: [TriggerList], rule: TriggerMenuRule, now_ms: u64, mut done: TriggerMenuDone) {
+    let (l, shown) = (s.source(lists), if s.level is .Some(_) { s.shown(lists) } else { [] })
+    let shows = s.has_list(lists) && (!shown.is_empty() || l.status is .Loading || rule.shows_empty)
+    if shows && !s.popup.open { done.popup = s.popup.open_list(.Key, false, now_ms) }
+    if !shows && s.popup.open { done.popup = s.popup.hear(.Close(.Code), rule.popup(), now_ms) }
+    if !shows {
+        s.nav.at = .None
+        s.moved = false
+        return
+    }
+    let old = s.nav.at
+    let kept = list_place(shown, old) is .Some(_)
+    if !kept || (rule.auto && !s.moved) {
+        s.nav.at = if rule.auto { l.first_on(shown) } else { .None }
+        s.moved = false
+    }
+    if s.nav.at != old { done.show = s.nav.at }
+}
+
+priv fn TriggerMenu.has_list(s: TriggerMenu, lists: [TriggerList]) -> bool {
+    let .Some(level) = s.level else { return false }
+    if level.list >= lists.len() { return false }
+    let entry = level.entry ?? return true
+    trigger_argument(lists[level.list], entry, level.values.len()) is .Some(a) && a.list is .Some(_)
+}
+
+priv fn TriggerMenu.reopen(mut s: TriggerMenu, lists: [TriggerList], text: str, caret: Option<u64>, rule: TriggerMenuRule, now_ms: u64, mut done: TriggerMenuDone) {
+    let .Some(m) = find_trigger(text, caret ?? return, trigger_rules(lists)) else { return }
+    s.dismissed = [d for d in s.dismissed if d.start != m.start]
+    s.enter(trigger_level(m), lists, rule, now_ms, mut done)
+}
+
+/// The edit that the menu asked for is in the text.
+priv fn TriggerMenu.wrote(mut s: TriggerMenu, what: TriggerWrites, lists: [TriggerList], text: str, caret: Option<u64>, rule: TriggerMenuRule, now_ms: u64, mut done: TriggerMenuDone) {
+    let at = caret ?? text.len()
+    match what {
+        .Opens => s.reopen(lists, text, caret, rule, now_ms, mut done)
+        // The application can write a token, which has another length.
+        .Continues => if s.level is .Some(level) { s.level = .Some(TriggerLevel { start: at, opens: at, from: at, ..level.clone() }) }
+        .Text => {}
+    }
+}
+
+/// An edit of the user or of the application. Only one of the user that touches a match opens it.
+priv fn TriggerMenu.edited(mut s: TriggerMenu, diff: TextDiff, by_hand: bool, lists: [TriggerList], text: str, caret: Option<u64>, rule: TriggerMenuRule, now_ms: u64, mut done: TriggerMenuDone) {
+    if s.level is .Some(level) && diff.range.end <= level.start && (diff.range.start < level.start || level.entry is .Some(_)) { s.level = .Some(level.shifted(diff)) }
+    if s.level is .Some(level) && (level.entry is .Some(_) || level.continued) { return s.follows(by_hand, lists, text, caret, rule, now_ms, mut done) }
+    let found: Option<TriggerMatch> = if caret is .Some(at) { find_trigger(text, at, trigger_rules(lists)) } else { .None }
+    if found is .Some(m) {
+        let closed = false
+        for d in s.dismissed { if d.start == m.start && d.rule == m.rule { closed = true } }
+        let touched = diff.range.start <= m.end && diff.range.start + diff.inserted.len() >= m.start
+        let same = s.level is .Some(level) && level.start == m.start && level.list == m.rule
+        if !closed && (same || (by_hand && touched)) { return s.enter(trigger_level(m), lists, rule, now_ms, mut done) }
+    }
+    if s.level is .Some(_) { s.end(.Code, false, caret, rule, now_ms, mut done) }
+}
+
+/// An argument, and a level that continues, go from where they started to the caret.
+priv fn TriggerMenu.follows(mut s: TriggerMenu, by_hand: bool, lists: [TriggerList], text: str, caret: Option<u64>, rule: TriggerMenuRule, now_ms: u64, mut done: TriggerMenuDone) {
+    let .Some(level) = s.level.clone() else { return }
+    let at = caret ?? return s.end(.Code, false, caret, rule, now_ms, mut done)
+    if at < level.from {
+        if !by_hand || level.continued { return s.end(.Code, false, caret, rule, now_ms, mut done) }
+        // Backspace goes back to the argument before this one, or to the entry.
+        while at < level.from && !level.starts.is_empty() {
+            let _ = level.values.pop() ?? .None
+            level.from = level.starts.pop() ?? 0
+        }
+        if at < level.from {
+            if find_trigger(text, at, trigger_rules(lists)) is .Some(m) { return s.enter(trigger_level(m), lists, rule, now_ms, mut done) }
+            return s.end(.Code, false, caret, rule, now_ms, mut done)
+        }
+    }
+    let query = text[level.from..at].clone()
+    if query.contains("\n") || (level.entry is .None && !is_trigger_query(query, lists[level.list].rule)) { return s.end(.Code, false, caret, rule, now_ms, mut done) }
+    s.enter(TriggerLevel { query, ..level }, lists, rule, now_ms, mut done)
+}
+
+/// Selects an entry of a trigger. One with arguments asks for them first.
+priv fn TriggerMenu.choose(mut s: TriggerMenu, entry: u64, tab: bool, lists: [TriggerList], text: str, caret: Option<u64>, rule: TriggerMenuRule, now_ms: u64, mut done: TriggerMenuDone) {
+    let .Some(level) = s.level.clone() else { return }
+    let t = lists[level.list]
+    let at = caret ?? return
+    if entry >= t.list.entries.len() || t.list.entries[entry].off || at < level.from { return }
+    if trigger_argument(t, entry, 0) is .None { return s.complete(TriggerLevel { entry: .Some(entry), ..level }, at, tab, lists, text, rule, now_ms, mut done) }
+    let label = "${if level.continued { "" } else { t.rule.trigger }}${t.list.entries[entry].text} "
+    let from = level.start + label.len()
+    let opens = from - t.list.entries[entry].text.len() - 1
+    done.write = .Some(TriggerWrite { range: TextRange { start: level.start, end: at }, text: label })
+    s.writes = .Some(.Text)
+    s.enter(TriggerLevel { entry: .Some(entry), values: [], starts: [], from, opens, query: "", ..level }, lists, rule, now_ms, mut done)
+}
+
+/// Ends the present argument with an entry, or with the text of the user. Enter ends all of them when
+/// the other ones are not required, and `Tab` goes to the next one.
+priv fn TriggerMenu.accept(mut s: TriggerMenu, picked: Option<u64>, tab: bool, lists: [TriggerList], text: str, caret: Option<u64>, rule: TriggerMenuRule, now_ms: u64, mut done: TriggerMenuDone) {
+    let .Some(level) = s.level.clone() else { return }
+    let (entry, at) = (level.entry ?? return, caret ?? return)
+    let t = lists[level.list]
+    let .Some(asked) = trigger_argument(t, entry, level.values.len()) else { return }
+    if at < level.from { return }
+    let value: Option<TriggerValue> = .None
+    let written = std.text.trim(text[level.from..at])
+    if picked is .Some(i) {
+        let .Some(l) = asked.list else { return }
+        if i >= l.entries.len() || l.entries[i].off { return }
+        value = .Some(TriggerValue { text: l.entries[i].text.clone(), entry: .Some(i) })
+    } else if asked.custom && !written.is_empty() { value = .Some(TriggerValue { text: written }) }
+    if value is .None && asked.required { return }
+    let words = if value is .Some(v) { "${v.text} " } else { "" }
+    let range = TextRange { start: level.from, end: at }
+    let now = replace_text(text, range, words)
+    level.starts.push(level.from)
+    level.values.push(value)
+    level.from = now.1
+    level.query = ""
+    let rest = t.items[entry].arguments
+    let ends = true
+    for i in level.values.len()..rest.len() { if tab || rest[i].required { ends = false } }
+    if ends { return s.complete(level, at, tab, lists, text, rule, now_ms, mut done) }
+    done.write = .Some(TriggerWrite { range, text: words })
+    s.writes = .Some(.Text)
+    s.enter(level, lists, rule, now_ms, mut done)
+}
+
+/// Writes the entry with its arguments in place of the match, which ends at `at`.
+priv fn TriggerMenu.complete(mut s: TriggerMenu, level: TriggerLevel, at: u64, tab: bool, lists: [TriggerList], text: str, rule: TriggerMenuRule, now_ms: u64, mut done: TriggerMenuDone) {
+    let t = lists[level.list]
+    let entry = level.entry ?? return
+    let label = t.list.entries[entry].text.clone()
+    for v in level.values { if v is .Some(given) { label.push(" ${given.text}") } }
+    let trigger = if level.continued { "" } else { t.rule.trigger.clone() }
+    let range = TextRange { start: level.start, end: at }
+    let words = "$trigger$label "
+    // The space after the entry takes the place of the one that is there.
+    let end = if text[at..].starts_with(" ") { at + 1 } else { at }
+    done.write = .Some(TriggerWrite { range: TextRange { start: level.start, end }, text: words.clone() })
+    done.picked = .Some(TriggerPick { list: level.list, entry, arguments: level.values.clone(), trigger, label, query: if level.values.is_empty() { level.query.clone() } else { "" }, range })
+    let after: TriggerAfter = if entry < t.items.len() { t.items[entry].after } else { .Compose }
+    if after is .Continue {
+        let to = level.start + words.len()
+        s.writes = .Some(.Continues)
+        return s.enter(TriggerLevel { list: level.list, start: to, opens: to, from: to, continued: true }, lists, rule, now_ms, mut done)
+    }
+    s.writes = .Some(.Text)
+    s.end(.Button, false, .Some(at), rule, now_ms, mut done)
+    done.submit = after is .Submit && !tab
+}
+
+/// The level after an edit before it.
+priv fn TriggerLevel.shifted(l: TriggerLevel, diff: TextDiff) -> TriggerLevel {
+    let (lost, came) = (diff.range.end - diff.range.start, diff.inserted.len())
+    TriggerLevel { start: l.start + came - lost, opens: l.opens + came - lost, from: l.from + came - lost, starts: [i + came - lost for i in l.starts], ..l.clone() }
+}
+
+priv fn trigger_level(m: TriggerMatch) -> TriggerLevel { TriggerLevel { list: m.rule, start: m.start, opens: m.from, from: m.from, query: m.query.clone() } }
+
+priv fn trigger_rules(lists: [TriggerList]) -> Vec<TriggerRule> { [t.rule.clone() for t in lists] }
+
+priv fn trigger_argument(t: TriggerList, entry: u64, which: u64) -> Option<TriggerArgument> { if entry < t.items.len() && which < t.items[entry].arguments.len() { .Some(t.items[entry].arguments[which].clone()) } else { .None } }
+
+priv fn TriggerMenuRule.list(r: TriggerMenuRule) -> ListRule { ListRule { keys: RovingRule { loops: r.loops, page: 10 }, select: SelectionRule { kind: .None }, field: true, mac: r.mac } }
+
+priv fn TriggerMenuRule.popup(r: TriggerMenuRule) -> PopupRules { PopupRules { focus_out: true, takes_focus: false, tab_closes: false, closable: r.closable, ..PopupKind.List.rules() } }
