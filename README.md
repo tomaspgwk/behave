@@ -1,16 +1,16 @@
 # behave
 
-Behavior of controls for the `ui` package of Blood, without a look: lists, menus, windows, inputs, dates, drag and drop. The application owns the state and draws the parts. It is for desktop applications, and [Vercel UI SDK](https://github.com/vercel-labs/ui) gave the idea. Blood is pre-alpha, thus each version of `behave` is for one version of Blood.
+Behavior of controls for the `ui` package of Blood, without a look: lists, menus, windows, inputs, dates, drag and drop. The application owns the state and draws the parts. It is for desktop applications, and [Vercel UI SDK](https://github.com/vercel-labs/ui) is the source of most of it. Blood is pre-alpha, thus each version of `behave` is for one version of Blood.
 
 | behave | Blood |
 |---|---|
-| 0.1.0 | 0.0.27 |
+| 0.2.0 | 0.0.27 |
 
 ## Install
 
 ```sh
 blood pkg add ui --allow-ffi --allow-callback blood_ui_live_relayout_cb
-blood pkg add github:tomaspgwk/behave@v0.1.0
+blood pkg add github:tomaspgwk/behave@v0.2.0
 ```
 
 `behave` uses the `ui` of your package, and has no other permission.
@@ -113,7 +113,7 @@ behave.on_split(mut v, s.side, RANGE, 16.0) { e => .SizeSide(e) }
 ## Test
 
 ```sh
-blood test --release --timeout=100
+blood test --release --timeout=300
 ```
 
 The tests with `model:` in their name examine each order of the events of a behavior, with `verify`.
