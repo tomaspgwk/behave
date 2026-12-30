@@ -326,6 +326,7 @@ priv fn Toasts.show(mut s: Toasts, move toast: Toast, r: ToastRules) {
     }
     // One with this name still goes out: the new one takes its place.
     s.items.retain({ (i: ToastItem) -> bool => i.toast.id != toast.id })
+    if s.left && s.pointed == toast.id { s.unpoint() }
     let long_ms = toast.time(r.long_ms)
     s.items.insert(0, ToastItem { toast: move toast, long_ms, clock: Countdown { rest_ms: long_ms } }) ?? return
 }

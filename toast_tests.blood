@@ -386,6 +386,10 @@ impl verify.Model<ToastWorld, ToastAct> for ToastModel {
         match act {
             .Show(b) => {
                 w.run[if b { 1 } else { 0 }] = 0
+                if w.out && w.over == (if b { "b" } else { "a" }) {
+                    w.over = ""
+                    w.out = false
+                }
                 let _ = w.s.hear(toast_show(if b { "b" } else { "a" }), r, w.now)
             }
             .Over(b) => {
@@ -561,4 +565,18 @@ test "in the scene the Escape closes the toast with the focus" {
     d.key(.Escape)
     // Assert
     assert focus == "a" && d.app.s.ids() == ["b"]
+}
+
+test "a toast that comes back while it goes out does not keep a pointer that left" {
+    // Arrange
+    let rules = ToastRules { long_ms: 4000, motion_ms: 200 }
+    let s = toasts_of(["save"], rules)
+    let _ = s.hear(.Over("save"), rules, 1000)
+    let _ = s.hear(.Close { id: "save", why: .Button }, rules, 1000)
+    let _ = s.hear(.Leave, rules, 1050)
+    // Act
+    let _ = s.hear(toast_show("save"), rules, 1100)
+    let done = s.hear(.Tick, rules, 5100)
+    // Assert
+    assert done.gone() == ["save Timeout"]
 }
