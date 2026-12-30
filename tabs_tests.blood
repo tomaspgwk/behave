@@ -1,0 +1,179 @@
+namespace behave
+
+priv fn mail_tabs() -> Vec<Entry> { [Entry { text: "Inbox" }, Entry { text: "Sent" }, Entry { text: "Spam", off: true }, Entry { text: "Drafts" }] }
+
+test "the arrows select a tab, and only go over one that is off" {
+    // Arrange
+    let s = Tabs {}
+    let rule = TabsRule {}
+    // Act
+    let next = s.hear(.Go(.Next), mail_tabs(), .Some(0), rule)
+    let off = s.hear(.Go(.Next), mail_tabs(), .Some(1), rule)
+    let past = s.hear(.Go(.Next), mail_tabs(), .Some(1), rule)
+    let around = s.hear(.Go(.Next), mail_tabs(), .Some(3), rule)
+    // Assert
+    assert next == .Value(1) && off == .Focus(2) && past == .Value(3) && around == .Value(0) && s.hear(.Press(2), mail_tabs(), .Some(0), rule) is .Nothing
+}
+
+test "with a manual rule the arrows move the focus, and a press selects" {
+    // Arrange
+    let s = Tabs {}
+    let rule = TabsRule { manual: true }
+    // Act
+    let moved = s.hear(.Go(.Last), mail_tabs(), .Some(0), rule)
+    let pressed = s.hear(.Press(3), mail_tabs(), .Some(0), rule)
+    let _ = s.hear(.Go(.First), mail_tabs(), .Some(3), rule)
+    let _ = s.hear(.Leave, mail_tabs(), .Some(3), rule)
+    // Assert
+    assert moved == .Focus(3) && pressed == .Value(3) && s.roving.stop(mail_tabs(), .Some(3), rule.keys()) == .Some(3)
+}
+
+test "a column of tabs uses the arrows up and down" {
+    // Act
+    let keys = [roving_key(k, ui.Mods {}, TabsRule { axis: .Down }.keys()) for k in [ui.KeyIn.Down, .Right]]
+    // Assert
+    assert keys == [Option.Some(RovingStep.Next), .None]
+}
+
+test "when the selected tab closes, the first one that is on is selected" {
+    // Arrange
+    let s = Tabs { roving: Roving { at: .Some(1) } }
+    let now = [mail_tabs()[2].clone(), mail_tabs()[3].clone()]
+    // Act
+    let next = s.relist(now, .Some(1), { i => if i < 2 { .None } else { .Some(i - 2) } })
+    // Assert
+    assert next == .Some(1) && s.roving.at is .None && tabs_first(mail_tabs()) == .Some(0)
+}
+
+test "the selection stays on its tab when another one closes or moves" {
+    // Arrange
+    let s = Tabs { roving: Roving { at: .Some(3) } }
+    let now = [mail_tabs()[1].clone(), mail_tabs()[2].clone(), mail_tabs()[3].clone()]
+    // Act
+    let next = s.relist(now, .Some(3), { i => if i == 0 { .None } else { .Some(i - 1) } })
+    // Assert
+    assert next == .Some(2) && s.roving.at == .Some(2) && s.relist([], .None, { _ => .None }) is .None
+}
+
+// The scene
+
+@derive(Eq, Copy)
+priv enum TabsMsg { Tabs(RovingEvent), Close { at: u64 }, Panel }
+priv struct TabsApp { s: Tabs = Tabs {}, tabs: Vec<Entry> = [], value: Option<u64> = .Some(0), rule: TabsRule = TabsRule {}, panel: u64 = 0 }
+
+impl ui.App<TabsMsg> for TabsApp {
+    fn draw(a: Self, mut v: ui.View<TabsMsg>) {
+        v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.row("tabs", ui.Box { w: .Fixed(400.0), h: .Fixed(30.0) }) { mut v =>
+                for i in 0..a.tabs.len() {
+                    v.row("t$i", ui.Box { w: .Fixed(100.0), h: .Fixed(30.0), pad: ui.Insets { left: 80.0 } }) { mut v => v.button_box("close", "Close", .Fixed(20.0), .Fixed(20.0), ui.StyleId.none(), .Close { at: i }) }
+                    describe_entry(mut v, a.tabs[i], a.value == .Some(i))
+                }
+            }
+            on_tabs(mut v, a.s, a.tabs, a.value, a.rule, { x, y => strip_at(a.tabs.len(), x, y) }) { e => .Tabs(e) }
+            v.button_box("panel", "Panel", .Fixed(100.0), .Fixed(30.0), ui.StyleId.none(), .Panel)
+        }
+    }
+    fn on(mut a: Self, msg: TabsMsg, mut _cmds: ui.Cmds<TabsMsg>) {
+        match msg {
+            .Tabs(e) => if a.s.hear(e, a.tabs, a.value, a.rule) is .Value(at) { a.value = .Some(at) }
+            .Close(at) => {
+                a.tabs = [a.tabs[i].clone() for i in 0..a.tabs.len() if i != at]
+                a.value = a.s.relist(a.tabs, a.value, { i => if i == at { .None } else if i > at { .Some(i - 1) } else { .Some(i) } })
+            }
+            .Panel => a.panel += 1
+        }
+    }
+}
+
+test "in the scene the pointer and the keys select, and a tab closes with its button" {
+    // Arrange
+    let d = hand_stage<TabsApp, TabsMsg>(TabsApp { tabs: mail_tabs() })
+    // Act
+    d.down(110.0, 10.0)
+    d.up(110.0, 10.0)
+    let pressed = d.app.value
+    d.key(.End)
+    let last = d.app.value
+    d.down(390.0, 10.0)
+    d.up(390.0, 10.0)
+    let closed = (d.app.tabs.len(), d.app.value)
+    let says = d.scene.a11y.speak(ui.key("root").child("tabs").child("t0"))
+    // Assert
+    assert pressed == .Some(1) && last == .Some(3) && closed == (3u64, Option.Some(0u64)) && says.contains("Inbox") && says.contains("selected")
+}
+
+test "in the scene Tab goes to the selected tab, and with a manual rule Enter selects" {
+    // Arrange
+    let d = hand_stage<TabsApp, TabsMsg>(TabsApp { tabs: mail_tabs(), value: .Some(1), rule: TabsRule { manual: true, rtl: true } })
+    // Act
+    d.key(.Tab)
+    d.key(.Right)
+    let focus = (d.app.s.roving.at, d.app.value)
+    d.key(.Enter)
+    // Assert
+    assert focus == (Option.Some(0u64), Option.Some(1u64)) && d.app.value == .Some(0)
+}
+
+// Every order of the keys, and of the tabs that close
+
+@derive(Eq, std.Hash, std.Show)
+priv struct TabsWorld { at: Option<u64>, value: Option<u64>, ids: Vec<u64>, by_key: bool }
+
+@derive(Eq, std.Show, Copy)
+priv enum TabsAct { Keys { event: RovingEvent }, Close { at: u64 } }
+
+priv struct TabsModel { manual: bool = false, forget_relist: bool = false }
+
+/// Tab 2 is off.
+priv fn tabs_of(ids: [u64]) -> Vec<Entry> { [Entry { off: i == 2 } for i in ids] }
+
+impl verify.Named<TabsAct> for TabsModel { fn action_name(_m: Self, a: TabsAct) -> str { std.text.show(a) } }
+
+impl verify.Model<TabsWorld, TabsAct> for TabsModel {
+    fn init(_m: Self, mut out: Vec<TabsWorld>) { out.push(TabsWorld { at: .None, value: .Some(0), ids: [0, 1, 2, 3], by_key: false }) }
+
+    fn actions(_m: Self, w: TabsWorld, mut out: Vec<TabsAct>) {
+        for e in [RovingEvent.Go(.Next), .Go(.Back), .Go(.Last), .Leave] { out.push(.Keys(e)) }
+        for at in 0..w.ids.len() {
+            out.push(.Keys(.Focus(at)))
+            out.push(.Keys(.Press(at)))
+            out.push(.Close(at))
+        }
+    }
+
+    fn step(m: Self, w: TabsWorld, a: TabsAct) -> Option<TabsWorld> {
+        let s = Tabs { roving: Roving { at: w.at } }
+        match a {
+            .Keys(e) => {
+                let value = if s.hear(e, tabs_of(w.ids), w.value, TabsRule { manual: m.manual }) is .Value(at) { Option.Some(at) } else { w.value }
+                .Some(TabsWorld { at: s.roving.at, value, ids: w.ids.clone(), by_key: e is .Go(_) && s.roving.at != w.at })
+            }
+            .Close(at) => {
+                let ids = [w.ids[i] for i in 0..w.ids.len() if i != at]
+                let next = s.relist(tabs_of(ids), w.value, { i => if i == at { .None } else if i > at { .Some(i - 1) } else { .Some(i) } })
+                .Some(TabsWorld { at: s.roving.at, value: if m.forget_relist { w.value } else { next }, ids: move ids, by_key: false })
+            }
+        }
+    }
+
+    fn check(m: Self, w: TabsWorld, mut out: Vec<verify.FailureId>) {
+        let on = tabs_first(tabs_of(w.ids)) is .Some(_)
+        must((w.value is .Some(_)) == on, "a_tab_is_always_selected", mut out)
+        if w.value is .Some(at) { must(at < w.ids.len() && w.ids[at] != 2, "the_selected_tab_is_there_and_is_on", mut out) }
+        if w.at is .Some(at) { must(at < w.ids.len(), "the_focus_is_on_a_tab", mut out) }
+        if w.by_key && !m.manual { must(w.at == w.value || (w.at is .Some(i) && w.ids[i] == 2), "the_keys_select", mut out) }
+    }
+}
+
+test "model: a tab is always selected, also when tabs close" {
+    for manual in [false, true] {
+        let space = verify.spec<TabsModel, TabsWorld, TabsAct>(TabsModel { manual }).explore(.{ name: "tabs", deadlock: false })
+        assert space.states_len() > 30
+    }
+}
+
+test "model: the check finds tabs that forget that one closed" {
+    let proof = verify.spec<TabsModel, TabsWorld, TabsAct>(TabsModel { forget_relist: true }).try_explore(.{ name: "tabs", deadlock: false }).verdict
+    verify.breaks("forgets_the_close", proof, op: .Some("state")).assert_caught()
+}

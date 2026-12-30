@@ -1,0 +1,55 @@
+/// Tabs with one panel at a time. The value is the selected tab, which the application has.
+namespace behave
+
+@derive(Eq, std.Show, Copy)
+pub struct Tabs { pub roving: Roving = Roving {} }
+
+@derive(Eq, std.Show, Copy)
+pub struct TabsRule {
+    /// The keys only move the focus, and Enter or Space selects.
+    pub manual: bool = false
+    /// `Down` for a column of tabs.
+    pub axis: RovingAxis = .Across
+    pub loops: bool = true
+    pub rtl: bool = false
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum TabsDone {
+    Nothing
+    /// The focus is on this tab: put it in view.
+    Focus { at: u64 }
+    /// The new selected tab.
+    Value { at: u64 }
+}
+
+/// A tab that is off gets the focus, but nobody can select it.
+pub fn TabsRule.keys(r: TabsRule) -> RovingRule { RovingRule { axis: r.axis, loops: r.loops, skip_off: false, remember: false, rtl: r.rtl } }
+
+pub fn Tabs.hear(mut s: Tabs, event: RovingEvent, entries: [Entry], value: Option<u64>, rule: TabsRule) -> TabsDone {
+    let by_key = event is .Go(_)
+    match s.roving.hear(event, entries, value, rule.keys()) {
+        .Nothing => .Nothing
+        .Focus(at) => if by_key && !rule.manual && !entries[at].off && value != .Some(at) { .Value(at) } else { .Focus(at) }
+        .Press(at) => if value == .Some(at) { .Nothing } else { .Value(at) }
+    }
+}
+
+/// Follows the tabs after some of them close, open or move. `place` says where an old tab is now, and
+/// `now` is the new list. Answers with the new selected tab: when it closed, the first one that is on.
+pub fn Tabs.relist(mut s: Tabs, now: [Entry], value: Option<u64>, place: |u64| -> Option<u64>) -> Option<u64> {
+    s.roving.relist(place)
+    let .Some(old) = value else { return .None }
+    if place(old) is .Some(at) { .Some(at) } else { tabs_first(now) }
+}
+
+/// The tab to select first: the first one that is on.
+pub fn tabs_first(entries: [Entry]) -> Option<u64> {
+    for i in 0..entries.len() { if !entries[i].off { return .Some(i) } }
+    .None
+}
+
+/// Puts the tabs on the node just closed. See `on_roving`.
+pub fn on_tabs<Msg>(mut v: ui.View<Msg>, s: Tabs, entries: [Entry], value: Option<u64>, rule: TabsRule, at: |f32, f32| -> Option<u64>, send: |RovingEvent| -> Msg) {
+    on_roving(mut v, s.roving, entries, value, rule.keys(), at, send)
+}
