@@ -1,0 +1,322 @@
+/// Long chains of random events of the hand, with data that changes in the middle: more entries and
+/// more shapes than the models have.
+namespace desk
+
+priv struct Dice { x: u64 = 88172645463325252 }
+@overflow(wrap) priv fn Dice.next(mut d: Dice, n: u64) -> u64 {
+    d.x = d.x * 6364136223846793005 + 1442695040888963407
+    (d.x >> 33) % n
+}
+priv fn Dice.spot(mut d: Dice, w: u64, h: u64) -> behave.Spot { behave.Spot { x: d.next(w).to_f32() - 60.0, y: d.next(h).to_f32() - 60.0 } }
+priv const KEYS: [behave.SortKey; 6] = [.Up, .Down, .Left, .Right, .First, .Last]
+
+priv fn same_ids(a: [u64], b: [u64]) -> bool {
+    let (x, y) = (a.to_vec(), b.to_vec())
+    x.sort()
+    y.sort()
+    x == y
+}
+priv fn changed(mut d: Dice, order: [u64], mut fresh: u64) -> Vec<u64> {
+    let now = order.to_vec()
+    match d.next(4) {
+        0 => if now.len() > 0 { let _ = now.remove(d.next(now.len())) ?? 0 }
+        1 => {
+            fresh += 1
+            now.insert(d.next(now.len() + 1), fresh) ?? return now
+        }
+        2 => if now.len() > 1 { now.swap(d.next(now.len()), d.next(now.len())) }
+        _ => now.clear()
+    }
+    now
+}
+
+priv fn sized(order: [u64], way: behave.ArrangeWay) -> Vec<behave.Area> {
+    if way is .Grid { return behave.grid_areas(order.len(), 3, 60.0, 40.0, 4.0) }
+    behave.line_areas([20.0 + (id % 5).to_f32() * 17.0 for id in order], 50.0, 4.0, way is .Down)
+}
+
+test "no chain of the hand and of a list loses an entry of a line or of a grid" {
+    // Arrange
+    let d = Dice {}
+    // Act and Assert
+    for way in [behave.ArrangeWay.Down, .Across, .Grid] { for rtl in [false, true] {
+        for _ in 0..3000 {
+            let (s, order, fresh) = (behave.Arrange {}, [i for i in 0..d.next(7)], 100u64)
+            let rule = behave.ArrangeRule { way, rtl }
+            for _ in 0..25 {
+                let group = [i for i in order if d.next(3) == 0]
+                let any = if order.is_empty() { 0u64 } else { order[d.next(order.len())] }
+                let event: behave.ArrangeEvent = match d.next(9) {
+                    0 => .Press { id: any, at: d.spot(300, 300), fixed: d.next(5) == 0 }
+                    1 | 2 | 3 => .Pull(d.spot(400, 500))
+                    4 => .Take(any)
+                    5 | 6 => .Go(KEYS[d.next(6)])
+                    7 => if d.next(2) == 0 { .Drop } else { .Cancel }
+                    _ => {
+                        let was = order.clone()
+                        order = changed(mut d, order, mut fresh)
+                        s.follow(was, order)
+                        assert same_ids(s.order(order), order)
+                        continue
+                    }
+                }
+                let done = s.hear(event, order, group, rule, { o => sized(o, way) })
+                assert same_ids(s.order(order), order)
+                if s.held is .Some(h) { assert h.to + h.ids.len() <= order.len() || !h.taken }
+                if done is .Move { ids, to } {
+                    let next = behave.arranged(order, ids, to)
+                    assert same_ids(next, order) && next != order
+                    order = next
+                }
+            }
+        }
+    } }
+}
+
+priv fn takes(id: u64, list: u64) -> bool { list != 2 || id % 2 == 0 }
+priv fn flat(lists: [Vec<u64>]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for l in lists { for id in l { out.push(id) } }
+    out
+}
+priv fn place(lists: [Vec<u64>]) -> behave.TransferPlaces {
+    behave.TransferPlaces {
+        lists: [behave.Area { x: i.to_f32() * 110.0, w: 100.0, h: 300.0 } for i in 0..lists.len()]
+        entries: [[behave.Area { x: i.to_f32() * 110.0, y: k.to_f32() * 30.0, w: 100.0, h: 30.0 } for k in 0..lists[i].len()] for i in 0..lists.len()]
+    }
+}
+
+test "no chain of the hand and of some lists loses or repeats an entry" {
+    // Arrange
+    let d = Dice {}
+    // Act and Assert
+    for _ in 0..8000 {
+        let (s, fresh) = (behave.Transfer {}, 100u64)
+        let lists: Vec<Vec<u64>> = [[0, 1, 2], [3], [4, 6], []]
+        for _ in 0..25 {
+            let all = flat(lists)
+            let any = if all.is_empty() { 0u64 } else { all[d.next(all.len())] }
+            let group = [i for i in all if d.next(3) == 0]
+            let event: behave.TransferEvent = match d.next(9) {
+                0 => .Press { id: any, at: d.spot(450, 300), fixed: d.next(5) == 0 }
+                1 | 2 | 3 => .Pull(d.spot(560, 500))
+                4 => .Take(any)
+                5 | 6 => .Go(KEYS[d.next(6)])
+                7 => if d.next(2) == 0 { .Drop } else { .Cancel }
+                _ => {
+                    let was = lists.clone()
+                    if d.next(6) == 0 { let _ = lists.pop() ?? [] } else if !lists.is_empty() {
+                        let k = d.next(lists.len())
+                        lists[k] = changed(mut d, lists[k], mut fresh)
+                    }
+                    s.follow(was, lists) { id, l => takes(id, l) }
+                    assert same_ids(flat(s.lists(lists)), flat(lists))
+                    continue
+                }
+            }
+            let done = s.hear(event, lists, group, d.next(2) == 0, { id, l => takes(id, l) }, { l => place(l) })
+            assert same_ids(flat(s.lists(lists)), flat(lists))
+            if done is .Move { ids, list, to } {
+                let next = behave.transferred(lists, ids, list, to)
+                assert same_ids(flat(next), flat(lists)) && next != lists
+                lists = next
+            }
+        }
+    }
+}
+
+priv fn parent_of(rows: [behave.TreeSortRow], id: u64) -> Option<u64> {
+    for i in 0..rows.len() { if rows[i].id == id { return behave.tree_place(rows, i).0 } }
+    .None
+}
+priv fn good_tree(rows: [behave.TreeSortRow]) -> bool {
+    for i in 0..rows.len() { if rows[i].depth > (if i == 0 { 0 } else { rows[i - 1].depth + 1 }) { return false } }
+    true
+}
+
+priv fn tree(mut d: Dice) -> Vec<behave.TreeSortRow> {
+    let rows: Vec<behave.TreeSortRow> = []
+    // The level of the closed branch, and a large one when none is closed.
+    let shut = 99u64
+    for id in 0..d.next(9) {
+        let depth = if rows.is_empty() { 0 } else { d.next(rows[rows.len() - 1].depth + 2) }
+        if depth <= shut { shut = 99 }
+        rows.push(behave.TreeSortRow { id, depth, shown: shut == 99 })
+        if shut == 99 && d.next(4) == 0 { shut = depth }
+    }
+    rows
+}
+
+/// The application says again which rows show: a branch stays closed after a movement.
+priv fn shown_again(old: [behave.TreeSortRow], now: [behave.TreeSortRow]) -> Vec<behave.TreeSortRow> {
+    let shut: Vec<u64> = [old[i].id for i in 0..old.len() if old[i].shown && i + 1 < old.len() && old[i + 1].depth > old[i].depth && !old[i + 1].shown]
+    let (out, under) = (Vec.new<behave.TreeSortRow>(), 99u64)
+    for r in now {
+        if r.depth <= under { under = 99 }
+        out.push(behave.TreeSortRow { shown: under == 99, ..r })
+        if under == 99 && shut.contains(r.id) { under = r.depth }
+    }
+    out
+}
+
+test "no chain moves an entry of a tree into itself, and the others keep their parent" {
+    // Arrange
+    let d = Dice {}
+    // Act and Assert
+    for _ in 0..12000 {
+        let (s, rows) = (behave.TreeSort {}, tree(mut d))
+        let rule = behave.TreeSortRule { deepest: if d.next(3) == 0 { .Some(d.next(4)) } else { .None }, rtl: d.next(2) == 0 }
+        for _ in 0..25 {
+            let open = [r.id for r in rows if r.shown]
+            let any = if open.is_empty() { 0u64 } else { open[d.next(open.len())] }
+            let event: behave.TreeSortEvent = match d.next(9) {
+                0 => .Press { id: any, at: d.spot(300, 300), fixed: d.next(5) == 0 }
+                1 | 2 | 3 => .Pull(d.spot(500, 500))
+                4 => .Take(any)
+                5 | 6 => .Go(KEYS[d.next(6)])
+                7 => if d.next(2) == 0 { .Drop } else { .Cancel }
+                _ => {
+                    let was = rows.clone()
+                    rows = tree(mut d)
+                    s.follow(was, rows, rule)
+                    assert good_tree(s.rows(rows)) && s.rows(rows).len() == rows.len()
+                    continue
+                }
+            }
+            let done = s.hear(event, rows, rule, { r => {
+                let (y, out) = (0.0f32, Vec.new<behave.Area>())
+                for x in r {
+                    out.push(behave.Area { y, w: 200.0, h: 20.0 })
+                    if x.shown { y += 20.0 }
+                }
+                out
+            } })
+            assert good_tree(s.rows(rows)) && s.rows(rows).len() == rows.len()
+            if done is .Move { id, before, depth, parent, .. } {
+                let next = behave.tree_moved(rows, id, before, depth)
+                assert good_tree(next) && same_ids([r.id for r in next], [r.id for r in rows]) && parent_of(next, id) == parent
+                for r in rows { assert r.id == id || parent_of(next, r.id) == parent_of(rows, r.id) }
+                rows = shown_again(rows, next)
+            }
+        }
+    }
+}
+
+test "no chain takes a range out of its limits or over another one" {
+    // Arrange
+    let d = Dice {}
+    let tracks = [behave.Area { x: 0.0, w: 100.0, h: 240.0 }, behave.Area { x: 100.0, w: 100.0, h: 240.0 }]
+    let changes = 0u64
+    // Act and Assert
+    for _ in 0..12000 {
+        let rule = behave.SpansRule { max: 24.0, step: [1.0f64, 0.5, 3.0][d.next(3)], least: [0.0f64, 2.0][d.next(2)], most: [5.0f64, 24.0][d.next(2)], overlap: d.next(2) == 0, click: [0.0f64, 2.0][d.next(2)], rtl: d.next(2) == 0 }
+        let (s, fresh) = (behave.Spans {}, 10u64)
+        let spans: Vec<behave.Span> = [behave.Span { id: 0, track: 0, start: 0.0, end: 3.0 }, behave.Span { id: 1, track: 0, start: 6.0, end: 9.0 }, behave.Span { id: 2, track: 1, start: 21.0, end: 24.0 }]
+        for _ in 0..25 {
+            let any = if spans.is_empty() { 0u64 } else { spans[d.next(spans.len())].id }
+            let edges: [Option<behave.SpanEdge>; 3] = [.None, .Some(.Start), .Some(.End)]
+            let event: behave.SpansEvent = match d.next(10) {
+                0 | 1 => .Press { id: any, edge: edges[d.next(3)], at: d.spot(300, 360) }
+                2 => .Draw { id: fresh, at: d.spot(300, 360) }
+                3 | 4 | 5 => .Pull(d.spot(300, 360))
+                6 => .Step { id: any, more: d.next(2) == 0, end: d.next(2) == 0 }
+                7 => .Track { id: any, next: d.next(2) == 0 }
+                8 => if d.next(4) == 0 { .Cancel } else { .Drop }
+                _ => {
+                    if d.next(3) == 0 && !spans.is_empty() { let _ = spans.pop() ?? spans[0] }
+                    s.follow(spans, rule)
+                    continue
+                }
+            }
+            let done = s.hear(event, spans, tracks, rule)
+            if done is .Set { span, act } {
+                changes += 1
+                assert span.start >= 0.0 && span.end <= 24.0 && span.track < 2
+                assert act is .Move || (span.end - span.start >= std.num.max(rule.least, 0.5) && (span.end - span.start <= std.num.max(rule.most, 3.0) + 0.001))
+                assert rule.overlap || behave.is_span_free(spans, span)
+                if act is .Draw { fresh += 1 }
+                spans = [x for x in spans if x.id != span.id]
+                spans.push(span)
+            }
+        }
+    }
+    assert changes > 1000
+}
+
+test "a box always has a size, also with a minimum larger than its space" {
+    // Arrange
+    let d = Dice {}
+    let all: [behave.ResizeHandle; 9] = [.N, .E, .S, .W, .Ne, .Nw, .Se, .Sw, .Body]
+    let changes = 0u64
+    // Act and Assert
+    for _ in 0..60000 {
+        let bounds: Option<behave.Area> = if d.next(2) == 0 { .Some(behave.Area { w: 100.0, h: 80.0 }) } else { .None }
+        let rules = behave.ResizeRules { min_w: [1.0f32, 40.0, 300.0][d.next(3)], min_h: [1.0f32, 40.0, 300.0][d.next(3)], bounds, ratio: [0.0f32, 1.5][d.next(2)], step: [1.0f32, 7.0][d.next(2)], scale: [1.0f32, 0.02, 40.0][d.next(3)] }
+        let from = behave.Area { x: d.next(50).to_f32(), y: d.next(30).to_f32(), w: 1.0 + d.next(50).to_f32(), h: 1.0 + d.next(50).to_f32() }
+        let s = behave.Resize {}
+        if d.next(5) == 0 { let _ = s.hear(.Draw { key: 1, at: behave.Spot {}, from: behave.Spot { x: from.x, y: from.y } }, rules) } else { let _ = s.hear(.Press { key: 1, handle: all[d.next(9)], at: behave.Spot {}, from }, rules) }
+        for _ in 0..3 { let _ = s.hear(.Pull { at: d.spot(900, 900), keep: d.next(2) == 0, free: false }, rules) }
+        if s.hear(.Drop, rules) is .Set { area, .. } {
+            changes += 1
+            assert std.f32.is_finite(area.x) && std.f32.is_finite(area.y) && area.w > 0.0 && area.h > 0.0 && std.f32.is_finite(area.w) && std.f32.is_finite(area.h)
+            if bounds is .Some(b) && rules.min_w <= 40.0 && rules.min_h <= 40.0 && rules.ratio == 0.0 && from.w <= 50.0 { assert area.x >= -0.01 || area.w <= 40.01 }
+        }
+    }
+    assert changes > 1000
+}
+
+test "the place below the pointer stays at an extreme zoom" {
+    // Arrange
+    let rule = behave.CanvasRule { min: 0.001, max: 1000.0 }
+    let (s, v, size) = (behave.Canvas {}, behave.CanvasView {}, behave.Spot { x: 800.0, y: 600.0 })
+    // Act and Assert
+    for by in [2.0f32, 0.5] { for _ in 0..60 {
+        let p = behave.Spot { x: 700.0, y: 50.0 }
+        let was = v.to_canvas(p)
+        if s.hear(.Zoom { by, at: .Some(p) }, v, size, rule) is .Set(next) {
+            assert next.to_canvas(p).minus(was).far() * next.zoom < 1.0
+            v = next
+        }
+        assert v.zoom >= 0.001 && v.zoom <= 1000.0
+    } }
+    assert v.zoom == 0.001
+}
+
+test "a fit of an empty area in a window with no free space has a zoom of its limits" {
+    // Arrange
+    let size = behave.Spot { x: 800.0, y: 600.0 }
+    // Act
+    let fit = behave.canvas_fit(behave.Area {}, size, ui.Insets.all(400.0), 1.0, behave.CanvasRule {})
+    // Assert
+    assert std.f32.is_finite(fit.x) && fit.zoom >= 0.1
+}
+
+test "a pane with a minimum larger than its maximum stays at its minimum" {
+    // Arrange
+    let range = behave.SplitRange { min: 300.0, max: 120.0, start: 200.0 }
+    let s = behave.Split { size: 200.0 }
+    // Act and Assert
+    for at in [50.0f32, 900.0, 10.0] {
+        let _ = s.hear(.Grab(100.0), range)
+        let _ = s.hear(.Pull(at), range)
+        let _ = s.hear(.Drop, range)
+        assert s.shown(range) == 300.0 && s.held is .None
+    }
+}
+
+test "no chain opens a side of a row without actions, or uses an action that is not there" {
+    // Arrange
+    let d = Dice {}
+    // Act and Assert
+    for _ in 0..20000 {
+        let s = behave.Swipe {}
+        let row = behave.SwipeRow { w: 200.0, start_w: [0.0f32, 60.0][d.next(2)], end_w: [0.0f32, 90.0][d.next(2)], start_count: 1, end_count: 2, full: [0.0f32, 0.6][d.next(2)], rtl: d.next(2) == 0 }
+        for t in 0..20u64 {
+            let which = d.next(2)
+            let event: behave.SwipeEvent = match d.next(8) { 0 => .Press { row: which, at: d.spot(300, 60) }, 1 | 2 | 3 => .Pull(d.spot(400, 60)), 4 => .Drop, 5 => .Go { row: which, right: d.next(2) == 0 }, 6 => .Use(which), _ => if d.next(2) == 0 { .Cancel } else { .Close } }
+            if s.hear(event, row, t * 16) is .Act { side, action, .. } { assert action < (if side is .Start { row.start_count } else { row.end_count }) }
+            assert std.f32.is_finite(s.offset(which, row))
+            if s.open is .Some(o) { assert row.width(o.side) > 0.0 }
+        }
+    }
+}

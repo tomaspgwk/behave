@@ -1,0 +1,467 @@
+/// An application of another namespace: one window with many parts of `behave` together, made only
+/// with their public functions. Its tests are in the other `desk` files.
+namespace desk
+
+const VIEW: behave.Area = behave.Area { w: 900.0, h: 700.0 }
+const TODAY: behave.Date = behave.Date { year: 2026, month: 10, day: 10 }
+
+struct Desk {
+    /// How far the page is from its top.
+    scroll: f32 = 0.0
+    /// A narrow window does not have the buttons of the number.
+    narrow: bool = false
+    layers: behave.Layers = behave.Layers {}
+    now: u64 = 1000
+    items: Vec<behave.MenuItem>
+    menu: behave.Menu = behave.Menu {}
+    used: Vec<u64> = []
+    fruits: behave.ListSource
+    fruit: behave.Select = behave.Select {}
+    fruit_value: Vec<u64> = []
+    cities: behave.ListSource
+    city: behave.Combobox = behave.Combobox {}
+    city_value: Vec<u64> = []
+    ask: behave.Dialog = behave.Dialog {}
+    sizes: behave.ListSource
+    size: behave.Select = behave.Select {}
+    size_value: Vec<u64> = []
+    day: behave.DatePicker
+    day_value: behave.CalendarValue = .One(.None)
+    tabs: behave.Tabs = behave.Tabs {}
+    tab: Option<u64> = .Some(0)
+    slider: behave.Slider = behave.Slider {}
+    volume: Vec<f64> = [50.0]
+    number: behave.NumberInput
+    amount: Option<f64> = .Some(5.0)
+    toasts: behave.Toasts = behave.Toasts {}
+    accordion: behave.Accordion = behave.Accordion {}
+    open: Vec<u64> = []
+    tip: behave.Floating = behave.Floating {}
+    rows: behave.Arrange = behave.Arrange {}
+    order: Vec<u64> = [0, 1, 2, 3, 4]
+    active: u64 = 0
+    /// The steps of a flow, and the lines between them.
+    steps: Vec<u64> = [0, 1, 2]
+    line: behave.Connect = behave.Connect {}
+    links: Vec<(u64, u64)> = []
+    page: u64 = 0
+}
+
+enum DeskMsg {
+    Menu { event: behave.MenuEvent }
+    Fruit { event: behave.SelectEvent }
+    City { event: behave.ComboboxEvent }
+    Ask { event: behave.DialogEvent }
+    OpenAsk
+    Size { event: behave.SelectEvent }
+    Day { event: behave.DatePickerEvent }
+    Tab { event: behave.RovingEvent }
+    Volume { event: behave.SliderEvent }
+    Number { event: behave.NumberInputEvent }
+    Toast { event: behave.ToastEvent }
+    Notify
+    Panel { event: behave.AccordionEvent }
+    Tip { event: behave.PopupEvent }
+    Rows { event: behave.ArrangeEvent }
+    Active { up: bool }
+    Layers { event: behave.LayersEvent }
+    Port { event: behave.ConnectEvent }
+    /// Another person took a step away.
+    Step { gone: u64 }
+    /// A new city came from the server.
+    Learn { city: str }
+    Scroll { to: f32 }
+    /// The width of the window changed.
+    Narrow { on: bool }
+    Page
+}
+
+fn new_desk() -> Desk {
+    let d = Desk {
+        items: [item("New", .None, .Action), item("Share", .None, .Sub), item("Quit", .None, .Action), item("Mail", .Some(1), .Action), item("Link", .Some(1), .Action)]
+        fruits: behave.list_source(["Apple", "Banana", "Cherry"])
+        cities: behave.list_source(["Cordoba", "Mendoza", "Rosario", "Salta"])
+        sizes: behave.list_source(["Small", "Medium", "Large"])
+        day: behave.DatePicker.of(.One(.None), behave.DatePickerRules {}, TODAY)
+        number: behave.NumberInput.of(.Some(5.0), number_rules())
+    }
+    d.cities.fold()
+    d.accordion.fit([], 2, behave.AccordionRule {}, 0)
+    d
+}
+
+fn item(text: str, parent: Option<u64>, kind: behave.MenuKind) -> behave.MenuItem { behave.MenuItem { entry: behave.Entry { text: text.clone() }, parent, kind } }
+
+fn number_rules() -> behave.NumberInputRules { behave.NumberInputRules { range: behave.NumberRange { min: 0.0, max: 100.0 } } }
+fn ask_rules() -> behave.DialogRules { behave.dialog_rules("ask", 300.0, 200.0, VIEW) }
+fn tip_rules() -> behave.FloatingRules { behave.tooltip_rules("tip", 100.0, 20.0, VIEW) }
+const TOASTS: behave.ToastRules = behave.ToastRules {}
+const LINE: f32 = 20.0
+const TABS: [str; 3] = ["One", "Two", "Three"]
+const HEADS: [str; 2] = ["Account", "Billing"]
+const FILE: behave.Area = behave.Area { x: 10.0, y: 10.0, w: 80.0, h: 30.0 }
+const FRUIT: behave.Area = behave.Area { x: 100.0, y: 10.0, w: 100.0, h: 30.0 }
+const CITY: behave.Area = behave.Area { x: 210.0, y: 10.0, w: 150.0, h: 30.0 }
+const EDIT: behave.Area = behave.Area { x: 370.0, y: 10.0, w: 80.0, h: 30.0 }
+
+/// The ports of the steps, in the points of their surface.
+fn port_areas(steps: [u64]) -> Vec<behave.Area> { [behave.Area { x: i.to_f32() * 100.0, w: 20.0, h: 20.0 } for i in 0..steps.len()] }
+fn place_in(ids: [u64], id: u64) -> Option<u64> {
+    for i in 0..ids.len() { if ids[i] == id { return .Some(i) } }
+    .None
+}
+fn joins(a: u64, b: u64) -> bool { a != b }
+
+fn row_areas(order: [u64]) -> Vec<behave.Area> { [behave.Area { y: i.to_f32() * 30.0, w: 200.0, h: 30.0 } for i in 0..order.len()] }
+
+fn line_of(shown: [u64], y: f32) -> Option<u64> {
+    if y < 0.0 { return .None }
+    let i = (y / LINE).to_u64()
+    if i < shown.len() { .Some(shown[i]) } else { .None }
+}
+
+/// The place of a list below its control.
+fn below(control: behave.Area, lines: u64) -> behave.Area { behave.place_beside(control, 120.0, lines.to_f32() * LINE, VIEW, behave.PlaceWant {}, false).area }
+
+/// Where a thing of the page is in the window.
+fn Desk.at(d: Desk, a: behave.Area) -> behave.Area { a.moved(behave.Spot { y: -d.scroll }) }
+
+/// The places of the open levels of the menu.
+fn Desk.panels(d: Desk) -> Vec<behave.Area> {
+    let out: Vec<behave.Area> = []
+    if !d.menu.popup.open { return out }
+    for l in 0..d.menu.path.len() {
+        let n = behave.menu_level(d.items, d.menu.path[l].of).len()
+        if l == 0 {
+            out.push(below(d.menu.popup.control, n))
+            continue
+        }
+        let up = behave.menu_level(d.items, d.menu.path[l - 1].of)
+        let at = 0u64
+        for i in 0..up.len() { if d.menu.path[l].of == .Some(up[i]) { at = i } }
+        let line = behave.Area { x: out[l - 1].x, y: out[l - 1].y + at.to_f32() * LINE, w: 120.0, h: LINE }
+        out.push(behave.place_beside(line, 120.0, n.to_f32() * LINE, VIEW, behave.menu_beside(0.0), false).area)
+    }
+    out
+}
+
+fn Desk.menu_item(d: Desk, level: u64, y: f32) -> Option<u64> { line_of(behave.menu_level(d.items, d.menu.path[level].of), y) }
+
+fn Desk.day_area(d: Desk) -> behave.Area { behave.place_beside(d.day.popup.control, 140.0, 120.0, VIEW, behave.PlaceWant {}, false).area }
+
+fn draw_lines(mut v: ui.View<DeskMsg>, entries: [behave.Entry], shown: [u64]) { for i in shown { v.row_ix(i, ui.Box { h: .Fixed(LINE) }) { mut v => v.label(entries[i].text) } } }
+
+impl ui.App<DeskMsg> for Desk {
+    fn draw(d: Self, mut v: ui.View<DeskMsg>) {
+        let none = ui.StyleId.none()
+        v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.rect("page", ui.Box { w: .Fill, h: .Fill })
+            behave.on_page_press(mut v, d.layers) { e => .Layers(e) }
+
+            behave.float_at(mut v, "file", d.at(FILE)) { mut v =>
+                v.stack("around", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    v.rect("button", ui.Box { w: .Fill, h: .Fill })
+                    behave.on_menu_button(mut v, d.menu, "file", behave.MenuRule {}, false, d.panels(), { l, _, y => d.menu_item(l, y) }) { move e => .Menu(e) }
+                    v.describe_label("File")
+                }
+                behave.on_tooltip(mut v, d.tip, "file", tip_rules(), "New, share and quit", false) { move e => .Tip(e) }
+            }
+            let fruits = d.fruit.shown(d.fruits, behave.SelectRule {})
+            let fruit_list = below(d.fruit.popup.control, fruits.len())
+            behave.float_at(mut v, "fruit", d.at(FRUIT)) { mut v =>
+                v.rect("button", ui.Box { w: .Fill, h: .Fill })
+                behave.on_select(mut v, d.fruit, behave.SelectRule {}, fruit_list, { _, y => line_of(fruits, y) }) { move e => .Fruit(e) }
+                v.describe_label("Fruit")
+            }
+            let cities = d.city.shown(d.cities, d.city_value, behave.ComboboxRule {})
+            behave.float_at(mut v, "city", d.at(CITY)) { mut v =>
+                let text = d.city.text(d.cities, d.city_value, behave.ComboboxRule {})
+                v.field("field", "City", text, ui.FieldSpec { h: .Fixed(30.0) }) { move t => .City(.Write(move t)) }
+                behave.on_combobox_field(mut v, d.city, d.city_value, text.is_empty(), behave.ComboboxRule {}) { move e => .City(e) }
+            }
+            behave.float_at(mut v, "edit", d.at(EDIT)) { mut v =>
+                v.button_box("button", "Edit", .Fill, .Fill, none, .OpenAsk)
+                behave.on_tooltip(mut v, d.tip, "ask", tip_rules(), "Edit the record", true) { move e => .Tip(e) }
+            }
+            behave.float_at(mut v, "notify", d.at(behave.Area { x: 460.0, y: 10.0, w: 80.0, h: 30.0 })) { mut v => v.button_box("button", "Notify", .Fill, .Fill, none, .Notify) }
+
+            let tabs = behave.entries_of(TABS)
+            behave.float_at(mut v, "tabs", d.at(behave.Area { x: 10.0, y: 60.0, w: 300.0, h: 30.0 })) { mut v =>
+                v.rect("line", ui.Box { w: .Fill, h: .Fill })
+                behave.on_tabs(mut v, d.tabs, tabs, d.tab, behave.TabsRule {}, { x, _ => if x < 0.0 || x >= 300.0 { .None } else { .Some((x / 100.0).to_u64()) } }) { e => .Tab(e) }
+                v.describe_label("Tabs")
+            }
+            behave.float_at(mut v, "slider", d.at(behave.Area { x: 10.0, y: 100.0, w: 220.0, h: 20.0 })) { mut v =>
+                v.rect("line", ui.Box { w: .Fill, h: .Fill })
+                behave.on_slider(mut v, d.slider, d.volume, behave.SliderRule {}, 10.0, 20.0, "Volume", "") { e => .Volume(e) }
+            }
+            behave.float_at(mut v, "number", d.at(behave.Area { x: 10.0, y: 140.0, w: 100.0, h: 30.0 })) { mut v => behave.number_field(mut v, "field", "Amount", d.number, d.amount, number_rules(), ui.FieldSpec { h: .Fixed(30.0) }) { move e => .Number(e) } }
+            if !d.narrow { behave.float_at(mut v, "more", d.at(behave.Area { x: 115.0, y: 140.0, w: 30.0, h: 30.0 })) { mut v =>
+                v.rect("button", ui.Box { w: .Fill, h: .Fill })
+                behave.on_number_button(mut v, d.number, true, d.amount, number_rules(), false, "More") { move e => .Number(e) }
+            } }
+            let heads = behave.entries_of(HEADS)
+            behave.float_at(mut v, "panels", d.at(behave.Area { x: 10.0, y: 190.0, w: 200.0, h: 160.0 })) { mut v =>
+                for i in 0..2u64 {
+                    v.col_ix(i, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                        v.rect("head", ui.Box { w: .Fill, h: .Fixed(30.0) })
+                        behave.on_accordion(mut v, i, d.open, heads, behave.AccordionRule {}) { e => .Panel(e) }
+                        behave.collapsible_panel(mut v, "panel", d.accordion.panels[i], 40.0, ui.Style {}, d.now) { mut v => v.button_box("inside", "Inside", .Fixed(60.0), .Fixed(20.0), none, .Page) }
+                    }
+                }
+            }
+            let order = d.rows.order(d.order)
+            behave.float_at(mut v, "rows", d.at(behave.Area { x: 400.0, y: 100.0, w: 200.0, h: 150.0 })) { mut v =>
+                v.col("list", ui.Box { w: .Fill, h: .Fill }) { mut v => for id in order { v.row_ix(id, ui.Box { h: .Fixed(30.0) }) { mut v => v.label("Row $id") } } }
+                behave.on_arrange(mut v, d.rows, order, row_areas(order), .Some(d.active), { _ => true }, "Rows", "", { e => .Rows(e) }) { move e =>
+                    match e.kind { .Key { key: .Up, .. } => .Send(.Active(true)), .Key { key: .Down, .. } => .Send(.Active(false)), _ => .Pass }
+                }
+            }
+
+            let ports = port_areas(d.steps)
+            behave.float_at(mut v, "flow", d.at(behave.Area { x: 10.0, y: 400.0, w: 300.0, h: 20.0 })) { mut v =>
+                for i in 0..ports.len() { behave.float_at(mut v, "step${d.steps[i]}", ports[i]) { mut v =>
+                    v.rect("port", ui.Box { w: .Fill, h: .Fill })
+                    behave.on_port(mut v, d.line, i, ports[i], "Step ${d.steps[i]}", "") { e => .Port(e) }
+                } }
+            }
+
+            // The windows, in the order in which they open
+            if d.fruit.popup.open {
+                behave.on_layer(mut v, "fruits", d.layers, "fruits", ui.Style {}, { e => .Layers(e) }) { mut v =>
+                    behave.float_at(mut v, "place", fruit_list) { mut v =>
+                        v.col("list", ui.Box { w: .Fill, h: .Fill }) { mut v => draw_lines(mut v, d.fruits.entries, fruits) }
+                        behave.on_select_list(mut v, d.fruit, behave.SelectRule {}, { _, y => line_of(fruits, y) }) { move e => .Fruit(e) }
+                    }
+                }
+            }
+            if d.city.popup.open {
+                behave.on_layer(mut v, "cities", d.layers, "cities", ui.Style {}, { e => .Layers(e) }) { mut v =>
+                    behave.float_at(mut v, "place", below(d.city.popup.control, cities.len())) { mut v =>
+                        v.col("list", ui.Box { w: .Fill, h: .Fill }) { mut v => draw_lines(mut v, d.cities.entries, cities) }
+                        behave.on_combobox_list(mut v, d.city, behave.ComboboxRule {}, { _, y => line_of(cities, y) }) { move e => .City(e) }
+                    }
+                }
+            }
+            behave.float_window(mut v, d.tip, tip_rules(), d.layers, "", ui.Style {}, ui.Style {}, { move e => .Tip(e) }, { e => .Layers(e) }) { mut v => v.label(if d.tip.popup.from == "file" { "New, share and quit" } else { "Edit the record" }) }
+            let sizes = d.size.shown(d.sizes, behave.SelectRule {})
+            let size_list = below(d.size.popup.control, sizes.len())
+            behave.float_window(mut v, d.ask.window, ask_rules().window, d.layers, "Edit", ui.Style {}, ui.Style {}, { move e => .Ask(.Window(e)) }, { e => .Layers(e) }) { mut v =>
+                v.rect("page", ui.Box { w: .Fill, h: .Fill })
+                behave.on_page_press(mut v, d.layers) { e => .Layers(e) }
+                behave.float_at(mut v, "size", behave.Area { x: 10.0, y: 10.0, w: 100.0, h: 30.0 }) { mut v =>
+                    v.rect("button", ui.Box { w: .Fill, h: .Fill })
+                    behave.on_select(mut v, d.size, behave.SelectRule {}, size_list, { _, y => line_of(sizes, y) }) { move e => .Size(e) }
+                    v.describe_label("Size")
+                }
+                behave.float_at(mut v, "day", behave.Area { x: 10.0, y: 50.0, w: 120.0, h: 30.0 }) { mut v => behave.date_picker_field(mut v, "field", "Day", d.day, false, d.day_value, behave.DatePickerRules {}, behave.ENGLISH_US, ui.FieldSpec { h: .Fixed(30.0) }) { move e => .Day(e) } }
+                behave.float_at(mut v, "days", behave.Area { x: 140.0, y: 50.0, w: 30.0, h: 30.0 }) { mut v =>
+                    v.rect("button", ui.Box { w: .Fill, h: .Fill })
+                    behave.on_popup(mut v, d.day.popup, "button", behave.PopupKind.Popover.rules(), d.day_area()) { move e => .Day(.Popup(e)) }
+                    v.describe_label("Open the calendar")
+                }
+                behave.float_at(mut v, "ok", behave.Area { x: 10.0, y: 150.0, w: 80.0, h: 30.0 }) { mut v =>
+                    v.rect("button", ui.Box { w: .Fill, h: .Fill })
+                    behave.on_dialog_button(mut v, d.ask, "ok", "Ok", false) { move e => .Ask(e) }
+                }
+            }
+            if d.size.popup.open {
+                behave.on_layer(mut v, "sizes", d.layers, "sizes", ui.Style {}, { e => .Layers(e) }) { mut v =>
+                    behave.float_at(mut v, "place", size_list) { mut v =>
+                        v.col("list", ui.Box { w: .Fill, h: .Fill }) { mut v => draw_lines(mut v, d.sizes.entries, sizes) }
+                        behave.on_select_list(mut v, d.size, behave.SelectRule {}, { _, y => line_of(sizes, y) }) { move e => .Size(e) }
+                    }
+                }
+            }
+            if d.day.popup.open {
+                behave.on_layer(mut v, "calendar", d.layers, "calendar", ui.Style {}, { e => .Layers(e) }) { mut v =>
+                    behave.float_at(mut v, "place", d.day_area()) { mut v =>
+                        v.rect("days", ui.Box { w: .Fill, h: .Fill })
+                        behave.on_calendar(mut v, d.day.calendar, d.day_value, behave.CalendarRules {}, TODAY, [behave.Area { w: 140.0, h: 120.0 }], "October 2026", "") { e => .Day(.Calendar(e)) }
+                    }
+                }
+            }
+            if d.menu.popup.open {
+                let panels = d.panels()
+                v.stack("menu", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true }) }) { mut v => for l in 0..panels.len() { behave.float_at(mut v, "level$l", panels[l]) { mut v => for i in behave.menu_level(d.items, d.menu.path[l].of) {
+                    v.rect("item$i", ui.Box { w: .Fill, h: .Fixed(LINE) })
+                    behave.describe_menu_item(mut v, d.items[i], false, "")
+                } } } }
+                behave.on_menu(mut v, d.menu, [behave.MenuButton { from: "file", area: d.menu.popup.control }], behave.MenuRule {}, panels, { l, _, y => d.menu_item(l, y) }) { move e => .Menu(e) }
+            }
+            if !d.toasts.items.is_empty() { v.stack("toasts", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
+                let places = d.toasts.places(TOASTS, 10.0, 8.0)
+                for k in 0..places.len() {
+                    let p = places[places.len() - 1 - k].clone()
+                    behave.toast_view(mut v, d.toasts, p.id, behave.Area { x: 600.0, y: 690.0 - p.at - 50.0, w: 290.0, h: 50.0 }, ui.Style {}, { move e => .Toast(e) }) { mut v => v.button_box("close", "Close", .Fixed(60.0), .Fixed(20.0), none, .Toast(.Close { id: p.id.clone(), why: .Button })) }
+                }
+            } }
+        }
+    }
+
+    fn on(mut d: Self, m: DeskMsg, mut cmds: ui.Cmds<DeskMsg>) {
+        match m {
+            .Page => d.page += 1
+            .Menu(event) => match d.menu.hear(event, d.items, behave.MenuRule {}, d.now) {
+                .Opened => {
+                    let _ = d.tip.hear(.Press("file"), tip_rules(), mut d.layers, d.now)
+                    cmds.focus(ui.key("root").child("menu"))
+                }
+                .Used { at, closed } => {
+                    d.used.push(at)
+                    if closed { cmds.focus(file_button()) }
+                }
+                .Closed { focus: true, .. } => cmds.focus(file_button())
+                _ => {}
+            }
+            .Fruit(event) => {
+                let done = d.fruit.hear(event, d.fruits, d.fruit_value, behave.SelectRule {}, d.now)
+                if done.value is .Some(value) { d.fruit_value = value.clone() }
+                d.list_window(done.popup, .List, "fruits", "", below(d.fruit.popup.control, 3), d.fruit.popup.control)
+                if done.popup is .Opened(_) { cmds.focus(spot("fruits", "place").child("at").child("list")) }
+                if done.focus { cmds.focus(spot("fruit", "button")) }
+            }
+            .City(event) => {
+                let done = d.city.hear(event, d.cities, d.city_value, behave.ComboboxRule {}, d.now)
+                if done.value is .Some(value) { d.city_value = value.clone() }
+                d.list_window(done.popup, .FieldList, "cities", "", below(d.city.popup.control, 4), d.city.popup.control)
+                if done.focus is .Field { cmds.focus(spot("city", "field")) }
+            }
+            .OpenAsk => {
+                let _ = d.tip.hear(.Press("ask"), tip_rules(), mut d.layers, d.now)
+                d.ask_does(.Window(.Open { from: "ask", area: d.tip.popup.control }), mut cmds)
+            }
+            .Ask(event) => d.ask_does(event, mut cmds)
+            .Size(event) => {
+                let done = d.size.hear(event, d.sizes, d.size_value, behave.SelectRule {}, d.now)
+                if done.value is .Some(value) { d.size_value = value.clone() }
+                d.list_window(done.popup, .List, "sizes", "ask", below(d.size.popup.control, 3), d.size.popup.control)
+                if done.popup is .Opened(_) { cmds.focus(spot("sizes", "place").child("at").child("list")) }
+                if done.focus { cmds.focus(in_ask("size", "button")) }
+            }
+            .Day(event) => {
+                let done = d.day.hear(event, d.day_value, behave.DatePickerRules {}, behave.ENGLISH_US, TODAY, d.now)
+                if done.value is .Some(value) { d.day_value = value.clone() }
+                match done.popup {
+                    .Opened(_) => {
+                        d.layers.push(behave.Layer { area: d.day_area(), control: d.day.popup.control, ..behave.PopupKind.Popover.layer("calendar", "ask") })
+                        cmds.focus(spot("calendar", "place").child("at").child("days"))
+                    }
+                    .Closed { focus, .. } => {
+                        let _ = d.layers.close("calendar", false)
+                        d.layers.gone("calendar")
+                        if focus { cmds.focus(if d.day.popup.from == "field" { in_ask("day", "field") } else { in_ask("days", "button") }) }
+                    }
+                    _ => {}
+                }
+            }
+            .Tab(event) => if d.tabs.hear(event, behave.entries_of(TABS), d.tab, behave.TabsRule {}) is .Value(at) { d.tab = .Some(at) }
+            .Volume(event) => match d.slider.hear(event, d.volume, behave.SliderRule {}) {
+                .Set(values) | .Keep(values) => d.volume = values.clone()
+                _ => {}
+            }
+            .Number(event) => {
+                let done = d.number.hear(event, d.amount, number_rules(), behave.RepeatRules {}, d.now)
+                if done.changed { d.amount = done.value }
+                if done.focus { cmds.focus(spot("number", "field")) }
+            }
+            .Notify => { let _ = d.toasts.hear(.Show(behave.Toast { title: "Saved" }), TOASTS, d.now) }
+            .Toast(event) => { let _ = d.toasts.hear(event, TOASTS, d.now) }
+            .Panel(event) => if d.accordion.hear(event, d.open, behave.entries_of(HEADS), behave.AccordionRule {}, d.now) is .Value(open) {
+                d.open = open.clone()
+                d.accordion.fit(d.open, 2, behave.AccordionRule {}, d.now)
+            }
+            .Tip(event) => { let _ = d.tip.hear(event, tip_rules(), mut d.layers, d.now) }
+            .Rows(event) => {
+                if event is .Press { id, .. } { d.active = id }
+                if d.rows.hear(event, d.order.clone(), [], behave.ArrangeRule {}, row_areas) is .Move { ids, to } { d.order = behave.arranged(d.order, ids, to) }
+            }
+            .Active(up) => {
+                let at = 0u64
+                for i in 0..d.order.len() { if d.order[i] == d.active { at = i } }
+                d.active = d.order[if up { at.saturating_sub(1) } else { std.num.min(at + 1, d.order.len() - 1) }]
+            }
+            .Port(event) => if d.line.hear(event, port_areas(d.steps), joins) is .Connect { from, to } { d.links.push((d.steps[from], d.steps[to])) }
+            .Step(gone) => {
+                let was = d.steps.clone()
+                d.steps = [id for id in was if id != gone]
+                d.links = [l for l in d.links if l.0 != gone && l.1 != gone]
+                let now = d.steps.clone()
+                d.line.follow(port_areas(now)) { i => place_in(now, was[i]) }
+            }
+            .Learn(city) => {
+                d.cities.entries.push(behave.Entry { text: city.clone() })
+                d.cities.fold()
+                ui.App.on(mut d, .City(.Refresh), mut cmds)
+            }
+            .Scroll(to) => {
+                d.scroll = to
+                let (tip, field) = (if d.tip.popup.from == "file" { d.at(FILE) } else { d.at(EDIT) }, d.at(CITY))
+                let _ = d.tip.follow(tip_rules(), mut d.layers, d.now, .Some(tip))
+                d.city.popup.follow(field)
+                if d.city.popup.open {
+                    d.layers.put("cities", below(field, 4), field)
+                    if !behave.in_view(field, VIEW) { ui.App.on(mut d, .City(.Close(.AnchorGone)), mut cmds) }
+                }
+                let button = d.at(FRUIT)
+                d.fruit.popup.follow(button)
+            }
+            .Narrow(on) => {
+                d.narrow = on
+                if on && d.number.button.press is .Some(_) { ui.App.on(mut d, .Number(.Button { up: d.number.up, event: .Cancel, large: false }), mut cmds) }
+            }
+            .Layers(event) => for id in d.layers.hear(event).close {
+                let why = event.why()
+                match id {
+                    "fruits" => ui.App.on(mut d, .Fruit(.Close(why)), mut cmds)
+                    "cities" => ui.App.on(mut d, .City(.Close(why)), mut cmds)
+                    "sizes" => ui.App.on(mut d, .Size(.Close(why)), mut cmds)
+                    "calendar" => ui.App.on(mut d, .Day(.Popup(.Close(why))), mut cmds)
+                    "tip" => ui.App.on(mut d, .Tip(.Close(why)), mut cmds)
+                    "ask" => ui.App.on(mut d, .Ask(.Window(.Close(why))), mut cmds)
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+fn file_button() -> ui.Id { ui.key("root").child("file").child("at").child("around").child("button") }
+fn port(step: u64) -> ui.Id { spot("flow", "step$step").child("at").child("port") }
+fn spot(key: str, leaf: str) -> ui.Id { if leaf == "place" { ui.key("root").child(key).child(leaf) } else { ui.key("root").child(key).child("at").child(leaf) } }
+fn in_ask(key: str, leaf: str) -> ui.Id { ui.key("root").child("ask").child("place").child("at").child("panel").child(key).child("at").child(leaf) }
+
+/// Puts the list of a select or of a combobox in the layers, or takes it out.
+fn Desk.list_window(mut d: Desk, done: behave.PopupDone, kind: behave.PopupKind, id: str, parent: str, area: behave.Area, control: behave.Area) {
+    match done {
+        .Opened(_) => d.layers.push(behave.Layer { area, control, ..kind.layer(id, parent) })
+        .Closed { .. } => {
+            let _ = d.layers.close(id, false)
+            d.layers.gone(id)
+        }
+        _ => {}
+    }
+}
+
+fn Desk.ask_does(mut d: Desk, event: behave.DialogEvent, mut cmds: ui.Cmds<DeskMsg>) {
+    match d.ask.hear(event, ask_rules(), mut d.layers, d.now) {
+        .Opened { focus: true } => cmds.focus(in_ask("size", "button"))
+        .Closed { focus: true, .. } => cmds.focus(spot("edit", "button"))
+        _ => {}
+    }
+}
+
+/// The clock of the application: each part whose time came gets its `Tick`.
+fn Desk.pass(mut d: Desk, ms: u64) {
+    d.now += ms
+    let cmds = ui.Cmds.new<DeskMsg>()
+    if d.is_due(d.menu.wakes_at()) { ui.App.on(mut d, .Menu(.Tick), mut cmds) }
+    if d.is_due(d.tip.wakes_at()) { ui.App.on(mut d, .Tip(.Tick), mut cmds) }
+    if d.is_due(d.ask.wakes_at()) { ui.App.on(mut d, .Ask(.Window(.Tick)), mut cmds) }
+    if d.is_due(d.number.wakes_at()) { ui.App.on(mut d, .Number(.Tick), mut cmds) }
+    if d.is_due(d.toasts.wakes_at()) { ui.App.on(mut d, .Toast(.Tick), mut cmds) }
+    if d.is_due(d.city.wakes_at()) { ui.App.on(mut d, .City(.Tick), mut cmds) }
+    if d.is_due(d.day.popup.wakes_at()) { ui.App.on(mut d, .Day(.Popup(.Tick)), mut cmds) }
+}
+
+fn Desk.is_due(d: Desk, at: Option<u64>) -> bool { at is .Some(ms) && d.now >= ms }

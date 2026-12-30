@@ -1,0 +1,78 @@
+/// What stays when a thing goes away while the pointer is on it: `ui` does not send `Leave` to it.
+namespace desk
+
+/// How the amount changes after the hand leaves the button of the number.
+priv fn Stage.goes_on(mut t: Stage) -> bool {
+    let left = t.d.amount
+    for _ in 0..20 { t.wait(100) }
+    t.d.amount != left
+}
+
+test "a toast goes away alone after the click that closed the one before it" {
+    // Arrange
+    let t = stage()
+    t.click(500.0, 20.0)
+    t.wait(300)
+    t.click(620.0, 650.0)
+    t.wait(300)
+    t.pull(300.0, 300.0)
+    // Act
+    t.click(500.0, 20.0)
+    let shown = t.d.toasts.items.len()
+    for _ in 0..6 { t.wait(1000) }
+    // Assert
+    assert shown == 1 && t.d.toasts.items.is_empty()
+}
+
+test "a number stops when its button goes away below the hand" {
+    // Arrange
+    let t = stage()
+    t.down(130.0, 155.0)
+    t.wait(500)
+    // Act
+    t.tell(.Narrow(true))
+    t.pull(700.0, 500.0)
+    t.up(700.0, 500.0)
+    // Assert
+    assert !t.goes_on()
+}
+
+test "a number stops when a dialog opens above its button" {
+    // Arrange
+    let t = stage()
+    t.down(130.0, 155.0)
+    t.wait(500)
+    // Act
+    t.tell(.OpenAsk)
+    t.up(130.0, 155.0)
+    // Assert
+    assert !t.goes_on()
+}
+
+test "a line ends when its first step goes away below the hand" {
+    // Arrange
+    let t = stage()
+    t.down(20.0, 410.0)
+    t.pull(80.0, 410.0)
+    let held = t.d.line.held is .Some(_)
+    // Act
+    t.tell(.Step(0))
+    t.pull(120.0, 410.0)
+    t.up(120.0, 410.0)
+    // Assert
+    assert held && t.d.line.held is .None && t.d.links.is_empty()
+}
+
+test "a row in the hand goes back when the page gets a dialog" {
+    // Arrange
+    let t = stage()
+    t.down(450.0, 115.0)
+    t.pull(450.0, 160.0)
+    // Act
+    t.tell(.OpenAsk)
+    t.pull(450.0, 220.0)
+    t.up(450.0, 220.0)
+    t.key(.Escape)
+    // Assert
+    assert !t.asks() && t.d.rows.held is .None && t.d.order == [0u64, 1, 2, 3, 4]
+}

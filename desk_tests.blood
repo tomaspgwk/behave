@@ -1,0 +1,382 @@
+/// The flows between the components of the application, with the real pointer and the real keys.
+namespace desk
+
+struct Stage { d: Desk, scene: ui.Scene<DeskMsg>, shell: ui.FakeShell }
+
+fn stage() -> Stage {
+    let t = Stage { d: new_desk(), scene: ui.Scene.open<DeskMsg>(4096, VIEW.w, VIEW.h), shell: ui.FakeShell {} }
+    t.scene.prefer(.Instant)
+    t.paint()
+    t
+}
+
+fn Stage.paint(mut t: Stage) {
+    t.scene.invalidate()
+    let _ = t.scene.step(t.d, mut t.shell, ui.OutlineText {})
+}
+
+fn Stage.put(mut t: Stage, input: ui.Input) {
+    t.scene.input(mut t.d, input)
+    t.paint()
+}
+
+fn Stage.key(mut t: Stage, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) { t.put(.Key { key, mods }) }
+fn Stage.keys(mut t: Stage, keys: [ui.KeyIn]) { for k in keys { t.key(k) } }
+fn Stage.write(mut t: Stage, text: str) { t.put(.Commit { text: text.clone() }) }
+fn Stage.pull(mut t: Stage, x: f32, y: f32) { t.put(.Move { x, y }) }
+fn Stage.up(mut t: Stage, x: f32, y: f32) { t.put(.Up { x, y }) }
+
+fn Stage.down(mut t: Stage, x: f32, y: f32) {
+    t.pull(x, y)
+    t.put(.Down { x, y })
+}
+
+fn Stage.click(mut t: Stage, x: f32, y: f32) {
+    t.down(x, y)
+    t.up(x, y)
+}
+
+/// Goes through some points with the button down, and leaves it at the last one.
+fn Stage.drag(mut t: Stage, way: [(f32, f32)]) {
+    t.down(way[0].0, way[0].1)
+    for (x, y) in way[1..way.len()] { t.pull(x, y) }
+    let (x, y) = way[way.len() - 1]
+    t.up(x, y)
+}
+
+fn Stage.wait(mut t: Stage, ms: u64) {
+    t.d.pass(ms)
+    t.paint()
+}
+
+/// Something changes in the application without the user.
+fn Stage.tell(mut t: Stage, m: DeskMsg) {
+    ui.App.on(mut t.d, m, mut ui.Cmds.new<DeskMsg>())
+    t.paint()
+}
+
+fn Stage.open_ask(mut t: Stage) { t.click(380.0, 20.0) }
+fn Stage.asks(t: Stage) -> bool { t.d.ask.window.popup.open }
+
+/// Whether nothing is above the page: a click on "Notify" gets to it.
+fn Stage.is_page_free(mut t: Stage) -> bool {
+    let was = t.d.toasts.items.len()
+    t.click(500.0, 20.0)
+    t.wait(100)
+    t.d.layers.top() is .None && t.d.toasts.items.len() == was + 1
+}
+
+test "an entry of a submenu closes all the menu and gives the focus back" {
+    // Arrange
+    let t = stage()
+    t.click(20.0, 20.0)
+    let focus = t.scene.focused()
+    let first = t.d.panels()[0]
+    // Act
+    t.pull(first.x + 10.0, first.y + 30.0)
+    t.wait(100)
+    let sub = t.d.panels()[1]
+    t.click(sub.x + 5.0, sub.y + 25.0)
+    // Assert
+    assert focus == ui.key("root").child("menu") && t.d.used == [4u64] && !t.d.menu.popup.open
+    assert t.scene.focused() == file_button() && t.is_page_free()
+}
+
+test "a button can have a tooltip around it and open a menu, which hides the tooltip" {
+    // Arrange
+    let t = stage()
+    t.pull(20.0, 20.0)
+    t.pull(21.0, 20.0)
+    t.wait(700)
+    let tip = t.d.tip.popup.open
+    // Act
+    t.click(21.0, 20.0)
+    // Assert
+    assert tip && t.d.menu.popup.open && !t.d.tip.popup.open
+}
+
+test "a select changes only with an entry, and gives the focus back each time" {
+    // Arrange
+    let t = stage()
+    let back: Vec<bool> = []
+    // Act
+    t.click(110.0, 20.0)
+    t.keys([.Down, .Enter])
+    back.push(t.scene.focused() == spot("fruit", "button"))
+    t.click(110.0, 20.0)
+    t.key(.Escape)
+    back.push(t.scene.focused() == spot("fruit", "button"))
+    t.click(110.0, 20.0)
+    t.click(800.0, 300.0)
+    // Assert
+    assert back == [true, true] && t.d.fruit_value == [1u64] && !t.d.fruit.popup.open && t.is_page_free()
+}
+
+test "the field of a combobox keeps the focus while its list is open" {
+    // Arrange
+    let t = stage()
+    // Act
+    t.click(220.0, 20.0)
+    t.write("ro")
+    let focus = t.scene.focused()
+    t.key(.Enter)
+    let chosen = t.d.city_value.clone()
+    t.keys([.Down, .Escape])
+    // Assert
+    assert focus == spot("city", "field") && chosen == [2u64] && t.d.city_value == [2u64] && !t.d.city.popup.open
+    assert t.scene.focused() == spot("city", "field") && t.is_page_free()
+}
+
+test "a list that gets an entry while the user writes shows it" {
+    // Arrange
+    let t = stage()
+    t.click(220.0, 20.0)
+    t.write("ros")
+    // Act
+    t.tell(.Learn("Santa Rosa"))
+    let shown = t.d.city.shown(t.d.cities, t.d.city_value, behave.ComboboxRule {})
+    t.keys([.Down, .Enter])
+    // Assert
+    assert shown == [2u64, 4u64] && t.d.city_value == [4u64]
+}
+
+test "the windows go with their controls when the page scrolls, and close when these are out of the view" {
+    // Arrange
+    let (list, tip) = (stage(), stage())
+    list.click(220.0, 20.0)
+    tip.pull(380.0, 20.0)
+    tip.wait(700)
+    let before = (list.d.city.popup.control.y, tip.d.tip.popup.control.y)
+    // Act
+    list.tell(.Scroll(5.0))
+    tip.tell(.Scroll(5.0))
+    let moved = (list.d.city.popup.control.y, tip.d.tip.popup.control.y)
+    let open = list.d.city.popup.open && tip.d.tip.popup.open
+    list.tell(.Scroll(100.0))
+    tip.tell(.Scroll(100.0))
+    // Assert
+    assert before == (10.0f32, 10.0f32) && moved == (5.0f32, 5.0f32) && open
+    assert !list.d.city.popup.open && !tip.d.tip.popup.open && list.d.layers.top() is .None && tip.d.layers.top() is .None
+}
+
+test "a list that a key opens after the page scrolls is at the new place of its field" {
+    // Arrange
+    let (city, fruit) = (stage(), stage())
+    city.put(.Focus { id: spot("city", "field") })
+    fruit.put(.Focus { id: spot("fruit", "button") })
+    // Act
+    city.tell(.Scroll(5.0))
+    city.key(.Down)
+    fruit.tell(.Scroll(5.0))
+    fruit.key(.Down)
+    // Assert
+    assert city.d.city.popup.open && city.d.city.popup.control.y == 5.0 && fruit.d.fruit.popup.open && fruit.d.fruit.popup.control.y == 5.0
+}
+
+test "the Escape closes only the window on top, and the focus goes back one step" {
+    // Arrange
+    let t = stage()
+    t.open_ask()
+    let first = t.scene.focused()
+    // Act
+    t.key(.Down)
+    let select = t.d.size.popup.open
+    t.key(.Escape)
+    let after_select = !t.d.size.popup.open && t.asks() && t.scene.focused() == in_ask("size", "button")
+    t.click(450.0, 310.0)
+    let calendar = t.d.day.popup.open
+    t.key(.Escape)
+    let after_calendar = !t.d.day.popup.open && t.asks() && t.scene.focused() == in_ask("days", "button")
+    t.key(.Escape)
+    // Assert
+    assert first == in_ask("size", "button") && select && after_select && calendar && after_calendar
+    assert !t.asks() && t.scene.focused() == spot("edit", "button") && t.is_page_free()
+}
+
+test "a value from a window above a dialog leaves the dialog open" {
+    // Arrange
+    let t = stage()
+    t.open_ask()
+    // Act
+    t.click(320.0, 270.0)
+    t.click(330.0, 315.0)
+    t.click(450.0, 310.0)
+    t.keys([.Right, .Enter])
+    // Assert
+    assert t.d.size_value == [1u64] && t.d.day_value != behave.CalendarValue.One(.None)
+    assert !t.d.size.popup.open && !t.d.day.popup.open && t.asks()
+}
+
+test "a press on the dialog closes only the window that opened from it" {
+    // Arrange
+    let t = stage()
+    t.open_ask()
+    // Act
+    t.click(320.0, 270.0)
+    let select = t.d.size.popup.open
+    t.click(560.0, 430.0)
+    let after_select = !t.d.size.popup.open && t.asks()
+    t.click(450.0, 310.0)
+    let calendar = t.d.day.popup.open
+    t.click(560.0, 440.0)
+    // Assert
+    assert select && after_select && calendar && !t.d.day.popup.open && t.asks()
+}
+
+test "a press on the shade closes a dialog with the calendar that opened from it" {
+    // Arrange
+    let t = stage()
+    t.open_ask()
+    t.click(450.0, 310.0)
+    // Act
+    t.click(100.0, 600.0)
+    // Assert
+    assert !t.d.day.popup.open && !t.asks() && t.is_page_free()
+}
+
+test "a press out of a window that stops the page does not get to the control below it" {
+    // Arrange
+    let t = stage()
+    // Act
+    t.click(20.0, 20.0)
+    t.click(110.0, 20.0)
+    let menu = !t.d.menu.popup.open && !t.d.fruit.popup.open
+    t.click(110.0, 20.0)
+    t.click(20.0, 20.0)
+    // Assert
+    assert menu && !t.d.fruit.popup.open && !t.d.menu.popup.open
+}
+
+test "a press out of the list of a field opens the control below it" {
+    // Arrange
+    let t = stage()
+    t.click(220.0, 20.0)
+    // Act
+    t.click(110.0, 20.0)
+    t.wait(50)
+    // Assert
+    assert !t.d.city.popup.open && t.d.fruit.popup.open
+}
+
+test "a control of the page goes on with the keys after the hand" {
+    // Arrange
+    let t = stage()
+    // Act
+    t.click(150.0, 75.0)
+    t.key(.Right)
+    t.drag([(120.0, 110.0), (170.0, 300.0)])
+    let volume = t.d.volume.clone()
+    t.key(.Left)
+    t.click(130.0, 155.0)
+    let field = t.scene.focused() == spot("number", "field")
+    t.key(.Up)
+    // Assert
+    assert t.d.tab == .Some(2) && volume == [75.0f64] && t.d.volume == [74.0f64] && field && t.d.amount == .Some(7.0)
+}
+
+test "the button in a panel works only while the panel is open" {
+    // Arrange
+    let t = stage()
+    // Act
+    t.click(30.0, 230.0)
+    let shut = (t.d.page, t.d.open.clone())
+    t.click(50.0, 205.0)
+    let first = t.d.open.clone()
+    t.click(30.0, 230.0)
+    let used = t.d.page
+    t.click(50.0, 275.0)
+    // Assert
+    assert shut.0 == 0 && first == [0u64] && used == 1 && t.d.open == [1u64]
+}
+
+test "the rows change with the hand and with the keys, and the Escape puts them back" {
+    // Arrange
+    let t = stage()
+    // Act
+    t.drag([(450.0, 115.0), (450.0, 160.0), (450.0, 900.0)])
+    let last = t.d.order.clone()
+    t.down(450.0, 115.0)
+    t.pull(450.0, 190.0)
+    t.key(.Escape)
+    t.pull(450.0, 200.0)
+    t.up(450.0, 200.0)
+    let same = t.d.order.clone()
+    t.keys([.Space, .Down, .Space])
+    let next = t.d.order.clone()
+    t.key(.Down)
+    // Assert
+    assert last == [1u64, 2, 3, 4, 0] && same == last && next == [2u64, 1, 3, 4, 0] && t.d.active == 3 && t.d.rows.held is .None && t.is_page_free()
+}
+
+test "a line follows its steps when one before them goes away" {
+    // Arrange
+    let t = stage()
+    t.drag([(20.0, 410.0), (100.0, 410.0), (118.0, 410.0)])
+    let first = t.d.links.clone()
+    t.put(.Focus { id: port(1) })
+    t.keys([.Enter, .Right])
+    // Act
+    t.tell(.Step(0))
+    let links = t.d.links.clone()
+    t.key(.Enter)
+    // Assert
+    assert first == [(0u64, 1u64)] && links.is_empty() && t.d.links == [(1u64, 2u64)]
+}
+
+test "Tab goes to each control of the page one time, and around" {
+    // Arrange
+    let t = stage()
+    let stops = [ui.key("root").child("page"), ui.key("root").child("file").child("at").child("around"), file_button(), spot("fruit", "button"), spot("city", "field"), spot("edit", "button"), spot("notify", "button"), spot("tabs", "line"), spot("slider", "line"), spot("number", "field"), spot("more", "button")]
+    let seen: Vec<ui.Id> = []
+    // Act
+    for _ in 0..19 {
+        t.key(.Tab)
+        t.wait(50)
+        seen.push(t.scene.focused())
+    }
+    // Assert
+    for i in 0..stops.len() { assert seen[i] == stops[i] }
+    assert seen[13] == spot("rows", "list") && seen[14] == port(0) && seen[17] == stops[0]
+}
+
+test "Tab in a dialog stops at its controls, its page and its shade" {
+    // Arrange
+    let t = stage()
+    t.open_ask()
+    let seen: Vec<ui.Id> = []
+    // Act
+    for _ in 0..6 {
+        t.key(.Tab)
+        seen.push(t.scene.focused())
+    }
+    // Assert
+    for id in [in_ask("day", "field"), in_ask("days", "button"), in_ask("ok", "button"), in_ask("size", "button"), ui.key("root").child("ask").child("place").child("at").child("panel").child("page"), ui.key("root").child("ask").child("out")] { assert seen.contains(id) }
+}
+
+test "the calendar of a date field opens with a key, and the field gets the focus back" {
+    // Arrange
+    let t = stage()
+    t.put(.Focus { id: spot("edit", "button") })
+    t.keys([.Enter, .Tab])
+    // Act
+    t.key(.Down, ui.Mods { opt: true })
+    let open = t.d.day.popup.open && t.scene.focused() == spot("calendar", "place").child("at").child("days")
+    t.key(.Escape)
+    let back = t.scene.focused() == in_ask("day", "field")
+    t.write("10/20/2026")
+    t.key(.Enter)
+    // Assert
+    assert open && back && t.d.day_value == behave.CalendarValue.One(.Some(behave.Date { year: 2026, month: 10, day: 20 }))
+}
+
+test "a toast above a dialog closes with its button, and the dialog stays" {
+    // Arrange
+    let t = stage()
+    t.click(500.0, 20.0)
+    t.wait(200)
+    t.open_ask()
+    // Act
+    t.click(620.0, 650.0)
+    // Assert
+    assert t.d.toasts.items.is_empty() && t.asks()
+}
