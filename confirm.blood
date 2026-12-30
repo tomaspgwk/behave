@@ -1,0 +1,56 @@
+/// Questions with a yes or a no that wait for their turn in one alert.
+namespace behave
+
+/// The names of the questions, the one on the screen first.
+@derive(Eq, std.Show)
+pub struct Confirm { pub asks: Vec<str> = [] }
+
+@derive(Eq, std.Show)
+pub enum ConfirmEvent {
+    Ask { id: str }
+    /// The alert closed. Each way to close it that is not its button is a no.
+    Answer { yes: bool }
+    /// Nobody needs the answer now.
+    Withdraw { id: str }
+}
+
+/// What the application must do after an event, in this order.
+@derive(Eq, std.Show)
+pub struct ConfirmDone {
+    /// The answer to a question. A question gets only one.
+    pub answer: Option<ConfirmAnswer> = .None
+    /// Close the alert.
+    pub close: bool = false
+    /// Open the alert with this question.
+    pub open: Option<str> = .None
+}
+
+@derive(Eq, std.Show)
+pub struct ConfirmAnswer { pub id: str, pub yes: bool }
+
+pub fn Confirm.hear(mut s: Confirm, event: ConfirmEvent) -> ConfirmDone {
+    match event {
+        .Ask(id) => {
+            if s.asks.contains(id) { return ConfirmDone {} }
+            s.asks.push(id.clone())
+            ConfirmDone { open: if s.asks.len() == 1 { .Some(id.clone()) } else { .None } }
+        }
+        .Answer(yes) => {
+            if s.asks.is_empty() { return ConfirmDone {} }
+            ConfirmDone { answer: .Some(ConfirmAnswer { id: s.leave(0), yes }), open: s.now() }
+        }
+        .Withdraw(id) => {
+            for i in 0..s.asks.len() {
+                if s.asks[i] != id { continue }
+                let answer: Option<ConfirmAnswer> = .Some(ConfirmAnswer { id: s.leave(i), yes: false })
+                return ConfirmDone { answer, close: i == 0, open: if i == 0 { s.now() } else { .None } }
+            }
+            ConfirmDone {}
+        }
+    }
+}
+
+/// The question on the screen.
+pub fn Confirm.now(s: Confirm) -> Option<str> { if s.asks.is_empty() { .None } else { .Some(s.asks[0].clone()) } }
+
+priv fn Confirm.leave(mut s: Confirm, at: u64) -> str { s.asks.remove(at) ?? "" }
