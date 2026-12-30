@@ -1,0 +1,189 @@
+namespace behave
+
+/// Bold, a field to find, Undo that is off, and Share with a menu.
+priv fn toolbar_items() -> Vec<ToolbarItem> { [ToolbarItem { entry: Entry { text: "Bold" } }, ToolbarItem { entry: Entry { text: "Find" }, field: true }, ToolbarItem { entry: Entry { text: "Undo", off: true } }, ToolbarItem { entry: Entry { text: "Share" } }] }
+
+priv const TOOLBAR_START: TextRange = TextRange { start: 0, end: 0 }
+
+test "an arrow goes in a text field at the end that is far, and out of it" {
+    // Arrange
+    let s = Toolbar {}
+    let rule = ToolbarRule {}
+    let _ = s.hear(.Keys(.Focus(0)), toolbar_items(), rule)
+    // Act
+    let forward = s.hear(.Keys(.Go(.Next)), toolbar_items(), rule)
+    let out = s.hear(.Out { from: 1, step: .Next }, toolbar_items(), rule)
+    let back = s.hear(.Keys(.Go(.Back)), toolbar_items(), rule)
+    // Assert
+    assert forward == .Field { at: 1, end: true } && out == .Focus(2) && back == .Field { at: 1, end: false }
+}
+
+test "an item that is off gets the focus, but not a press or its menu" {
+    // Arrange
+    let s = Toolbar { roving: Roving { at: .Some(2) } }
+    // Act
+    let off = [s.hear(e, toolbar_items(), ToolbarRule {}) for e in [ToolbarEvent.Keys(.Press(2)), .Menu(false)]]
+    let share = Toolbar { roving: Roving { at: .Some(3) } }
+    let menu = share.hear(.Menu(true), toolbar_items(), ToolbarRule {})
+    let over = share.hear(.Keys(.Go(.Back)), toolbar_items(), ToolbarRule { skip_off: true })
+    // Assert
+    assert off == [ToolbarDone.Nothing, .Nothing] && menu == .Menu { at: 3, last: true } && over == .Field { at: 1, end: false }
+}
+
+test "a text field that is off does not take the focus from the toolbar" {
+    // Arrange
+    let items = toolbar_items()
+    items[1].entry.off = true
+    let s = Toolbar { roving: Roving { at: .Some(0) } }
+    // Act
+    let done = s.hear(.Keys(.Go(.Next)), items, ToolbarRule {})
+    // Assert
+    assert done == .Focus(1)
+}
+
+test "an arrow goes out of a text field only at the end where it points" {
+    // Arrange
+    let rule = ToolbarRule {}
+    let none = ui.Mods {}
+    let end = TextRange { start: 3, end: 3 }
+    // Act
+    let out = [toolbar_field_key(.Right, none, "abc", end, false, rule), toolbar_field_key(.Left, none, "abc", TOOLBAR_START, false, rule), toolbar_field_key(.Left, none, "", TOOLBAR_START, false, ToolbarRule { rtl: true })]
+    let kept = [toolbar_field_key(k, none, "abc", at, false, rule) for (k, at) in [(ui.KeyIn.Left, end), (.Right, TOOLBAR_START), (.Right, TextRange { start: 1, end: 3 }), (.Home, TOOLBAR_START)]]
+    // Assert
+    assert out == [Option.Some(RovingStep.Next), .Some(.Back), .Some(.Next)] && kept == [Option<RovingStep>.None, .None, .None, .None]
+    assert toolbar_field_key(.Right, ui.Mods { shift: true }, "abc", end, false, rule) is .None
+}
+
+test "in a column a field gives Up and Down to the toolbar, if it does not use them" {
+    // Arrange
+    let rule = ToolbarRule { axis: .Down }
+    // Act
+    let (text, number) = (toolbar_field_key(.Down, ui.Mods {}, "12", TOOLBAR_START, false, rule), toolbar_field_key(.Down, ui.Mods {}, "12", TOOLBAR_START, true, rule))
+    // Assert
+    assert text == .Some(.Next) && number is .None
+}
+
+// The scene
+
+priv enum ToolbarMsg { Bar(ToolbarEvent), Write(ui.FieldChange) }
+priv struct ToolbarApp { s: Toolbar = Toolbar {}, find: ui.TextField = ui.TextField { value: "ab" }, pressed: Vec<u64> = [], menu: bool = false }
+
+impl ui.App<ToolbarMsg> for ToolbarApp {
+    fn draw(a: Self, mut v: ui.View<ToolbarMsg>) {
+        let items = toolbar_items()
+        v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.row("bar", ui.Box { w: .Fixed(400.0), h: .Fixed(30.0) }) { mut v =>
+                for i in 0..items.len() {
+                    if items[i].field {
+                        v.text_field("find", "Find", a.find, ui.FieldSpec { w: .Fixed(100.0), h: .Fixed(30.0) }) { move c => .Write(move c) }
+                        on_toolbar_field(mut v, i, a.find.value, TextRange { start: a.find.selection.start(), end: a.find.selection.end() }, false, ToolbarRule {}) { e => .Bar(e) }
+                    } else {
+                        v.rect("i$i", ui.Box { w: .Fixed(100.0), h: .Fixed(30.0) })
+                        describe_toggle(mut v, items[i].entry, .Off, "")
+                    }
+                }
+            }
+            on_toolbar(mut v, a.s, items, ToolbarRule {}, { (x: f32, y: f32) -> Option<u64> => if strip_at(4, x, y) is .Some(i) && i != 1 { .Some(i) } else { .None } }) { e => .Bar(e) }
+        }
+    }
+    fn on(mut a: Self, msg: ToolbarMsg, mut cmds: ui.Cmds<ToolbarMsg>) {
+        match msg {
+            .Write(c) => { let _ = a.find.apply_change(c) }
+            .Bar(e) => match a.s.hear(e, toolbar_items(), ToolbarRule {}) {
+                .Focus(_) => cmds.focus(ui.key("root").child("bar"))
+                .Field { end, .. } => {
+                    let caret = if end { a.find.value.len() } else { 0 }
+                    a.find.selection.anchor = caret
+                    a.find.selection.caret = caret
+                    cmds.focus(ui.key("root").child("bar").child("find"))
+                }
+                .Press(at) => a.pressed.push(at)
+                .Menu { at, .. } => a.menu = at == 3
+                .Nothing => {}
+            }
+        }
+    }
+}
+
+test "in the scene the arrows go through a text field, and the pointer presses a button" {
+    // Arrange
+    let d = hand_stage<ToolbarApp, ToolbarMsg>(ToolbarApp {})
+    let bar = ui.key("root").child("bar")
+    let find = bar.child("find")
+    // Act
+    d.key(.Tab)
+    d.key(.Right)
+    d.put(.Commit { text: "c" })
+    let inside = (d.scene.focused(), d.app.find.value.clone())
+    d.key(.Right)
+    let out = (d.scene.focused(), d.app.s.roving.at)
+    d.key(.Enter)
+    d.key(.Left)
+    let back = d.scene.focused()
+    d.key(.Right)
+    let kept = d.scene.focused()
+    d.focus(bar)
+    d.key(.End)
+    d.key(.Down)
+    d.down(10.0, 10.0)
+    d.up(10.0, 10.0)
+    // Assert
+    assert inside == (find, "abc") && out == (bar, Option.Some(2u64)) && back == find && kept == find
+    assert d.app.menu && d.app.pressed == [0u64]
+}
+
+// Every order of the arrows, in and out of the field
+
+@derive(Eq, std.Hash, std.Show, Copy)
+priv struct ToolbarWorld { at: Option<u64>, in_field: bool, stuck: bool = false }
+
+@derive(Eq, std.Show, Copy)
+priv enum ToolbarAct { Go { step: RovingStep }, Press { at: u64 }, Type, Leave }
+
+priv struct ToolbarModel { skip_off: bool = false, forget_from: bool = false }
+
+impl verify.Named<ToolbarAct> for ToolbarModel { fn action_name(_m: Self, a: ToolbarAct) -> str { std.text.show(a) } }
+
+impl verify.Model<ToolbarWorld, ToolbarAct> for ToolbarModel {
+    fn init(_m: Self, mut out: Vec<ToolbarWorld>) { out.push(ToolbarWorld { at: .None, in_field: false }) }
+
+    fn actions(_m: Self, w: ToolbarWorld, mut out: Vec<ToolbarAct>) {
+        for step in [RovingStep.Next, .Back, .First, .Last] { out.push(.Go(step)) }
+        for at in [0u64, 2, 3] { out.push(.Press(at)) }
+        // The user presses the field, and the toolbar does not hear it.
+        if !w.in_field { out.push(.Type) }
+        out.push(.Leave)
+    }
+
+    fn step(m: Self, w: ToolbarWorld, a: ToolbarAct) -> Option<ToolbarWorld> {
+        let s = Toolbar { roving: Roving { at: w.at } }
+        let rule = ToolbarRule { skip_off: m.skip_off }
+        let event: ToolbarEvent = match a {
+            .Go(step) => if w.in_field && !m.forget_from { .Out { from: 1, step } } else { .Keys(.Go(step)) }
+            .Press(at) => .Keys(.Focus(at))
+            .Type => return .Some(ToolbarWorld { at: w.at, in_field: true })
+            .Leave => .Keys(.Leave)
+        }
+        let done = s.hear(event, toolbar_items(), rule)
+        let in_field = match done { .Field { .. } => true, .Focus(_) => false, _ => if a is .Press(_) | .Leave { false } else { w.in_field } }
+        let past = s.roving.at is .Some(at) && at > 1
+        .Some(ToolbarWorld { at: s.roving.at, in_field, stuck: w.in_field && a == .Go(.Next) && (in_field || !past) })
+    }
+
+    fn check(m: Self, w: ToolbarWorld, mut out: Vec<verify.FailureId>) {
+        must(!m.skip_off || w.at != .Some(2), "the_keys_go_over_what_is_off", mut out)
+        must(!w.stuck, "an_arrow_goes_out_of_the_field_to_the_next_item", mut out)
+    }
+}
+
+test "model: the focus always goes out of the field to the next item" {
+    for skip_off in [false, true] {
+        let space = verify.spec<ToolbarModel, ToolbarWorld, ToolbarAct>(ToolbarModel { skip_off }).explore(.{ name: "toolbar", deadlock: false })
+        assert space.states_len() > 6
+    }
+}
+
+test "model: the check finds a toolbar that does not know in which field the focus was" {
+    let proof = verify.spec<ToolbarModel, ToolbarWorld, ToolbarAct>(ToolbarModel { forget_from: true }).try_explore(.{ name: "toolbar", deadlock: false }).verdict
+    verify.breaks("forgets_the_field", proof, op: .Some("state")).assert_caught()
+}
