@@ -1,0 +1,41 @@
+/// When to say to a screen reader how many entries a query found: after the user stops, and not with
+/// each letter.
+namespace behave
+
+@derive(Eq, std.Hash, std.Show)
+pub struct ListCount {
+    priv query: str = ""
+    priv loading: bool = false
+    /// What was said is that the entries load, thus the number is still to say.
+    priv waits: bool = false
+    priv due: Option<u64> = .None
+}
+
+/// What to say, in the words of the application.
+@derive(Eq, std.Show, Copy)
+pub enum ListCountDone { Nothing, Loading, Found { count: u64 } }
+
+/// How long the user must stop.
+priv const LIST_COUNT_MS: u64 = 500
+
+/// Call it when the query or the status of the list changes.
+pub fn ListCount.watch(mut s: ListCount, query: str, loading: bool, now_ms: u64) {
+    let arrived = s.loading && !loading && s.waits
+    if query != s.query || arrived { s.due = .Some(now_ms + LIST_COUNT_MS) }
+    s.query = query.clone()
+    s.loading = loading
+}
+
+/// When to call `ListCount.say`.
+pub fn ListCount.wakes_at(s: ListCount) -> Option<u64> { s.due }
+
+/// Answers what to say now, one time for each query. An empty query shows all the entries, and a list
+/// that is not on the screen says nothing.
+pub fn ListCount.say(mut s: ListCount, count: u64, shown: bool, now_ms: u64) -> ListCountDone {
+    let .Some(due) = s.due else { return .Nothing }
+    if now_ms < due { return .Nothing }
+    s.due = .None
+    if !shown || std.text.trim_view(s.query).is_empty() { return .Nothing }
+    s.waits = s.loading
+    if s.loading { .Loading } else { .Found(count) }
+}
