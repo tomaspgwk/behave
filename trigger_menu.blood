@@ -431,8 +431,13 @@ priv fn TriggerMenu.wrote(mut s: TriggerMenu, what: TriggerWrites, lists: [Trigg
 
 /// An edit of the user or of the application. Only one of the user that touches a match opens it.
 priv fn TriggerMenu.edited(mut s: TriggerMenu, diff: TextDiff, by_hand: bool, lists: [TriggerList], text: str, caret: Option<u64>, rule: TriggerMenuRule, now_ms: u64, mut done: TriggerMenuDone) {
-    if s.level is .Some(level) && diff.range.end <= level.start && (diff.range.start < level.start || level.entry is .Some(_)) { s.level = .Some(level.shifted(diff)) }
-    if s.level is .Some(level) && (level.entry is .Some(_) || level.continued) { return s.follows(by_hand, lists, text, caret, rule, now_ms, mut done) }
+    // Where the text that was there ends, when the edit is not all before the level.
+    let kept = diff.range.start
+    if s.level is .Some(level) && diff.range.end <= level.start && (diff.range.start < level.start || level.entry is .Some(_)) {
+        s.level = .Some(level.shifted(diff))
+        kept = std.u64.MAX
+    }
+    if s.level is .Some(level) && (level.entry is .Some(_) || level.continued) { return s.follows(kept, by_hand, lists, text, caret, rule, now_ms, mut done) }
     let found: Option<TriggerMatch> = if caret is .Some(at) { find_trigger(text, at, trigger_rules(lists)) } else { .None }
     if found is .Some(m) {
         let closed = false
@@ -444,18 +449,20 @@ priv fn TriggerMenu.edited(mut s: TriggerMenu, diff: TextDiff, by_hand: bool, li
     if s.level is .Some(_) { s.end(.Code, false, caret, rule, now_ms, mut done) }
 }
 
-/// An argument, and a level that continues, go from where they started to the caret.
-priv fn TriggerMenu.follows(mut s: TriggerMenu, by_hand: bool, lists: [TriggerList], text: str, caret: Option<u64>, rule: TriggerMenuRule, now_ms: u64, mut done: TriggerMenuDone) {
+/// An argument, and a level that continues, go from where they started to the caret. After `kept` the
+/// text is new, thus an argument that started there is gone.
+priv fn TriggerMenu.follows(mut s: TriggerMenu, kept: u64, by_hand: bool, lists: [TriggerList], text: str, caret: Option<u64>, rule: TriggerMenuRule, now_ms: u64, mut done: TriggerMenuDone) {
     let .Some(level) = s.level.clone() else { return }
     let at = caret ?? return s.end(.Code, false, caret, rule, now_ms, mut done)
-    if at < level.from {
+    let kept = std.num.min(kept, at)
+    if kept < level.from {
         if !by_hand || level.continued { return s.end(.Code, false, caret, rule, now_ms, mut done) }
         // Backspace goes back to the argument before this one, or to the entry.
-        while at < level.from && !level.starts.is_empty() {
+        while kept < level.from && !level.starts.is_empty() {
             let _ = level.values.pop() ?? .None
             level.from = level.starts.pop() ?? 0
         }
-        if at < level.from {
+        if kept < level.from {
             if find_trigger(text, at, trigger_rules(lists)) is .Some(m) { return s.enter(trigger_level(m), lists, rule, now_ms, mut done) }
             return s.end(.Code, false, caret, rule, now_ms, mut done)
         }
