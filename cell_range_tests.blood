@@ -221,7 +221,7 @@ impl ui.App<CellsMsg> for CellsApp {
 
 test "a drag above the cells selects them, and the keys go on from the active one" {
     // Arrange
-    let t = lists_stage_of<CellsApp, CellsMsg>(CellsApp {})
+    let t = stage_of<CellsApp, CellsMsg>(CellsApp {})
     // Act
     t.pull(ui.key("sheet"), 30.0, 30.0, 70.0, 50.0)
     let painted = t.app.pick.bounds(t.app.nav, CELLS_SIZE)

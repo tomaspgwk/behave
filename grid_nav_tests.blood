@@ -123,7 +123,7 @@ impl ui.App<GridMsg> for GridApp {
 
 test "a press selects a cell of the grid, and the keys go on from it" {
     // Arrange
-    let t = lists_stage_of<GridApp, GridMsg>(GridApp {})
+    let t = stage_of<GridApp, GridMsg>(GridApp {})
     // Act
     t.click(ui.key("root").child("grid"), 30.0, 50.0)
     let pressed = t.app.s.at

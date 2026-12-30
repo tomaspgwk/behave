@@ -284,7 +284,7 @@ impl ui.App<ListBoxMsg> for ListBoxApp {
 
 test "the keys, the letters and the pointer use a list that has the focus" {
     // Arrange
-    let t = lists_stage_of<ListBoxApp, ListBoxMsg>(ListBoxApp { b: list_fruit(), rule: ListRule {} })
+    let t = stage_of<ListBoxApp, ListBoxMsg>(ListBoxApp { b: list_fruit(), rule: ListRule {} })
     let list = ui.key("root").child("list")
     // Act
     t.keys([.Tab, .Down, .Down, .Enter])
@@ -301,7 +301,7 @@ test "the keys, the letters and the pointer use a list that has the focus" {
 
 test "a text field keeps the focus and its letters while the arrows move the highlight" {
     // Arrange
-    let t = lists_stage_of<ListBoxApp, ListBoxMsg>(ListBoxApp { b: list_fruit(), rule: ListRule { field: true } })
+    let t = stage_of<ListBoxApp, ListBoxMsg>(ListBoxApp { b: list_fruit(), rule: ListRule { field: true } })
     let field = ui.key("root").child("field")
     // Act
     t.click(field, 10.0, 10.0)

@@ -1,36 +1,36 @@
 /// A window with a false graphics card for the tests of the lists: real layout, pointer and keys.
 namespace behave
 
-struct ListsStage<A, Msg> { app: A, scene: ui.Scene<Msg>, shell: ui.FakeShell = ui.FakeShell {} }
+struct Stage<A, Msg> { app: A, scene: ui.Scene<Msg>, shell: ui.FakeShell = ui.FakeShell {} }
 
-priv fn lists_stage_of<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(move app: A) -> ListsStage<A, Msg> {
-    let t = ListsStage { app: move app, scene: ui.Scene.open<Msg>(1024, 400.0, 400.0) }
+priv fn stage_of<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(move app: A) -> Stage<A, Msg> {
+    let t = Stage { app: move app, scene: ui.Scene.open<Msg>(1024, 400.0, 400.0) }
     t.scene.prefer(.Instant)
     t.paint()
     t
 }
 
-fn ListsStage.paint<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut t: ListsStage<A, Msg>) {
+fn Stage.paint<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut t: Stage<A, Msg>) {
     t.scene.invalidate()
     let _ = t.scene.step(t.app, mut t.shell, ui.OutlineText {})
 }
 
-fn ListsStage.put<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut t: ListsStage<A, Msg>, input: ui.Input) {
+fn Stage.put<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut t: Stage<A, Msg>, input: ui.Input) {
     t.scene.input(mut t.app, input)
     t.paint()
 }
 
-fn ListsStage.keys<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut t: ListsStage<A, Msg>, keys: [ui.KeyIn]) {
+fn Stage.keys<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut t: Stage<A, Msg>, keys: [ui.KeyIn]) {
     for key in keys { t.put(.Key { key, mods: ui.Mods {} }) }
 }
 
-fn ListsStage.rect<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(t: ListsStage<A, Msg>, id: ui.Id) -> ui.Rect { t.scene.rect_of(id) ?? ui.Rect.new(-1.0, -1.0, 0.0, 0.0) }
+fn Stage.rect<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(t: Stage<A, Msg>, id: ui.Id) -> ui.Rect { t.scene.rect_of(id) ?? ui.Rect.new(-1.0, -1.0, 0.0, 0.0) }
 
 /// Presses the place `x`, `y` of a node.
-fn ListsStage.click<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut t: ListsStage<A, Msg>, id: ui.Id, x: f32, y: f32) { t.pull(id, x, y, x, y) }
+fn Stage.click<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut t: Stage<A, Msg>, id: ui.Id, x: f32, y: f32) { t.pull(id, x, y, x, y) }
 
 /// Presses a place of a node and leaves it at another one.
-fn ListsStage.pull<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut t: ListsStage<A, Msg>, id: ui.Id, x: f32, y: f32, to_x: f32, to_y: f32) {
+fn Stage.pull<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut t: Stage<A, Msg>, id: ui.Id, x: f32, y: f32, to_x: f32, to_y: f32) {
     let r = t.rect(id)
     t.put(.Move { x: r.x + x, y: r.y + y })
     t.put(.Down { x: r.x + x, y: r.y + y })

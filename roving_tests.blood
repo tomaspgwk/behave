@@ -130,7 +130,7 @@ impl ui.App<RovingMsg> for RovingApp {
 
 test "the group is one stop of Tab, and the keys and the pointer use its entries" {
     // Arrange
-    let t = lists_stage_of<RovingApp, RovingMsg>(RovingApp { entries: roving_entries() })
+    let t = stage_of<RovingApp, RovingMsg>(RovingApp { entries: roving_entries() })
     let group = ui.key("root").child("group")
     // Act
     t.keys([.Tab, .Tab, .Down, .Enter])

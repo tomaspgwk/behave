@@ -311,7 +311,7 @@ impl ui.App<VirtualMsg> for VirtualApp {
 
 test "the lines are on the screen where the list says, also after their real heights come" {
     // Arrange
-    let t = lists_stage_of<VirtualApp, VirtualMsg>(VirtualApp { s: virtual_of(50, VirtualRule {}), sizes: [(10 + (i * 7) % 40).to_f32() for i in 0..50u64] })
+    let t = stage_of<VirtualApp, VirtualMsg>(VirtualApp { s: virtual_of(50, VirtualRule {}), sizes: [(10 + (i * 7) % 40).to_f32() for i in 0..50u64] })
     let lines = ui.key("frame").child("lines")
     let good = true
     // Act

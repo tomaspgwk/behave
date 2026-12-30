@@ -51,7 +51,7 @@ impl ui.App<SpatialMsg> for SpatialApp {
 
 test "the arrows go between the cards of a board, and Enter and a click press them" {
     // Arrange
-    let t = lists_stage_of<SpatialApp, SpatialMsg>(SpatialApp { entries: entries_of(["a", "b", "c"]), areas: [spatial_box(0.0, 0.0), spatial_box(100.0, 5.0), spatial_box(50.0, 100.0)] })
+    let t = stage_of<SpatialApp, SpatialMsg>(SpatialApp { entries: entries_of(["a", "b", "c"]), areas: [spatial_box(0.0, 0.0), spatial_box(100.0, 5.0), spatial_box(50.0, 100.0)] })
     // Act
     t.keys([.Tab, .Right, .Down, .Enter])
     t.click(ui.key("board"), 5.0, 5.0)

@@ -58,7 +58,7 @@ impl ui.App<LassoMsg> for LassoApp {
 
 test "a drag on the empty space selects one time, and a press on an entry is of the entry" {
     // Arrange
-    let t = lists_stage_of<LassoApp, LassoMsg>(LassoApp {})
+    let t = stage_of<LassoApp, LassoMsg>(LassoApp {})
     let board = ui.key("board")
     // Act
     t.pull(board, 90.0, 5.0, 5.0, 25.0)

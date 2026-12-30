@@ -161,7 +161,7 @@ impl ui.App<InlineMsg> for InlineApp {
 
 test "a name opens with a letter, saves with Enter, and closes with Escape" {
     // Arrange
-    let t = lists_stage_of<InlineApp, InlineMsg>(InlineApp {})
+    let t = stage_of<InlineApp, InlineMsg>(InlineApp {})
     let root = ui.key("root")
     // Act
     t.keys([.Tab])
@@ -181,7 +181,7 @@ test "a name opens with a letter, saves with Enter, and closes with Escape" {
 
 test "a press in another place saves, and the focus stays there" {
     // Arrange
-    let t = lists_stage_of<InlineApp, InlineMsg>(InlineApp {})
+    let t = stage_of<InlineApp, InlineMsg>(InlineApp {})
     let root = ui.key("root")
     // Act
     t.keys([.Tab, .Enter])
