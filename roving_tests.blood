@@ -1,0 +1,219 @@
+namespace behave
+
+priv fn roving_entries() -> Vec<Entry> {
+    [Entry { text: "one" }, Entry { text: "two", off: true }, Entry { text: "three" }, Entry { text: "four" }]
+}
+
+test "a step goes over the entries that are off, and stops at the ends" {
+    // Arrange
+    let all = roving_entries()
+    let rule = RovingRule {}
+    // Act
+    let seen = [roving_step(all, .Some(0), .Next, rule), roving_step(all, .Some(2), .Back, rule), roving_step(all, .Some(3), .Next, rule), roving_step(all, .Some(0), .Back, rule)]
+    // Assert
+    assert seen == [.Some(2u64), .Some(0u64), .Some(3u64), .Some(0u64)]
+}
+
+test "a group that loops goes from one end to the other, but a page does not" {
+    // Arrange
+    let all = roving_entries()
+    let rule = RovingRule { loops: true, page: 10 }
+    // Act
+    let seen = [roving_step(all, .Some(3), .Next, rule), roving_step(all, .Some(0), .Back, rule), roving_step(all, .Some(0), .PageNext, rule), roving_step(all, .Some(3), .PageNext, rule)]
+    // Assert
+    assert seen == [.Some(0u64), .Some(3u64), .Some(3u64), .Some(3u64)]
+}
+
+test "without a start, a step goes to the nearest end that is on" {
+    // Arrange
+    let all = [Entry { off: true }, Entry {}, Entry {}, Entry { off: true }]
+    // Act
+    let seen = [roving_step(all, .None, .Next, RovingRule {}), roving_step(all, .None, .PageBack, RovingRule {}), roving_step(all, .Some(2), .First, RovingRule {}), roving_step([], .None, .Next, RovingRule {})]
+    // Assert
+    assert seen == [.Some(1u64), .Some(2u64), .Some(1u64), .None]
+}
+
+test "a page counts only the entries that are on, also from one that is off" {
+    // Arrange
+    let all = [Entry {}, Entry { off: true }, Entry {}, Entry {}, Entry {}]
+    let rule = RovingRule { page: 2 }
+    // Act
+    let seen = [roving_step(all, .Some(0), .PageNext, rule), roving_step(all, .Some(1), .PageNext, rule), roving_step(all, .Some(4), .PageBack, rule), roving_step(all, .Some(1), .PageBack, rule)]
+    // Assert
+    assert seen == [.Some(3u64), .Some(3u64), .Some(2u64), .Some(0u64)]
+}
+
+test "a group can let the focus go to an entry that is off, but never presses it" {
+    // Arrange
+    let all = roving_entries()
+    let rule = RovingRule { skip_off: false }
+    let s = Roving {}
+    // Act
+    let went = s.hear(.Go(.Next), all, .None, rule)
+    let pressed = s.hear(.Press(1), all, .None, rule)
+    // Assert
+    assert went is .Focus(1) && pressed is .Nothing && s.at == .Some(1)
+}
+
+test "the keys follow the axis and the direction of the text" {
+    // Arrange
+    let none = ui.Mods {}
+    let across = RovingRule { axis: .Across, rtl: true }
+    // Act
+    let seen = [
+        roving_key(.Down, none, RovingRule {}), roving_key(.Right, none, RovingRule {}), roving_key(.Right, none, across), roving_key(.Left, none, across),
+        roving_key(.Up, none, RovingRule { axis: .Both }), roving_key(.Left, none, RovingRule { axis: .Both }), roving_key(.PageDown, none, RovingRule {}),
+        roving_key(.Down, ui.Mods { opt: true }, RovingRule {}), roving_key(.End, ui.Mods { shift: true }, RovingRule {}),
+    ]
+    // Assert
+    assert seen == [.Some(RovingStep.Next), .None, .Some(RovingStep.Back), .Some(RovingStep.Next), .Some(RovingStep.Back), .Some(RovingStep.Back), .None, .None, .Some(RovingStep.Last)]
+}
+
+test "the stop is the last entry, then the preferred one, then the first one that is on" {
+    // Arrange
+    let all = [Entry { off: true }, Entry {}, Entry {}, Entry {}]
+    let rule = RovingRule {}
+    // Act
+    let seen = [
+        Roving { at: .Some(3) }.stop(all, .Some(2), rule), Roving {}.stop(all, .Some(2), rule), Roving {}.stop(all, .Some(0), rule), Roving {}.stop(all, .None, rule),
+        Roving { at: .Some(0) }.stop(all, .None, rule), Roving {}.stop([Entry { off: true }], .None, rule), Roving {}.stop([Entry { off: true }], .None, RovingRule { skip_off: false }),
+    ]
+    // Assert
+    assert seen == [.Some(3u64), .Some(2u64), .Some(1u64), .Some(1u64), .Some(1u64), .None, .Some(0u64)]
+}
+
+test "a group that does not remember goes back to the preferred entry" {
+    // Arrange
+    let all = entries_of(["one", "two", "three"])
+    let rule = RovingRule { remember: false }
+    let s = Roving {}
+    // Act
+    let _ = s.hear(.Go(.Next), all, .Some(1), rule)
+    let inside = s.stop(all, .Some(1), rule)
+    let _ = s.hear(.Leave, all, .Some(1), rule)
+    // Assert
+    assert inside == .Some(2) && s.stop(all, .Some(1), rule) == .Some(1)
+}
+
+test "the stop follows its entry when the list changes, and goes to the first one when it is gone" {
+    // Arrange
+    let s = Roving { at: .Some(2) }
+    let gone = Roving { at: .Some(0) }
+    let left = entries_of(["two", "three"])
+    // Act
+    s.relist { i => if i == 0 { .None } else { .Some(i - 1) } }
+    gone.relist { i => if i == 0 { .None } else { .Some(i - 1) } }
+    // Assert
+    assert s.stop(left, .None, RovingRule {}) == .Some(1) && gone.at is .None && gone.stop(left, .None, RovingRule {}) == .Some(0)
+}
+
+// The group in a window
+
+@derive(Eq, Copy)
+priv enum RovingMsg { Hear(RovingEvent) }
+priv struct RovingApp { s: Roving = Roving {}, entries: Vec<Entry> = [], pressed: Vec<u64> = [] }
+
+impl ui.App<RovingMsg> for RovingApp {
+    fn draw(a: Self, mut v: ui.View<RovingMsg>) {
+        v.col("root", ui.Box { h: .Fill }) { mut v =>
+            v.button("before", "Before", .Hear(.Leave))
+            v.col("group", ui.Box { w: .Fixed(100.0) }) { mut v =>
+                for i in 0..a.entries.len() { v.rect("row$i", ui.Box { h: .Fixed(20.0) }) }
+            }
+            on_roving(mut v, a.s, a.entries, .None, RovingRule {}, { (_x: f32, y: f32) -> Option<u64> => .Some((y / 20.0).to_u64()) }) { e => .Hear(e) }
+        }
+    }
+    fn on(mut a: Self, msg: RovingMsg, mut _cmds: ui.Cmds<RovingMsg>) {
+        match msg { .Hear(e) => if a.s.hear(e, a.entries, .None, RovingRule {}) is .Press(i) { a.pressed.push(i) } }
+    }
+}
+
+test "the group is one stop of Tab, and the keys and the pointer use its entries" {
+    // Arrange
+    let t = stage_of<RovingApp, RovingMsg>(RovingApp { entries: roving_entries() })
+    let group = ui.key("root").child("group")
+    // Act
+    t.keys([.Tab, .Tab, .Down, .Enter])
+    let focused = t.scene.focused() == group
+    t.click(group, 10.0, 70.0)
+    t.click(group, 10.0, 30.0)
+    // Assert
+    assert focused && t.app.pressed == [2u64, 3u64] && t.app.s.at == .Some(3)
+}
+
+// Every order of the events of a group
+
+@derive(Eq, std.Hash, std.Show)
+priv struct RovingState { at: Option<u64>, off: Vec<bool>, moves: u64, stepped: Option<u64> = .None }
+
+@derive(Eq, std.Show, Copy)
+priv enum RovingAct { Next, Back, Last, Focus { at: u64 }, Leave, Switch { at: u64 }, Remove { at: u64 } }
+
+priv struct RovingModel { rule: RovingRule = RovingRule {}, forget_relist: bool = false }
+
+impl verify.Named<RovingAct> for RovingModel {
+    fn action_name(_m: Self, a: RovingAct) -> str { match a { .Next => "next", .Back => "back", .Last => "last", .Focus(_) => "focus", .Leave => "leave", .Switch(_) => "switch", .Remove(_) => "remove" } }
+}
+
+priv fn roving_masked(off: [bool]) -> Vec<Entry> { [Entry { off: o } for o in off] }
+
+impl verify.Model<RovingState, RovingAct> for RovingModel {
+    fn init(_m: Self, mut out: Vec<RovingState>) { out.push(RovingState { at: .None, off: [false, false, false, false], moves: 5 }) }
+
+    fn actions(_m: Self, s: RovingState, mut out: Vec<RovingAct>) {
+        if s.moves == 0 { return }
+        for a in [RovingAct.Next, .Back, .Last, .Leave] { out.push(a) }
+        for at in 0..s.off.len() {
+            out.push(.Focus(at))
+            out.push(.Switch(at))
+            out.push(.Remove(at))
+        }
+    }
+
+    fn step(m: Self, old: RovingState, act: RovingAct) -> Option<RovingState> {
+        let s = old.clone()
+        s.moves -= 1
+        s.stepped = .None
+        let g = Roving { at: s.at }
+        let all = roving_masked(s.off)
+        let done = match act {
+            .Next => g.hear(.Go(.Next), all, .None, m.rule)
+            .Back => g.hear(.Go(.Back), all, .None, m.rule)
+            .Last => g.hear(.Go(.Last), all, .None, m.rule)
+            .Focus(at) => g.hear(.Focus(at), all, .None, m.rule)
+            .Leave => g.hear(.Leave, all, .None, m.rule)
+            .Switch(at) => {
+                s.off[at] = !s.off[at]
+                RovingDone.Nothing
+            }
+            .Remove(at) => {
+                let _ = s.off.remove(at) ?? false
+                if !m.forget_relist { g.relist { i => if i == at { .None } else { .Some(if i > at { i - 1 } else { i }) } } }
+                RovingDone.Nothing
+            }
+        }
+        if done is .Focus(at) { s.stepped = .Some(at) }
+        s.at = g.at
+        .Some(s)
+    }
+
+    fn check(m: Self, s: RovingState, mut out: Vec<verify.FailureId>) {
+        let stop = Roving { at: s.at }.stop(roving_masked(s.off), .None, m.rule)
+        if s.at is .Some(at) { if at >= s.off.len() { out.push(verify.FailureId.invariant("state", .Custom("the_place_is_in_the_group"))) } }
+        if stop is .Some(at) { if s.off[at] { out.push(verify.FailureId.invariant("state", .Custom("the_stop_is_on"))) } }
+        if stop is .None { for off in s.off { if !off { out.push(verify.FailureId.invariant("state", .Custom("a_group_that_is_on_has_a_stop"))) } } }
+        if s.stepped is .Some(at) { if s.off[at] { out.push(verify.FailureId.invariant("state", .Custom("no_step_goes_to_an_entry_that_is_off"))) } }
+    }
+}
+
+test "model: a group always has one stop, on an entry that is on" {
+    let spec = verify.spec<RovingModel, RovingState, RovingAct>(RovingModel {})
+    let space = spec.explore(.{ name: "roving", deadlock: false })
+    assert space.states_len() > 200
+}
+
+test "model: the check finds a group that does not follow its list" {
+    let broken = verify.spec<RovingModel, RovingState, RovingAct>(RovingModel { forget_relist: true })
+    let proof = broken.try_explore(.{ name: "roving", deadlock: false }).verdict
+    verify.breaks("the_list_is_not_followed", proof, op: .Some("state")).assert_caught()
+}
