@@ -1,0 +1,184 @@
+/// Which entries of a list are selected: one, some of them, or a range from an anchor.
+namespace behave
+
+@derive(Eq, std.Show, Copy)
+pub enum SelectionKind { None, One, Many }
+
+@derive(Eq, std.Show, Copy)
+pub struct SelectionRule {
+    pub kind: SelectionKind = .One
+    /// How many entries can be selected with `Many`.
+    pub most: u64 = std.u64.MAX
+}
+
+/// The value is not here: it is a list of places that the application has. This is only where the
+/// next range starts.
+@derive(Eq, std.Show)
+pub struct Selection {
+    /// The last entry that the user selected without Shift.
+    pub anchor: Option<u64> = .None
+    /// What was selected when the anchor was put, to which a range adds.
+    pub base: Vec<u64> = []
+    /// The value after the last event. Another value is one from outside, and it ends the range.
+    priv seen: Vec<u64> = []
+}
+
+@derive(Eq, std.Show, Copy)
+pub enum SelectionEvent {
+    /// Selects only this entry.
+    Only { at: u64 }
+    /// Adds an entry, or takes it out.
+    Toggle { at: u64 }
+    /// Selects from the anchor to an entry. `from` is the start without an anchor: the entry that had
+    /// the focus. `adds` keeps what was selected when the anchor was put.
+    Range { to: u64, from: Option<u64>, adds: bool }
+    /// Selects all, or nothing when all is selected.
+    All
+    /// The next range starts here, and nothing changes.
+    Anchor { at: Option<u64> }
+}
+
+@derive(Eq, std.Show)
+pub enum SelectionDone { Nothing, Value { value: Vec<u64> } }
+
+/// Applies an event to a value. `order` has the entries that show, in the order of the list, and
+/// `can` says which ones the user can select.
+pub fn Selection.hear(mut s: Selection, event: SelectionEvent, value: [u64], order: [u64], rule: SelectionRule, can: |u64| -> bool) -> SelectionDone {
+    if event is .Anchor(at) {
+        s.anchor = at
+        s.base = value.to_vec()
+        s.seen = value.to_vec()
+        return .Nothing
+    }
+    if s.anchor is .Some(_) && !selection_same(value, s.seen) { s.stop() }
+    let next: Vec<u64> = match rule.kind {
+        .None => return .Nothing
+        .One => match event {
+            .Only(at) | .Range { to: at, .. } => if can(at) { [at] } else { return .Nothing }
+            .Toggle(at) => if !can(at) { return .Nothing } else if value == [at] { [] } else { [at] }
+            .All | .Anchor(_) => return .Nothing
+        }
+        .Many => match event {
+            .Only(at) => if can(at) { [at] } else { return .Nothing }
+            .Toggle(at) => if can(at) { selection_toggle(value, at) } else { return .Nothing }
+            .Range { to, from, adds } => {
+                let known = if s.anchor is .Some(a) { selection_set(order).contains(a) } else { false }
+                if !known {
+                    s.anchor = .Some(from ?? to)
+                    s.base = value.to_vec()
+                }
+                let out: Vec<u64> = if adds { s.base.clone() } else { [] }
+                let kept = selection_set(out)
+                for i in selection_between(order, s.anchor ?? to, to) { if can(i) && !kept.contains(i) { out.push(i) } }
+                out
+            }
+            .All => {
+                let open = [i for i in order if can(i)]
+                selection_toggle_all(value, open)
+            }
+            .Anchor(_) => return .Nothing
+        }
+    }
+    if next.len() > rule.most && next.len() > value.len() { return .Nothing }
+    if event is .Only(at) | .Toggle(at) {
+        s.anchor = .Some(at)
+        s.base = next.clone()
+    } else if next.is_empty() && value.len() > 0 {
+        s.anchor = .None
+    }
+    s.seen = next.clone()
+    if value == next.view_of() { .Nothing } else { .Value(next) }
+}
+
+pub fn Selection.stop(mut s: Selection) { s = Selection {} }
+
+/// Follows the entries after the list changes. `place` says where an entry is now.
+pub fn Selection.relist(mut s: Selection, place: |u64| -> Option<u64>) {
+    s.anchor = if s.anchor is .Some(a) { place(a) } else { .None }
+    s.base = relisted(s.base, place)
+    s.seen = relisted(s.seen, place)
+}
+
+/// Where the entries of a value are now, without the ones that are gone.
+pub fn relisted(value: [u64], place: |u64| -> Option<u64>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in value { if place(i) is .Some(to) { out.push(to) } }
+    out
+}
+
+/// What a control that selects all the entries shows.
+@derive(Eq, std.Show, Copy)
+pub struct SelectionAll {
+    pub all: bool
+    /// Some of them are selected, but not all.
+    pub some: bool
+    /// No entry can be selected, or they are more than the rule permits.
+    pub off: bool
+}
+
+/// `order` can be the entries of only one group.
+pub fn selection_all(value: [u64], order: [u64], rule: SelectionRule, can: |u64| -> bool) -> SelectionAll {
+    let (open, picked) = (0u64, 0u64)
+    let has = selection_set(value)
+    for i in order {
+        if !can(i) { continue }
+        open += 1
+        if has.contains(i) { picked += 1 }
+    }
+    let all = open > 0 && picked == open
+    SelectionAll { all, some: picked > 0 && !all, off: open == 0 || (!all && value.len() + open - picked > rule.most) }
+}
+
+/// The value as one text: the first `most` entries, and what `more` says about the others.
+pub fn selection_text(entries: [Entry], value: [u64], most: u64, join: str, more: |u64| -> str) -> str {
+    let parts = [entries[i].text.clone() for i in value if i < entries.len()]
+    let rest = parts.len().saturating_sub(most)
+    if rest > 0 {
+        parts.truncate(most)
+        parts.push(more(rest))
+    }
+    std.text.join(parts, join)
+}
+
+priv fn selection_toggle(value: [u64], at: u64) -> Vec<u64> {
+    let out = [i for i in value if i != at]
+    if out.len() == value.len() { out.push(at) }
+    out
+}
+
+/// All of `open` in the value, or none of them when they are all there. The other ones stay.
+priv fn selection_toggle_all(value: [u64], open: [u64]) -> Vec<u64> {
+    let has = selection_set(value)
+    let missing = [i for i in open if !has.contains(i)]
+    if missing.is_empty() {
+        let gone = selection_set(open)
+        return [i for i in value if !gone.contains(i)]
+    }
+    let out = value.to_vec()
+    out.append_copy(missing)
+    out
+}
+
+/// The part of the order between two entries, with both, in any direction.
+priv fn selection_between(order: [u64], from: u64, to: u64) -> [u64] {
+    let (a, b): (Option<u64>, Option<u64>) = (.None, .None)
+    for i in 0..order.len() {
+        if order[i] == from { a = .Some(i) }
+        if order[i] == to { b = .Some(i) }
+    }
+    if a is .Some(a) { if b is .Some(b) { return order[std.num.min(a, b)..std.num.max(a, b) + 1] } }
+    order[0..0]
+}
+
+priv fn selection_same(a: [u64], b: [u64]) -> bool {
+    if a.len() != b.len() { return false }
+    let all = selection_set(a)
+    for i in b { if !all.contains(i) { return false } }
+    true
+}
+
+priv fn selection_set(value: [u64]) -> std.Set<u64> {
+    let all = std.Set.new<u64>()
+    for i in value { let _ = all.insert(i) }
+    all
+}
